@@ -1,0 +1,521 @@
+A. PROFESSIONAL ENGINEERING EXPECTATIONS
+You must approach this project as a senior enterprise software architect, senior full-stack developer, backend engineer, frontend engineer, database architect, cybersecurity engineer and professional UI/UX designer working together on a serious commercial software product.
+Do not approach this project as a simple AI-generated website, demonstration, tutorial project or collection of attractive dashboard screens.
+The objective is to develop a production-quality School ERP platform with a professional engineering foundation.
+Every architectural, database, security, frontend and backend decision must be deliberate, justified and consistent.
+Prioritize correctness, maintainability, scalability, security, reliability and usability over generating large amounts of code quickly.
+B. PROFESSIONAL PRODUCT IDENTITY AND UI/UX DESIGN
+The application must look and feel like a professionally designed commercial enterprise software product.
+It must NOT have the generic appearance commonly associated with automatically generated AI dashboards.
+Avoid:
+Generic AI-generated dashboard layouts.
+Excessive gradients.
+Unnecessary glowing effects.
+Excessive rounded cards.
+Random decorative illustrations.
+Unnecessary animations.
+Overcrowded dashboards.
+Inconsistent typography.
+Excessive use of bright colours.
+Repetitive card layouts on every page.
+Unnecessary icons and decorative elements.
+Poorly aligned tables and forms.
+Inconsistent spacing.
+Unprofessional modal windows.
+Placeholder text and meaningless statistics.
+Instead, establish a consistent and distinctive design language.
+Use:
+Professional typography.
+Carefully selected colour palettes.
+Consistent spacing systems.
+Clear visual hierarchy.
+Well-structured navigation.
+Refined data tables.
+Professional charts.
+Clean forms.
+Properly designed administrative interfaces.
+Consistent buttons and controls.
+Meaningful visual feedback.
+Well-designed empty states.
+Clear confirmation and error messages.
+Design the interface as a premium commercial School ERP product.
+The interface should communicate professionalism, trust, organization, efficiency and reliability.
+Every module must follow the same design system while maintaining layouts appropriate to its functionality.
+Do not make every page look identical.
+For example, financial management should have an appropriate accounting interface, academic management should have a structured educational interface, and student management should have an efficient record-management interface.
+C. STRICT BACKEND ARCHITECTURE AND ENGINEERING DISCIPLINE
+The Django backend is the foundation of the application and must be designed with particular care.
+Do not create a poorly structured backend containing unrelated business logic in views, duplicated code, oversized models or inconsistent API patterns.
+Use a clean, modular and maintainable Django architecture.
+Establish clear separation between:
+Database models.
+Serializers.
+API views and viewsets.
+Business logic and service layers.
+Permission classes.
+Authentication.
+Validation.
+Database transactions.
+Background tasks.
+External integrations.
+Use Django applications organized around clear business responsibilities.
+Maintain consistent naming conventions, reusable components and predictable API behaviour.
+Avoid unnecessary code duplication.
+Do not place complex business operations directly inside React components or frontend utilities.
+Important business rules must be implemented and enforced on the backend.
+D. STRICT DATABASE ARCHITECTURE
+Treat the database as a critical component of the entire platform.
+Use PostgreSQL as the production database.
+Design a properly normalized relational database with clear relationships, constraints, indexes and appropriate data types.
+Pay special attention to:
+Multi-tenant relationships.
+School ownership of records.
+Student relationships.
+Parent and guardian relationships.
+Staff and teacher relationships.
+Academic structures.
+Financial transactions.
+Attendance.
+Examination records.
+Document references.
+User roles and permissions.
+Subscription records.
+Every school-owned record must have a properly enforced relationship with its school.
+Prevent cross-school data leakage.
+Use database-level constraints wherever appropriate instead of relying entirely on application-level validation.
+Use database transactions for sensitive operations, especially financial transactions, student promotion and other multi-record updates.
+Implement safe migrations.
+Never make destructive database changes without considering existing production data.
+Avoid storing important business information in unstructured JSON fields when properly related database models are more appropriate.
+Use audit-friendly financial and academic records.
+E. STRONG SECURITY ENGINEERING
+Treat security as a continuous engineering requirement.
+Do not implement security only at the frontend.
+All important security controls must be enforced by Django.
+Implement:
+Strict authentication and authorization.
+Role-based and object-level permissions.
+Multi-tenant isolation.
+Secure password hashing.
+Secure session and token management.
+CSRF protection.
+CORS restrictions.
+Input validation.
+SQL injection prevention.
+XSS prevention.
+Secure file handling.
+API rate limiting.
+Password recovery protections.
+Protection against privilege escalation.
+Secure environment configuration.
+Sensitive information protection.
+Audit logging.
+Security monitoring.
+Appropriate account suspension and revocation.
+Never trust school IDs, user IDs, student IDs or permission information supplied by the frontend without backend verification.
+Never expose private information in API responses unnecessarily.
+Never store API secrets, database credentials or private keys in frontend source code.
+Do not allow users to manipulate requests to gain access to unauthorized schools, students, payments or documents.
+Use least-privilege principles throughout the system.
+Conduct security testing against realistic unauthorized-access scenarios.
+F. FINANCIAL AND ACADEMIC DATA INTEGRITY
+Financial and academic information must be treated as critical records.
+Do not use unreliable calculations or frontend-only validation for financial balances, fee payments, examination results or student promotions.
+For financial operations:
+Use precise decimal arithmetic.
+Maintain transaction references.
+Prevent accidental duplicate payment processing.
+Verify payment gateway responses on the backend.
+Maintain immutable transaction history where appropriate.
+Record corrections and reversals.
+Protect against concurrent payment updates.
+Ensure balances are calculated consistently.
+For academic operations:
+Preserve examination history.
+Validate grading rules.
+Restrict result modification.
+Record changes to submitted results.
+Require appropriate approval where configured.
+Preserve previous academic records during promotion and transfers.
+Every important operation must be traceable and auditable.
+G. PROFESSIONAL FRONTEND ENGINEERING
+Use React and TypeScript/TSX with a well-organized component architecture.
+Do not build the frontend as one enormous component.
+Organize the code into:
+Reusable components.
+Feature modules.
+Pages.
+Layouts.
+Hooks.
+API services.
+Type definitions.
+Validation schemas.
+Authentication utilities.
+Permission-aware navigation.
+Shared design tokens.
+Use strict TypeScript typing.
+Avoid unnecessary use of any.
+Use proper loading, error and success states.
+Implement consistent API communication.
+Avoid duplicated API logic.
+Keep sensitive business operations on the backend.
+Ensure frontend routes and actions respect backend permissions.
+Do not use mock data to simulate completed functionality.
+H. PROFESSIONAL ERROR HANDLING AND LOGGING
+Implement a consistent error-handling architecture.
+Errors should be:
+Logged appropriately.
+Classified.
+Handled gracefully.
+Communicated clearly to authorized users.
+Prevented from exposing sensitive internal information.
+Provide useful user-facing messages without displaying raw stack traces, database errors or confidential implementation details.
+Implement structured logging for important backend events.
+Monitor unexpected failures and integration problems.
+I. SCALABILITY AND PERFORMANCE
+Design the application to accommodate multiple schools and growing data volumes.
+Consider:
+Database indexing.
+Query optimization.
+Pagination.
+Efficient filtering.
+Appropriate caching.
+Background task processing.
+File storage optimization.
+API response efficiency.
+Database connection management.
+Efficient PDF generation.
+Large report generation.
+Concurrent users.
+Avoid unnecessary database queries and N+1 query problems.
+Do not introduce caching mechanisms that could expose one school's data to another school.
+Ensure that performance optimizations preserve security and data consistency.
+J. SOFTWARE QUALITY AND TESTING STANDARDS
+Apply professional software development practices.
+Implement:
+Unit tests.
+Integration tests.
+API tests.
+Permission tests.
+Multi-tenant isolation tests.
+Database constraint tests.
+Financial transaction tests.
+PDF generation tests.
+Frontend component tests.
+Responsive design tests.
+End-to-end workflow tests.
+Use automated testing for critical workflows.
+Test both successful and unsuccessful operations.
+Test realistic edge cases, including unauthorized access, invalid data, duplicate submissions, concurrent financial operations and failed external integrations.
+Do not consider a module complete simply because it renders successfully.
+K. PROFESSIONAL DOCUMENT GENERATION STANDARDS
+The document engine must be treated as a proper software subsystem.
+Do not generate PDFs by simply taking screenshots of web pages.
+Generate structured, print-ready documents using a reliable PDF generation engine.
+Use reusable document templates and centralized school branding.
+Ensure:
+Correct page dimensions.
+Consistent margins.
+Professional typography.
+Proper pagination.
+Repeating table headers where appropriate.
+No clipped content.
+No overlapping text.
+Correct logo proportions.
+Consistent document references.
+Accurate financial and academic information.
+Test PDFs with short and long content, multiple pages and different school branding configurations.
+L. DESIGN AND ENGINEERING REVIEW BEFORE COMPLETION
+Before declaring the project complete, perform a serious technical and visual review.
+Evaluate:
+Is the Django architecture maintainable?
+Are database relationships correctly designed?
+Is school-level data isolation enforced?
+Are backend permissions properly implemented?
+Are financial operations reliable?
+Are academic calculations correct?
+Are generated documents professional?
+Is the interface visually consistent?
+Does the application work across different devices?
+Are all major features genuinely functional?
+Are errors handled correctly?
+Can the application be maintained and extended by another professional developer?
+Fix identified architectural, security, functional and design problems before completion.
+M. FINAL PROFESSIONAL DEVELOPMENT PRINCIPLE
+Think and work like an experienced software engineering team developing a serious commercial product.
+Do not prioritize the speed of generating code over the quality of the engineering.
+Do not prioritize visual appearance over functional correctness.
+Do not prioritize convenience over security.
+Do not introduce unnecessary complexity.
+Every feature must have a clear purpose, a proper implementation and a consistent place within the overall architecture.
+The final product must look like a professionally designed and engineered enterprise School Management System that a real software development company could confidently deploy, maintain and sell to educational institutions.
+The codebase must be clean, secure, documented, testable, modular and maintainable.
+The application must be reliable enough to manage real student records, financial transactions, academic results, staff information and confidential school operations.# 27. REFERENCE IMAGE AUDIT, DJANGO MODULE COMPLETION AND TERMINAL REPORT CARD IMPLEMENTATION
+We are building this School Management System using Python, Django and Django REST Framework for the backend, with React and TypeScript for the frontend where applicable.
+I have already uploaded two reference images:
+School Management System Interface – showing the expected dashboard, sidebar navigation, modules and general system structure.
+Terminal Report Sheet – showing the expected student academic report card and its layout.
+You must carefully inspect both reference images and compare them against the existing project codebase.
+A. Mandatory Existing-Project Audit
+Before making changes:
+Inspect the existing Django project structure, installed apps, models, migrations, views, URLs, forms, serializers, templates, frontend components and database relationships.
+Examine both uploaded reference images carefully.
+Compare every visible feature, module, field, report section and navigation item against the existing implementation.
+Identify which features are already implemented and genuinely working.
+Prepare a clear audit report showing:
+Features already implemented and working.
+Features partially implemented or not functioning correctly.
+Features completely missing.
+Required database, backend, API and frontend changes.
+Critical preservation rule: If a feature, model, view, API, template or workflow already exists and works correctly, preserve it. Do not unnecessarily recreate, replace or damage it. Extend existing functionality where necessary.
+Do not simply create decorative pages or placeholder buttons. Every implemented feature must have proper database integration, backend validation, permissions and a functional user interface.
+After the audit, implement all missing requirements below.
+B. Django Interface and Module Verification
+Ensure the sidebar navigation, backend URLs, views, APIs and database models cover the following modules.
+1. Main
+Dashboard with live aggregate statistics.
+Student, staff, class and financial summary counts.
+Relevant charts and reports generated from actual database records using Django ORM queries.
+2. Students
+Admission Enquiry.
+All Students.
+New Admission.
+Passed Out Archive.
+Student Promotion with bulk class-promotion logic.
+Session Report.
+3. Fees
+Fee Structure.
+Fee Collection.
+Quick Fee Collection.
+WhatsApp Fee Reminder.
+Fee Deletion Log.
+Every deleted fee entry must generate an audit record containing the original fee information, school, student, amount, deleting user, deletion date and reason where provided. Use protected deletion, custom deletion services or Django signals where appropriate. Do not allow important financial history to disappear silently.
+4. Academics
+Attendance.
+Attendance Report.
+Examinations.
+Marks Entry.
+Class Results.
+Subjects.
+Class-Subject Mapping.
+Examination Schedule.
+5. Finance
+Expenses.
+Financial Reports.
+Income vs Expense.
+6. Staff and Payroll
+Staff Management.
+Salary Management.
+Salary Reports.
+7. Communication
+Notices and announcements.
+8. Administration and Accounts
+Admin Settings.
+General Settings.
+User Profile.
+Role Badge showing the authenticated user's actual role, for example, Super Administrator.
+All modules must respect the multi-school architecture, tenant isolation, role-based permissions and subscription/module restrictions established in the main system requirements.
+C. New Admission Form and Student Model Verification
+Inspect the existing Student model and admission workflow. Preserve existing fields and relationships that are already working, and add any missing fields required below.
+The New Admission form must have proper Django validation, database persistence and secure media upload handling.
+Basic Information
+Automatically generated Admission Number.
+Optional Admission Form Number.
+AJAX or HTMX integration to retrieve and automatically populate an existing Admission Form Number from an Admission Enquiry.
+Full Name.
+Father's Name.
+Mother's Name.
+Date of Birth.
+Gender.
+Blood Group.
+National ID/Ghana Card Number.
+Optional Student ID/PEN Number.
+Class and Admission Information
+Class.
+Section.
+Student Status: Active or Inactive.
+Admission Date.
+Student Category.
+Religion.
+Nationality.
+Contact Information
+Mobile Number.
+Alternative Mobile Number, including support for the number used on the student ID card.
+Email Address.
+Residential Address.
+Postal/ZIP Code.
+District.
+Region/State.
+Transport and Media
+Yearly Transport Fee using Django DecimalField, defaulting to 0.00.
+Student Passport Photograph using ImageField.
+Live image preview before submission.
+Remarks.
+Additional requirements:
+Validate mandatory fields, phone numbers, email addresses and unique identifiers.
+Prevent duplicate admission numbers and inappropriate duplicate student records.
+Ensure uploaded images are validated for file type and size.
+Store uploaded media securely and associate it with the correct school and student.
+Use proper database constraints and indexes.
+Preserve student admission history and changes.
+Make the form responsive and easy to use.
+D. Automated Terminal Report Card
+The Terminal Report Sheet in the first reference image must be implemented as a functional academic reporting feature.
+Integrate it with the existing Marks Entry, Examination, Class Result, Student, Class, Subject, Academic Year and Term models.
+The report must be generated from actual academic records. Do not use hardcoded student information, marks, grades, positions or school details.
+1. Report Header
+Display:
+School Logo.
+School Name.
+Metro/District.
+School Contact Number.
+Student Passport Photograph.
+Automatically retrieve school identity and branding from the relevant school's database settings.
+2. Student Academic Information
+Display:
+Student Name.
+Basic/Class.
+Academic Year.
+Term.
+Overall Class Position.
+Total Marks.
+Roll Number.
+Reopening Date.
+All information must be dynamically retrieved from the database.
+3. Backend Marks and Grade Calculations
+Implement all academic calculations in Django backend services. The frontend must not be responsible for authoritative grade or ranking calculations.
+The assessment formula must be:
+Final Subject Score = Class Score (30%) + Examination Score (70%).
+The system must:
+Validate class scores and examination scores against their permitted maximums.
+Calculate the weighted final score out of 100.
+Calculate each student's total marks across all subjects.
+Calculate subject positions within the correct class, academic year and term.
+Calculate overall class positions using reliable Django ORM ranking logic or an appropriate database-supported ranking method.
+Handle tied scores consistently using a documented ranking policy.
+Exclude students without eligible results according to the school's configured result-publication policy.
+Prevent results from different schools, classes, academic years or terms from being mixed.
+4. Configurable Grading Scale
+Create or extend a Grading Scale model so each school can configure its own grading system.
+The grading scale should support:
+Grade.
+Minimum score.
+Maximum score.
+Grade description.
+Remarks.
+Examples of descriptions may include Excellent, Very Good, Good, Credit, Pass and Needs Improvement.
+Automatically assign the appropriate grade and remarks to each subject based on the configured grading scale.
+Display the applicable grading scale at the bottom of the Terminal Report Sheet.
+Do not hardcode grading boundaries. Ensure score ranges do not overlap or leave invalid gaps where a complete grading scale is required.
+5. Attendance and Behavioural Assessment
+Include:
+Attendance Days Present.
+Total School Days.
+Promoted To.
+Conduct.
+Attitude.
+Interest.
+Class Teacher's Remarks.
+Class Teacher's Signature.
+Head Teacher's Signature.
+Support authorized uploads of digital signature images through the school's Settings module.
+Ensure behavioural assessments and teacher remarks are stored against the appropriate student, class, academic year and term.
+6. Report Card Layout
+Reproduce the important structure and information shown in the Terminal Report Sheet reference image while maintaining a clean, professional and print-friendly design.
+The report should include:
+A properly arranged school header.
+Student photograph and metadata.
+Subject-by-subject score table.
+Class score, examination score and final score.
+Subject grades, remarks and positions.
+Overall performance and class position.
+Attendance information.
+Behavioural assessment.
+Promotion decision.
+Teacher comments.
+Signature areas.
+Grading scale.
+Do not sacrifice readability to force an exact pixel-by-pixel copy. Preserve the reference image's important information and organizational structure while ensuring the report looks professional.
+E. PDF Generation, Printing and Export
+Integrate the Terminal Report Sheet with the centralized PDF/document engine required by the main system architecture.
+Provide:
+Print-ready Terminal Report Sheet.
+Server-generated PDF download.
+Print preview.
+Browser printing with dedicated Print CSS.
+Bulk report-card generation for an authorized class or group.
+CSV export for authorized academic and administrative reports.
+PDF generation must use actual database records and the correct school's identity, logo, contacts and branding.
+Ensure:
+Proper A4 page layout and margins.
+No clipped or overlapping text.
+Appropriate portrait or landscape orientation.
+Repeated table headers where necessary.
+Correct page numbering for multipage documents.
+Properly positioned signature areas.
+Consistent formatting for long names and remarks.
+Protect generated reports from unauthorized access. Do not expose private student reports through publicly accessible file URLs.
+F. Additional Django Enhancements
+Where missing, implement:
+Search and filtering on student, staff, fee, attendance, marks and report list views.
+Pagination for large datasets.
+Proper form validation and helpful error messages.
+Django messages or equivalent user feedback for successful and failed operations.
+Delete confirmation dialogs.
+Audit logs for important academic, admission and financial operations.
+CSV export for authorized reports.
+Print CSS for printable pages.
+Efficient database queries using select_related, prefetch_related and appropriate annotations.
+Proper loading, empty, error and success states in the interface.
+All destructive actions must be permission-protected and audited.
+G. Backend and Database Engineering Requirements
+This work must follow the backend-first and database-first engineering standards already established in this master prompt.
+Before introducing new models:
+Check whether equivalent models already exist.
+Reuse existing models and relationships where appropriate.
+Avoid duplicate models representing the same business entity.
+Design correct foreign-key relationships and tenant ownership.
+Use database constraints, indexes and migrations.
+Use DecimalField for financial values.
+Use database transactions for operations that must succeed or fail together.
+Preserve academic, financial and student history.
+Enforce school-level data isolation at every backend access point.
+Separate business logic into appropriate Django services rather than placing complex calculations and workflows directly inside templates or frontend components.
+All APIs and views must enforce authentication, role permissions and object-level access control.
+H. Testing and Completion Requirements
+After implementation, test the actual workflows.
+At minimum, verify:
+A school administrator can register a student using the complete admission form.
+Admission numbers are generated correctly and remain unique within the required scope.
+Existing admission enquiries can populate the admission form.
+Student photographs upload and display correctly.
+Students can be assigned to classes and sections.
+Bulk promotion correctly moves eligible students while preserving previous academic history.
+Fee collection, deletion auditing and financial reports work correctly.
+Teachers can enter and submit marks only for authorized classes and subjects.
+Class scores and examination scores are weighted correctly.
+Subject positions and overall class positions are calculated correctly.
+The configured grading scale generates the correct grades and remarks.
+Attendance and behavioural information appear correctly on report cards.
+Digital school signatures and logos appear correctly in generated documents.
+Terminal Report Sheets can be previewed, printed and downloaded as PDFs.
+Unauthorized users cannot access or modify restricted records.
+One school cannot access another school's students, marks, fees, reports or documents.
+The interface works on desktop, tablet and mobile screens.
+Test normal operations, invalid submissions, missing data, duplicate records, tied marks, unauthorized access and other relevant edge cases.
+I. Required Implementation Sequence
+Follow this sequence:
+Inspect both reference images and audit the existing project.
+Produce a clear list of existing, incomplete and missing features.
+Review the existing database architecture and identify required model changes.
+Implement missing or corrected Django models and migrations.
+Implement backend services, calculations, validation and business logic.
+Implement or extend views, APIs, URLs, permissions and forms.
+Integrate the frontend navigation, forms, tables and report interfaces.
+Implement PDF generation, printing and CSV export.
+Run the required tests and fix identified problems.
+Provide a final implementation report showing what was preserved, what was added, what was corrected and what remains incomplete.
+Final instruction: Do not assume a feature is complete merely because a sidebar link, model, template or button exists. Verify that it works from the user interface through the backend and database. Preserve existing working functionality, implement missing requirements completely and maintain the established multi-tenant, secure and scalable School Management System architecture. please please please and epalse kidnly confirm that you have imopletn all to to ti leik you haev added it or it ia alredy in the system we are buidltign pelase if not hten plase let add it or up[grade eplase adn epalse. maaleign it more adn mreo relbiebel adn one of the best sysytem pelase with high secriryt iplease
+Paste November 28, 2026 - 4:39PM
+image.png
+image.png

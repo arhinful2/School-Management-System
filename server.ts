@@ -1,0 +1,7041 @@
+import 'dotenv/config';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import Database from 'better-sqlite3';
+import crypto from 'crypto';
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import {
+  ALL_MODULE_KEYS,
+  BUILT_IN_ROLES,
+  GHANA_EDUCATION_LEVELS,
+  SYSTEM_MODULES,
+  checkModuleDependencies,
+  createEmptyPermissions,
+  getDefaultEnabledModules,
+  type EducationLevelKey,
+  type ModuleKey,
+  type ModulePermissions,
+  type PermissionAction,
+  type PermissionMatrix,
+} from './src/ghanaConfig.ts';
+import { ensureAndVerifyPostgresRls, isPostgresConfigured } from './src/server/postgresRls.ts';
+import {
+  getEmailProviderStatus,
+  sendBrandedSchoolEmail,
+} from './src/server/mailer.ts';
+import {
+  fetchObjectFromR2,
+  getR2Status,
+  isR2Configured,
+  uploadObjectToR2,
+} from './src/server/r2Storage.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = 3000;
+const DB_PATH = path.join(__dirname, 'school_management.db');
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
+const db = new Database(DB_PATH);
+db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
+
+type UserRole = 'admin' | 'staff' | 'student' | 'parent';
+
+interface AuthTokenPayload {
+  userId: number;
+  schoolId: number;
+  role: UserRole;
+  exp: number;
+}
+
+interface ResolvedAuthContext {
+  userId: number;
+  schoolId: number;
+  role: UserRole;
+  roleSlug: string;
+  roleName: string;
+  staffType: string;
+  fullName: string;
+  email: string;
+  linkedStudentId: number | null;
+  linkedStudentIds: number[];
+  permissions: PermissionMatrix;
+  educationalLevels: EducationLevelKey[];
+  enabledModules: Record<ModuleKey, boolean>;
+}
+
+interface AuthedRequest extends Request {
+  auth?: ResolvedAuthContext;
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${hash}`;
+}
+
+function verifyPassword(password: string, stored: string): boolean {
+  const parts = stored.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const storedBuf = Buffer.from(keyHex, 'hex');
+  if (derived.length !== storedBuf.length) return false;
+  return crypto.timingSafeEqual(derived, storedBuf);
+}
+
+function signToken(payload: Omit<AuthTokenPayload, 'exp'>): string {
+  const fullPayload: AuthTokenPayload = {
+    ...payload,
+    exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+  };
+  const encoded = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifyToken(token: string): AuthTokenPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as AuthTokenPayload;
+    if (!parsed.exp || Date.now() > parsed.exp) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+// Sliding-window rate limiter for auth & recovery routes
+const rateLimitStore = new Map<string, number[]>();
+function createRateLimiter(bucketName: string, maxAttempts: number, windowMs: number) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const key = `${bucketName}:${req.ip || 'local'}`;
+    const now = Date.now();
+    const hits = (rateLimitStore.get(key) || []).filter((ts) => now - ts < windowMs);
+    if (hits.length >= maxAttempts) {
+      res.status(429).json({
+        error: 'Too many authentication attempts. Please wait a minute and try again.',
+      });
+      return;
+    }
+    hits.push(now);
+    rateLimitStore.set(key, hits);
+    next();
+  };
+}
+
+function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function parseLevels(raw: string | null | undefined): EducationLevelKey[] {
+  const valid = new Set<string>(GHANA_EDUCATION_LEVELS.map((l) => l.key));
+  const parsed = safeJsonParse<string[]>(raw, ['kindergarten', 'primary', 'jhs']);
+  const filtered = parsed.filter((k): k is EducationLevelKey => valid.has(k));
+  return filtered.length > 0 ? filtered : ['primary'];
+}
+
+function parseEnabledModules(raw: string | null | undefined): Record<ModuleKey, boolean> {
+  const defaults = getDefaultEnabledModules();
+  const parsed = safeJsonParse<Partial<Record<ModuleKey, boolean>>>(raw, {});
+  const out = { ...defaults };
+  for (const key of ALL_MODULE_KEYS) {
+    if (typeof parsed[key] === 'boolean') {
+      out[key] = Boolean(parsed[key]);
+    }
+  }
+  out.school_settings = true;
+  return out;
+}
+
+const DEFAULT_ID_CARD_DESIGN = {
+  layout: 'executive' as 'executive' | 'sidebar' | 'vertical',
+  header_color: '#062e23',
+  accent_color: '#047857',
+  background_color: '#ffffff',
+  text_color: '#0f172a',
+  student_badge_title: 'Official Student ID Card',
+  staff_badge_title: 'Official Staff & Worker ID',
+  footer_note: 'If found, please return to the school administration office.',
+  validity_label: '2025/2026 Academic Year',
+  show_photo: true,
+  show_logo: true,
+  show_motto: true,
+  show_qr: true,
+  show_contact: true,
+  show_signature: true,
+};
+
+function parseIdCardDesign(raw: string | null | undefined, fallbackAccent?: unknown) {
+  const parsed = safeJsonParse<Partial<typeof DEFAULT_ID_CARD_DESIGN>>(raw, {});
+  const validColor = (c: unknown, fb: string) =>
+    /^#[0-9a-fA-F]{6}$/.test(String(c || '')) ? String(c) : fb;
+  const schoolAccent = validColor(fallbackAccent, DEFAULT_ID_CARD_DESIGN.accent_color);
+  return {
+    layout: (['executive', 'sidebar', 'vertical'].includes(String(parsed.layout))
+      ? parsed.layout
+      : DEFAULT_ID_CARD_DESIGN.layout) as 'executive' | 'sidebar' | 'vertical',
+    header_color: validColor(parsed.header_color, DEFAULT_ID_CARD_DESIGN.header_color),
+    accent_color: validColor(parsed.accent_color, schoolAccent),
+    background_color: validColor(parsed.background_color, DEFAULT_ID_CARD_DESIGN.background_color),
+    text_color: validColor(parsed.text_color, DEFAULT_ID_CARD_DESIGN.text_color),
+    student_badge_title: String(parsed.student_badge_title || DEFAULT_ID_CARD_DESIGN.student_badge_title).slice(0, 60),
+    staff_badge_title: String(parsed.staff_badge_title || DEFAULT_ID_CARD_DESIGN.staff_badge_title).slice(0, 60),
+    footer_note: String(parsed.footer_note || DEFAULT_ID_CARD_DESIGN.footer_note).slice(0, 140),
+    validity_label: String(parsed.validity_label || DEFAULT_ID_CARD_DESIGN.validity_label).slice(0, 60),
+    show_photo: parsed.show_photo !== undefined ? Boolean(parsed.show_photo) : DEFAULT_ID_CARD_DESIGN.show_photo,
+    show_logo: parsed.show_logo !== undefined ? Boolean(parsed.show_logo) : DEFAULT_ID_CARD_DESIGN.show_logo,
+    show_motto: parsed.show_motto !== undefined ? Boolean(parsed.show_motto) : DEFAULT_ID_CARD_DESIGN.show_motto,
+    show_qr: parsed.show_qr !== undefined ? Boolean(parsed.show_qr) : DEFAULT_ID_CARD_DESIGN.show_qr,
+    show_contact: parsed.show_contact !== undefined ? Boolean(parsed.show_contact) : DEFAULT_ID_CARD_DESIGN.show_contact,
+    show_signature:
+      parsed.show_signature !== undefined ? Boolean(parsed.show_signature) : DEFAULT_ID_CARD_DESIGN.show_signature,
+  };
+}
+
+function serializeSchool(row: Record<string, unknown>) {
+  return {
+    ...row,
+    educational_levels: parseLevels(row.educational_levels_json as string | undefined),
+    enabled_modules: parseEnabledModules(row.enabled_modules_json as string | undefined),
+    id_card_design: parseIdCardDesign(row.id_card_design_json as string | undefined, row.primary_color),
+  };
+}
+
+function resolveUserPermissions(
+  schoolId: number,
+  userRow: {
+    role: UserRole;
+    role_slug?: string;
+    custom_role_id?: number | null;
+    staff_type: string;
+    permission_overrides_json?: string;
+  }
+): { roleSlug: string; roleName: string; permissions: PermissionMatrix } {
+  let roleRow:
+    | { slug: string; name: string; permissions_json: string }
+    | undefined;
+
+  if (userRow.custom_role_id) {
+    roleRow = db
+      .prepare('SELECT slug, name, permissions_json FROM roles WHERE id = ? AND school_id = ?')
+      .get(userRow.custom_role_id, schoolId) as typeof roleRow;
+  }
+  if (!roleRow && userRow.role_slug) {
+    roleRow = db
+      .prepare('SELECT slug, name, permissions_json FROM roles WHERE slug = ? AND school_id = ?')
+      .get(userRow.role_slug, schoolId) as typeof roleRow;
+  }
+  if (!roleRow) {
+    const fallbackSlug =
+      userRow.role === 'admin'
+        ? 'admin'
+        : userRow.role === 'student'
+        ? 'student'
+        : userRow.role === 'parent'
+        ? 'parent'
+        : userRow.staff_type === 'Non-Teaching'
+        ? 'bursar'
+        : 'teacher';
+    roleRow = db
+      .prepare('SELECT slug, name, permissions_json FROM roles WHERE slug = ? AND school_id = ?')
+      .get(fallbackSlug, schoolId) as typeof roleRow;
+  }
+
+  const baseMatrix = createEmptyPermissions();
+  const parsedRoleMatrix = safeJsonParse<Partial<Record<ModuleKey, Partial<ModulePermissions>>>>(
+    roleRow?.permissions_json,
+    {}
+  );
+  for (const modKey of ALL_MODULE_KEYS) {
+    if (parsedRoleMatrix[modKey]) {
+      baseMatrix[modKey] = { ...baseMatrix[modKey], ...parsedRoleMatrix[modKey] };
+    }
+  }
+
+  // Apply per-user overrides
+  const overrides = safeJsonParse<Partial<Record<ModuleKey, Partial<ModulePermissions>>>>(
+    userRow.permission_overrides_json,
+    {}
+  );
+  for (const modKey of ALL_MODULE_KEYS) {
+    if (overrides[modKey]) {
+      baseMatrix[modKey] = { ...baseMatrix[modKey], ...overrides[modKey] };
+    }
+  }
+
+  return {
+    roleSlug: roleRow?.slug || userRow.role,
+    roleName: roleRow?.name || userRow.role,
+    permissions: baseMatrix,
+  };
+}
+
+function getLinkedStudentIdsFromRow(userRow: {
+  linked_student_id: number | null;
+  linked_student_ids_json?: string;
+}): number[] {
+  const arr = safeJsonParse<number[]>(userRow.linked_student_ids_json, []).map(Number).filter(Boolean);
+  if (userRow.linked_student_id && !arr.includes(userRow.linked_student_id)) {
+    arr.unshift(userRow.linked_student_id);
+  }
+  return Array.from(new Set(arr));
+}
+
+function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+  const authHeader = String(req.headers.authorization || '');
+  if (!authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  const token = authHeader.slice(7).trim();
+  const payload = verifyToken(token);
+  if (!payload) {
+    res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
+    return;
+  }
+
+  const userRow = db
+    .prepare('SELECT * FROM users WHERE id = ? AND school_id = ?')
+    .get(payload.userId, payload.schoolId) as
+    | {
+        id: number;
+        school_id: number;
+        email: string;
+        role: UserRole;
+        role_slug: string;
+        custom_role_id: number | null;
+        staff_type: string;
+        full_name: string;
+        linked_student_id: number | null;
+        linked_student_ids_json: string;
+        permission_overrides_json: string;
+        status: string;
+        locked_until: string | null;
+      }
+    | undefined;
+
+  if (!userRow) {
+    res.status(401).json({ error: 'Account no longer exists.' });
+    return;
+  }
+
+  if (userRow.status !== 'Active') {
+    res.status(403).json({
+      error: `Account is currently ${userRow.status.toLowerCase()}. Contact your school administrator.`,
+    });
+    return;
+  }
+
+  if (userRow.locked_until && new Date(userRow.locked_until).getTime() > Date.now()) {
+    res.status(403).json({
+      error: 'Account is temporarily locked due to repeated failed sign-in attempts.',
+    });
+    return;
+  }
+
+  const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(userRow.school_id) as
+    | Record<string, unknown>
+    | undefined;
+  if (!schoolRow) {
+    res.status(401).json({ error: 'School workspace not found.' });
+    return;
+  }
+
+  const resolvedRole = resolveUserPermissions(userRow.school_id, userRow);
+  const linkedIds = getLinkedStudentIdsFromRow(userRow);
+
+  req.auth = {
+    userId: userRow.id,
+    schoolId: userRow.school_id,
+    role: userRow.role,
+    roleSlug: resolvedRole.roleSlug,
+    roleName: resolvedRole.roleName,
+    staffType: userRow.staff_type,
+    fullName: userRow.full_name,
+    email: userRow.email,
+    linkedStudentId: linkedIds[0] ?? null,
+    linkedStudentIds: linkedIds,
+    permissions: resolvedRole.permissions,
+    educationalLevels: parseLevels(schoolRow.educational_levels_json as string | undefined),
+    enabledModules: parseEnabledModules(schoolRow.enabled_modules_json as string | undefined),
+  };
+  next();
+}
+
+function requireModule(moduleKey: ModuleKey) {
+  return (req: AuthedRequest, res: Response, next: NextFunction) => {
+    if (!req.auth) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!req.auth.enabledModules[moduleKey]) {
+      const mod = SYSTEM_MODULES.find((m) => m.key === moduleKey);
+      res.status(403).json({
+        error: `${mod?.label || moduleKey} module is currently disabled for this school.`,
+      });
+      return;
+    }
+    next();
+  };
+}
+
+function requirePermission(moduleKey: ModuleKey, action: PermissionAction) {
+  return (req: AuthedRequest, res: Response, next: NextFunction) => {
+    if (!req.auth) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!req.auth.enabledModules[moduleKey]) {
+      const mod = SYSTEM_MODULES.find((m) => m.key === moduleKey);
+      res.status(403).json({
+        error: `${mod?.label || moduleKey} module is currently disabled for this school.`,
+      });
+      return;
+    }
+    if (!req.auth.permissions[moduleKey]?.[action]) {
+      res.status(403).json({
+        error: `Permission denied: your role (${req.auth.roleName}) lacks "${action}" access for this module.`,
+      });
+      return;
+    }
+    next();
+  };
+}
+
+function isStudentOrParent(auth: ResolvedAuthContext): boolean {
+  return auth.role === 'student' || auth.role === 'parent';
+}
+
+function writeAuditLog(
+  schoolId: number,
+  actor: { userId?: number | null; fullName: string; roleName: string },
+  moduleKey: string,
+  action: string,
+  entityType: string,
+  entityId: string | number,
+  summary: string,
+  details: Record<string, unknown> = {},
+  ipAddress = '127.0.0.1'
+) {
+  try {
+    db.prepare(
+      `INSERT INTO audit_logs (
+        school_id, actor_user_id, actor_name, actor_role, module_key, action,
+        entity_type, entity_id, summary, details_json, ip_address
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      schoolId,
+      actor.userId ?? null,
+      actor.fullName,
+      actor.roleName,
+      moduleKey,
+      action,
+      entityType,
+      String(entityId),
+      summary,
+      JSON.stringify(details),
+      ipAddress
+    );
+  } catch {
+    // Non-blocking audit fallback
+  }
+}
+
+function formatDateOffset(offsetDays: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  return d.toISOString().slice(0, 10);
+}
+
+export interface GradingScaleBandPayload {
+  id?: number;
+  grade: string;
+  min_score: number;
+  max_score: number;
+  remark: string;
+  description: string;
+  sort_order: number;
+}
+
+const DEFAULT_GRADING_SCALE: GradingScaleBandPayload[] = [
+  { grade: '1', min_score: 80, max_score: 100, remark: 'Excellent', description: 'Highest', sort_order: 1 },
+  { grade: '2', min_score: 70, max_score: 79, remark: 'Very Good', description: 'Higher', sort_order: 2 },
+  { grade: '3', min_score: 60, max_score: 69, remark: 'Good', description: 'High', sort_order: 3 },
+  { grade: '4', min_score: 50, max_score: 59, remark: 'Credit', description: 'High Average', sort_order: 4 },
+  { grade: '5', min_score: 40, max_score: 49, remark: 'Pass', description: 'Pass', sort_order: 5 },
+  { grade: '9', min_score: 0, max_score: 39, remark: 'Weak', description: 'Below Pass', sort_order: 6 },
+];
+
+function validateImageDataUrl(raw: unknown, maxBytes: number): { ok: true; value: string } | { ok: false; error: string } {
+  const val = String(raw ?? '').trim();
+  if (!val) return { ok: true, value: '' };
+  if (/^https?:\/\//i.test(val) || /^\/api\/storage\/object\?key=/.test(val)) {
+    if (val.length > 1000) return { ok: false, error: 'Image URL is too long.' };
+    return { ok: true, value: val };
+  }
+  const match = val.match(/^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) {
+    return { ok: false, error: 'Invalid image format. Only PNG, JPG, JPEG, or WEBP uploads or HTTP(S) URLs are allowed.' };
+  }
+  const byteLength = Buffer.from(match[2], 'base64').length;
+  if (byteLength > maxBytes) {
+    const mb = (maxBytes / (1024 * 1024)).toFixed(1);
+    return { ok: false, error: `Uploaded image exceeds ${mb} MB size limit.` };
+  }
+  return { ok: true, value: val };
+}
+
+function seedGradingScaleForSchool(schoolId: number) {
+  const cnt = (db.prepare('SELECT COUNT(*) as c FROM grading_scales WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  if (cnt > 0) return;
+  const stmt = db.prepare(
+    `INSERT INTO grading_scales (school_id, grade, min_score, max_score, remark, description, sort_order)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  );
+  for (const b of DEFAULT_GRADING_SCALE) {
+    stmt.run(schoolId, b.grade, b.min_score, b.max_score, b.remark, b.description, b.sort_order);
+  }
+}
+
+function getSchoolGradingScale(schoolId: number): GradingScaleBandPayload[] {
+  seedGradingScaleForSchool(schoolId);
+  return db
+    .prepare('SELECT id, grade, min_score, max_score, remark, description, sort_order FROM grading_scales WHERE school_id = ? ORDER BY sort_order ASC, min_score DESC')
+    .all(schoolId) as GradingScaleBandPayload[];
+}
+
+function validateGradingScaleBands(bands: unknown): { ok: true; bands: GradingScaleBandPayload[] } | { ok: false; error: string } {
+  if (!Array.isArray(bands) || bands.length === 0) {
+    return { ok: false, error: 'Provide at least one grading band.' };
+  }
+  const cleaned: GradingScaleBandPayload[] = [];
+  for (let i = 0; i < bands.length; i++) {
+    const raw = bands[i] as Partial<GradingScaleBandPayload>;
+    const grade = String(raw.grade || '').trim();
+    const remark = String(raw.remark || '').trim();
+    const description = String(raw.description || '').trim();
+    const min_score = Number(raw.min_score);
+    const max_score = Number(raw.max_score);
+    if (!grade || !remark || Number.isNaN(min_score) || Number.isNaN(max_score)) {
+      return { ok: false, error: 'Each grading band requires grade code, min score, max score, and remark.' };
+    }
+    if (min_score < 0 || max_score > 100 || min_score > max_score) {
+      return { ok: false, error: `Invalid range (${min_score}-${max_score}) for grade ${grade}. Must stay within 0-100.` };
+    }
+    cleaned.push({ grade, min_score, max_score, remark, description, sort_order: Number(raw.sort_order || i + 1) });
+  }
+  const sortedAsc = [...cleaned].sort((a, b) => a.min_score - b.min_score);
+  for (let i = 1; i < sortedAsc.length; i++) {
+    if (sortedAsc[i - 1].max_score >= sortedAsc[i].min_score) {
+      return {
+        ok: false,
+        error: `Grading ranges overlap between ${sortedAsc[i - 1].grade} (${sortedAsc[i - 1].min_score}-${sortedAsc[i - 1].max_score}) and ${sortedAsc[i].grade} (${sortedAsc[i].min_score}-${sortedAsc[i].max_score}).`,
+      };
+    }
+  }
+  const sortedDesc = [...cleaned].sort((a, b) => b.min_score - a.min_score).map((b, idx) => ({ ...b, sort_order: idx + 1 }));
+  return { ok: true, bands: sortedDesc };
+}
+
+function evaluateScale(pct: number, scale: GradingScaleBandPayload[]): { grade: string; remark: string } {
+  const ordered = [...scale].sort((a, b) => b.min_score - a.min_score);
+  const exact = ordered.find((b) => pct >= b.min_score && pct <= b.max_score);
+  if (exact) return { grade: exact.grade, remark: exact.remark };
+  const floorMatch = ordered.find((b) => pct >= b.min_score);
+  if (floorMatch) return { grade: floorMatch.grade, remark: floorMatch.remark };
+  const last = ordered[ordered.length - 1];
+  return last ? { grade: last.grade, remark: last.remark } : { grade: 'F', remark: 'Weak' };
+}
+
+function computeLetterGrade(score: number, maxScore: number, scale?: GradingScaleBandPayload[]): string {
+  const pct = maxScore > 0 ? (score / maxScore) * 100 : 0;
+  if (scale && scale.length > 0) return evaluateScale(pct, scale).grade;
+  if (pct >= 80) return '1';
+  if (pct >= 70) return '2';
+  if (pct >= 60) return '3';
+  if (pct >= 50) return '4';
+  if (pct >= 40) return '5';
+  return '9';
+}
+
+function computeRemark(totalPct: number, scale?: GradingScaleBandPayload[]): string {
+  if (scale && scale.length > 0) return evaluateScale(totalPct, scale).remark;
+  if (totalPct >= 80) return 'Excellent';
+  if (totalPct >= 70) return 'Very Good';
+  if (totalPct >= 60) return 'Good';
+  if (totalPct >= 50) return 'Credit';
+  if (totalPct >= 40) return 'Pass';
+  return 'Weak';
+}
+
+/**
+ * Standard competition ranking ("1, 1, 3") so tied scores receive identical positions
+ * and the subsequent rank skips accordingly.
+ */
+function assignCompetitionRanks(items: Array<{ id: number; score: number }>): Map<number, number> {
+  const sorted = [...items].sort((a, b) => b.score - a.score);
+  const rankMap = new Map<number, number>();
+  let currentRank = 1;
+  for (let i = 0; i < sorted.length; i++) {
+    if (i > 0 && Math.abs(sorted[i].score - sorted[i - 1].score) >= 0.001) {
+      currentRank = i + 1;
+    }
+    rankMap.set(sorted[i].id, currentRank);
+  }
+  return rankMap;
+}
+
+function formatOrdinal(n: number): string {
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
+  switch (n % 10) {
+    case 1:
+      return `${n}st`;
+    case 2:
+      return `${n}nd`;
+    case 3:
+      return `${n}rd`;
+    default:
+      return `${n}th`;
+  }
+}
+
+function ensureColumn(tableName: string, colName: string, colDef: string) {
+  const cols = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === colName)) {
+    db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${colName} ${colDef}`);
+  }
+}
+
+function seedRolesForSchool(schoolId: number) {
+  const insertRole = db.prepare(`
+    INSERT OR IGNORE INTO roles (school_id, slug, base_type, staff_type, name, description, is_system, permissions_json)
+    VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+  `);
+  for (const tpl of BUILT_IN_ROLES) {
+    insertRole.run(
+      schoolId,
+      tpl.slug,
+      tpl.baseType,
+      tpl.staffType,
+      tpl.name,
+      tpl.description,
+      JSON.stringify(tpl.buildPermissions())
+    );
+  }
+}
+
+function provisionLevelsForSchool(schoolId: number, levels: EducationLevelKey[], createStarterSubjects = true) {
+  const activeSet = new Set(levels);
+  const upsertClass = db.prepare(`
+    INSERT INTO school_classes (school_id, level_key, name, section, capacity, is_active)
+    VALUES (?, ?, ?, 'A', 35, ?)
+    ON CONFLICT(school_id, name, section)
+    DO UPDATE SET is_active = excluded.is_active, level_key = excluded.level_key
+  `);
+
+  // First deactivate existing auto-managed classes, then activate selected ones without deleting any records
+  db.prepare('UPDATE school_classes SET is_active = 0 WHERE school_id = ?').run(schoolId);
+
+  for (const lvl of GHANA_EDUCATION_LEVELS) {
+    if (!activeSet.has(lvl.key)) continue;
+    for (const className of lvl.classes) {
+      upsertClass.run(schoolId, lvl.key, className, 1);
+    }
+
+    if (createStarterSubjects) {
+      const targetClass = lvl.classes[0];
+      const existingSubjectCount = (
+        db
+          .prepare('SELECT COUNT(*) as c FROM courses WHERE school_id = ? AND grade_level = ?')
+          .get(schoolId, targetClass) as { c: number }
+      ).c;
+
+      if (existingSubjectCount === 0) {
+        const insertCourse = db.prepare(`
+          INSERT OR IGNORE INTO courses (school_id, course_code, title, department, grade_level, room, schedule, capacity)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 35)
+        `);
+        lvl.starterSubjects.forEach((subj, idx) => {
+          insertCourse.run(
+            schoolId,
+            `${subj.codePrefix}-0${idx + 1}`,
+            subj.title,
+            subj.department,
+            targetClass,
+            `${targetClass} Room`,
+            'Mon - Fri · 08:30'
+          );
+        });
+      }
+    }
+  }
+}
+
+function initializeDatabase() {
+  const existingSchools = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='schools'")
+    .get();
+  const existingStudents = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='students'")
+    .get();
+
+  if (existingStudents && !existingSchools) {
+    db.pragma('foreign_keys = OFF');
+    const tables = [
+      'notification_dismissals',
+      'academic_deadlines',
+      'fee_invoices',
+      'grades',
+      'attendance',
+      'enrollments',
+      'courses',
+      'students',
+      'teachers',
+    ];
+    for (const t of tables) {
+      db.exec(`DROP TABLE IF EXISTS ${t}`);
+    }
+    db.pragma('foreign_keys = ON');
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schools (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      slug TEXT NOT NULL UNIQUE,
+      district TEXT NOT NULL DEFAULT 'Metro District',
+      phone TEXT NOT NULL DEFAULT '0546541122',
+      email TEXT NOT NULL,
+      address TEXT NOT NULL DEFAULT '',
+      motto TEXT NOT NULL DEFAULT 'Excellence Through Discipline & Knowledge',
+      logo_url TEXT NOT NULL DEFAULT '',
+      primary_color TEXT NOT NULL DEFAULT '#047857',
+      currency TEXT NOT NULL DEFAULT 'GHS',
+      class_teacher_signature_url TEXT NOT NULL DEFAULT '',
+      head_teacher_signature_url TEXT NOT NULL DEFAULT '',
+      academic_year TEXT NOT NULL DEFAULT '2025/2026',
+      current_term TEXT NOT NULL DEFAULT 'Term 2',
+      reopening_date TEXT NOT NULL DEFAULT 'Tuesday, 21st April, 2026',
+      plan TEXT NOT NULL DEFAULT 'Growth',
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      educational_levels_json TEXT NOT NULL DEFAULT '["kindergarten","primary","jhs"]',
+      enabled_modules_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS roles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      slug TEXT NOT NULL,
+      base_type TEXT NOT NULL CHECK(base_type IN ('admin', 'staff', 'student', 'parent')),
+      staff_type TEXT NOT NULL DEFAULT 'Non-Teaching',
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      is_system INTEGER NOT NULL DEFAULT 0,
+      permissions_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(school_id, slug)
+    );
+
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      email TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('admin', 'staff', 'student', 'parent')),
+      role_slug TEXT NOT NULL DEFAULT '',
+      custom_role_id INTEGER REFERENCES roles(id) ON DELETE SET NULL,
+      staff_type TEXT NOT NULL DEFAULT 'Teaching',
+      full_name TEXT NOT NULL,
+      identifier_code TEXT NOT NULL DEFAULT '',
+      linked_student_id INTEGER,
+      linked_student_ids_json TEXT NOT NULL DEFAULT '[]',
+      permission_overrides_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'Active',
+      failed_attempts INTEGER NOT NULL DEFAULT 0,
+      locked_until TEXT,
+      password_reset_token TEXT,
+      password_reset_expires TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(school_id, email)
+    );
+
+    CREATE TABLE IF NOT EXISTS school_classes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      level_key TEXT NOT NULL,
+      name TEXT NOT NULL,
+      section TEXT NOT NULL DEFAULT 'A',
+      capacity INTEGER NOT NULL DEFAULT 35,
+      class_teacher_id INTEGER,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      UNIQUE(school_id, name, section)
+    );
+
+    CREATE TABLE IF NOT EXISTS teachers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      employee_code TEXT NOT NULL,
+      first_name TEXT NOT NULL,
+      last_name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      staff_type TEXT NOT NULL CHECK(staff_type IN ('Teaching', 'Non-Teaching')) DEFAULT 'Teaching',
+      department TEXT NOT NULL,
+      designation TEXT NOT NULL DEFAULT 'Instructor',
+      qualification TEXT NOT NULL,
+      base_salary REAL NOT NULL DEFAULT 3200,
+      photo_url TEXT NOT NULL DEFAULT '',
+      hire_date TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'Active',
+      UNIQUE(school_id, employee_code),
+      UNIQUE(school_id, email)
+    );
+
+    CREATE TABLE IF NOT EXISTS students (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      student_code TEXT NOT NULL,
+      admission_form_no TEXT NOT NULL DEFAULT '',
+      roll_no INTEGER NOT NULL DEFAULT 1,
+      first_name TEXT NOT NULL,
+      last_name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      alt_phone TEXT NOT NULL DEFAULT '',
+      date_of_birth TEXT NOT NULL,
+      gender TEXT NOT NULL DEFAULT 'Female',
+      blood_group TEXT NOT NULL DEFAULT '',
+      national_id TEXT NOT NULL DEFAULT '',
+      pen_no TEXT NOT NULL DEFAULT '',
+      grade_level TEXT NOT NULL,
+      section TEXT NOT NULL DEFAULT 'A',
+      category TEXT NOT NULL DEFAULT 'General',
+      religion TEXT NOT NULL DEFAULT '',
+      nationality TEXT NOT NULL DEFAULT 'Ghanaian',
+      guardian_name TEXT NOT NULL,
+      mother_name TEXT NOT NULL DEFAULT '',
+      guardian_phone TEXT NOT NULL,
+      address TEXT NOT NULL DEFAULT '',
+      district TEXT NOT NULL DEFAULT '',
+      state_region TEXT NOT NULL DEFAULT '',
+      pin_code TEXT NOT NULL DEFAULT '',
+      transport_fee REAL NOT NULL DEFAULT 0,
+      photo_url TEXT NOT NULL DEFAULT '',
+      remarks TEXT NOT NULL DEFAULT '',
+      enrollment_date TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'Active',
+      is_archived INTEGER NOT NULL DEFAULT 0,
+      archived_at TEXT,
+      archived_by INTEGER,
+      UNIQUE(school_id, student_code)
+    );
+
+    CREATE TABLE IF NOT EXISTS admission_enquiries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      enquiry_no TEXT NOT NULL,
+      student_name TEXT NOT NULL,
+      guardian_name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      email TEXT NOT NULL DEFAULT '',
+      target_grade TEXT NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL CHECK(status IN ('New', 'Follow-Up', 'Admitted', 'Closed')) DEFAULT 'New',
+      created_at TEXT NOT NULL DEFAULT (date('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS courses (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      course_code TEXT NOT NULL,
+      title TEXT NOT NULL,
+      department TEXT NOT NULL,
+      grade_level TEXT NOT NULL,
+      teacher_id INTEGER REFERENCES teachers(id) ON DELETE SET NULL,
+      room TEXT NOT NULL,
+      schedule TEXT NOT NULL,
+      capacity INTEGER NOT NULL DEFAULT 30,
+      UNIQUE(school_id, course_code)
+    );
+
+    CREATE TABLE IF NOT EXISTS enrollments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+      enrolled_at TEXT NOT NULL DEFAULT (date('now')),
+      UNIQUE(student_id, course_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS attendance (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+      date TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('Present', 'Absent', 'Late', 'Excused')),
+      remarks TEXT NOT NULL DEFAULT '',
+      UNIQUE(student_id, course_id, date)
+    );
+
+    CREATE TABLE IF NOT EXISTS grades (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+      assessment_name TEXT NOT NULL DEFAULT 'Terminal Assessment',
+      term TEXT NOT NULL DEFAULT 'Term 2',
+      class_score REAL NOT NULL DEFAULT 0,
+      exam_score REAL NOT NULL DEFAULT 0,
+      score REAL NOT NULL,
+      max_score REAL NOT NULL DEFAULT 100,
+      letter_grade TEXT NOT NULL,
+      recorded_at TEXT NOT NULL DEFAULT (date('now')),
+      is_archived INTEGER NOT NULL DEFAULT 0,
+      archived_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS student_report_meta (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      term TEXT NOT NULL DEFAULT 'Term 2',
+      conduct TEXT NOT NULL DEFAULT 'Respectful',
+      attitude TEXT NOT NULL DEFAULT 'Hardworking',
+      interest TEXT NOT NULL DEFAULT 'Reading',
+      teacher_remarks TEXT NOT NULL DEFAULT 'Consistent academic effort across subjects.',
+      promoted_to TEXT NOT NULL DEFAULT '',
+      UNIQUE(student_id, term)
+    );
+
+    CREATE TABLE IF NOT EXISTS fee_structures (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      grade_level TEXT NOT NULL,
+      fee_name TEXT NOT NULL,
+      amount REAL NOT NULL,
+      frequency TEXT NOT NULL DEFAULT 'Per Term'
+    );
+
+    CREATE TABLE IF NOT EXISTS fee_invoices (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      invoice_number TEXT NOT NULL,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      description TEXT NOT NULL,
+      amount REAL NOT NULL,
+      due_date TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('Paid', 'Pending', 'Overdue', 'Voided')) DEFAULT 'Pending',
+      paid_at TEXT,
+      is_archived INTEGER NOT NULL DEFAULT 0,
+      archived_at TEXT,
+      UNIQUE(school_id, invoice_number)
+    );
+
+    CREATE TABLE IF NOT EXISTS expenses (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      voucher_no TEXT NOT NULL,
+      category TEXT NOT NULL,
+      description TEXT NOT NULL,
+      amount REAL NOT NULL,
+      expense_date TEXT NOT NULL,
+      paid_to TEXT NOT NULL DEFAULT '',
+      is_archived INTEGER NOT NULL DEFAULT 0,
+      archived_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS payroll_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      teacher_id INTEGER NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
+      pay_month TEXT NOT NULL,
+      basic_salary REAL NOT NULL,
+      allowances REAL NOT NULL DEFAULT 0,
+      deductions REAL NOT NULL DEFAULT 0,
+      net_pay REAL NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('Paid', 'Pending')) DEFAULT 'Pending',
+      paid_at TEXT,
+      is_archived INTEGER NOT NULL DEFAULT 0,
+      UNIQUE(teacher_id, pay_month)
+    );
+
+    CREATE TABLE IF NOT EXISTS academic_deadlines (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'Enrollment',
+      due_date TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS notification_dismissals (
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      alert_key TEXT NOT NULL,
+      dismissed_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (school_id, alert_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      actor_user_id INTEGER,
+      actor_name TEXT NOT NULL,
+      actor_role TEXT NOT NULL,
+      module_key TEXT NOT NULL,
+      action TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL,
+      details_json TEXT NOT NULL DEFAULT '{}',
+      ip_address TEXT NOT NULL DEFAULT '127.0.0.1',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS timetables (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      day_of_week TEXT NOT NULL,
+      period_label TEXT NOT NULL,
+      start_time TEXT NOT NULL,
+      end_time TEXT NOT NULL,
+      class_name TEXT NOT NULL,
+      course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL,
+      teacher_id INTEGER REFERENCES teachers(id) ON DELETE SET NULL,
+      room TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS homework (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      class_name TEXT NOT NULL,
+      course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL,
+      teacher_id INTEGER REFERENCES teachers(id) ON DELETE SET NULL,
+      due_date TEXT NOT NULL,
+      max_points REAL NOT NULL DEFAULT 20,
+      status TEXT NOT NULL CHECK(status IN ('Active', 'Closed')) DEFAULT 'Active',
+      created_at TEXT NOT NULL DEFAULT (date('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS homework_submissions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      homework_id INTEGER NOT NULL REFERENCES homework(id) ON DELETE CASCADE,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      submission_text TEXT NOT NULL,
+      submitted_at TEXT NOT NULL DEFAULT (datetime('now')),
+      score REAL,
+      feedback TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL CHECK(status IN ('Submitted', 'Graded')) DEFAULT 'Submitted',
+      UNIQUE(homework_id, student_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS library_books (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      isbn TEXT NOT NULL,
+      title TEXT NOT NULL,
+      author TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'Textbook',
+      total_copies INTEGER NOT NULL DEFAULT 1,
+      available_copies INTEGER NOT NULL DEFAULT 1,
+      shelf_location TEXT NOT NULL DEFAULT 'Shelf A1'
+    );
+
+    CREATE TABLE IF NOT EXISTS library_loans (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      book_id INTEGER NOT NULL REFERENCES library_books(id) ON DELETE CASCADE,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      issued_date TEXT NOT NULL,
+      due_date TEXT NOT NULL,
+      returned_date TEXT,
+      status TEXT NOT NULL CHECK(status IN ('Issued', 'Returned', 'Overdue')) DEFAULT 'Issued'
+    );
+
+    CREATE TABLE IF NOT EXISTS transport_routes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      route_name TEXT NOT NULL,
+      vehicle_no TEXT NOT NULL,
+      driver_name TEXT NOT NULL,
+      driver_phone TEXT NOT NULL DEFAULT '',
+      stops TEXT NOT NULL DEFAULT '',
+      term_fee REAL NOT NULL DEFAULT 350,
+      capacity INTEGER NOT NULL DEFAULT 32
+    );
+
+    CREATE TABLE IF NOT EXISTS transport_assignments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      route_id INTEGER NOT NULL REFERENCES transport_routes(id) ON DELETE CASCADE,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      pickup_stop TEXT NOT NULL DEFAULT '',
+      UNIQUE(school_id, student_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS hostel_rooms (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      hostel_name TEXT NOT NULL,
+      room_no TEXT NOT NULL,
+      gender_group TEXT NOT NULL DEFAULT 'Girls',
+      capacity INTEGER NOT NULL DEFAULT 6,
+      term_fee REAL NOT NULL DEFAULT 800,
+      warden_name TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS hostel_allocations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      room_id INTEGER NOT NULL REFERENCES hostel_rooms(id) ON DELETE CASCADE,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      bed_no TEXT NOT NULL DEFAULT 'Bed 1',
+      UNIQUE(school_id, student_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS inventory_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      item_code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'Academic Supplies',
+      quantity INTEGER NOT NULL DEFAULT 0,
+      unit TEXT NOT NULL DEFAULT 'pcs',
+      reorder_level INTEGER NOT NULL DEFAULT 10,
+      location TEXT NOT NULL DEFAULT 'Main Store',
+      unit_cost REAL NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS announcements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      audience TEXT NOT NULL DEFAULT 'All School',
+      channel TEXT NOT NULL DEFAULT 'All Channels',
+      body TEXT NOT NULL,
+      author_name TEXT NOT NULL,
+      published_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS notification_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      recipient TEXT NOT NULL,
+      channel TEXT NOT NULL CHECK(channel IN ('SMS', 'Email', 'WhatsApp')),
+      subject TEXT NOT NULL,
+      message TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'Sent',
+      sent_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS school_documents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'Circular',
+      target_role TEXT NOT NULL DEFAULT 'All',
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      content_base64 TEXT NOT NULL DEFAULT '',
+      uploaded_by TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS grading_scales (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      grade TEXT NOT NULL,
+      min_score REAL NOT NULL,
+      max_score REAL NOT NULL,
+      remark TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 1
+    );
+
+    CREATE TABLE IF NOT EXISTS fee_deletion_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      invoice_id INTEGER NOT NULL,
+      invoice_number TEXT NOT NULL,
+      student_id INTEGER NOT NULL,
+      student_name TEXT NOT NULL,
+      student_code TEXT NOT NULL DEFAULT '',
+      amount REAL NOT NULL,
+      reason TEXT NOT NULL,
+      deleted_by TEXT NOT NULL,
+      deleted_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS exam_schedules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      exam_name TEXT NOT NULL,
+      term TEXT NOT NULL DEFAULT 'Term 2',
+      class_name TEXT NOT NULL,
+      course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL,
+      exam_date TEXT NOT NULL,
+      start_time TEXT NOT NULL DEFAULT '09:00',
+      end_time TEXT NOT NULL DEFAULT '11:00',
+      room TEXT NOT NULL DEFAULT 'Main Hall',
+      invigilator TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS class_subject_mappings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      class_name TEXT NOT NULL,
+      course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+      teacher_id INTEGER REFERENCES teachers(id) ON DELETE SET NULL,
+      is_mandatory INTEGER NOT NULL DEFAULT 1,
+      UNIQUE(school_id, class_name, course_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS email_otp_verifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      email TEXT NOT NULL,
+      purpose TEXT NOT NULL DEFAULT 'signup',
+      code_hash TEXT NOT NULL,
+      verification_token_hash TEXT NOT NULL DEFAULT '',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT NOT NULL,
+      verified_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  // Migrate notification_logs CHECK constraint if an existing DB only permits ('SMS', 'Email')
+  const notifTableRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='notification_logs'")
+    .get() as { sql?: string } | undefined;
+  if (notifTableRow?.sql && !notifTableRow.sql.includes("'WhatsApp'")) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE notification_logs_v2 (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+          recipient TEXT NOT NULL,
+          channel TEXT NOT NULL CHECK(channel IN ('SMS', 'Email', 'WhatsApp')),
+          subject TEXT NOT NULL,
+          message TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'Sent',
+          sent_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO notification_logs_v2 (id, school_id, recipient, channel, subject, message, status, sent_at)
+        SELECT id, school_id, recipient, channel, subject, message, status, sent_at FROM notification_logs;
+        DROP TABLE notification_logs;
+        ALTER TABLE notification_logs_v2 RENAME TO notification_logs;
+      `);
+    })();
+  }
+
+  // Additive column upgrades for existing databases
+  ensureColumn('schools', 'educational_levels_json', `TEXT NOT NULL DEFAULT '["kindergarten","primary","jhs"]'`);
+  ensureColumn('schools', 'enabled_modules_json', `TEXT NOT NULL DEFAULT '{}'`);
+  ensureColumn('schools', 'motto', `TEXT NOT NULL DEFAULT 'Excellence Through Discipline & Knowledge'`);
+  ensureColumn('schools', 'logo_url', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('schools', 'primary_color', `TEXT NOT NULL DEFAULT '#047857'`);
+  ensureColumn('schools', 'currency', `TEXT NOT NULL DEFAULT 'GHS'`);
+  ensureColumn('schools', 'class_teacher_signature_url', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('schools', 'head_teacher_signature_url', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('schools', 'id_card_design_json', `TEXT NOT NULL DEFAULT '{}'`);
+  ensureColumn('schools', 'r2_folder_prefix', `TEXT NOT NULL DEFAULT 'sirbus-media'`);
+  ensureColumn('schools', 'email_sender_name', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('schools', 'email_verified', `INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn('notification_logs', 'preview_html', `TEXT NOT NULL DEFAULT ''`);
+
+  ensureColumn('users', 'role_slug', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('users', 'custom_role_id', `INTEGER`);
+  ensureColumn('users', 'linked_student_ids_json', `TEXT NOT NULL DEFAULT '[]'`);
+  ensureColumn('users', 'permission_overrides_json', `TEXT NOT NULL DEFAULT '{}'`);
+  ensureColumn('users', 'failed_attempts', `INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn('users', 'locked_until', `TEXT`);
+  ensureColumn('users', 'password_reset_token', `TEXT`);
+  ensureColumn('users', 'password_reset_expires', `TEXT`);
+
+  ensureColumn('teachers', 'photo_url', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('students', 'pen_no', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('students', 'is_archived', `INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn('students', 'archived_at', `TEXT`);
+  ensureColumn('students', 'archived_by', `INTEGER`);
+
+  ensureColumn('grades', 'is_archived', `INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn('grades', 'archived_at', `TEXT`);
+
+  ensureColumn('fee_invoices', 'is_archived', `INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn('fee_invoices', 'archived_at', `TEXT`);
+
+  ensureColumn('expenses', 'is_archived', `INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn('expenses', 'archived_at', `TEXT`);
+
+  ensureColumn('payroll_records', 'is_archived', `INTEGER NOT NULL DEFAULT 0`);
+
+  const schoolCount = (db.prepare('SELECT COUNT(*) as c FROM schools').get() as { c: number }).c;
+  if (schoolCount === 0) {
+    seedDemoSchool();
+  } else {
+    // Ensure existing schools have built-in roles, grading scale & classes provisioned
+    const allSchools = db.prepare('SELECT id, educational_levels_json, enabled_modules_json FROM schools').all() as Array<{
+      id: number;
+      educational_levels_json: string;
+      enabled_modules_json: string;
+    }>;
+    for (const s of allSchools) {
+      seedRolesForSchool(s.id);
+      seedGradingScaleForSchool(s.id);
+      const classCnt = (db.prepare('SELECT COUNT(*) as c FROM school_classes WHERE school_id = ?').get(s.id) as { c: number }).c;
+      if (classCnt === 0) {
+        provisionLevelsForSchool(s.id, parseLevels(s.educational_levels_json), false);
+      }
+      if (!s.enabled_modules_json || s.enabled_modules_json === '{}') {
+        db.prepare('UPDATE schools SET enabled_modules_json = ? WHERE id = ?').run(
+          JSON.stringify(getDefaultEnabledModules()),
+          s.id
+        );
+      }
+      // Backfill role_slug on existing users
+      db.prepare(`
+        UPDATE users SET role_slug = CASE
+          WHEN role = 'admin' THEN 'admin'
+          WHEN role = 'student' THEN 'student'
+          WHEN role = 'parent' THEN 'parent'
+          WHEN role = 'staff' AND staff_type = 'Non-Teaching' THEN 'bursar'
+          ELSE 'teacher'
+        END
+        WHERE school_id = ? AND (role_slug IS NULL OR role_slug = '')
+      `).run(s.id);
+    }
+  }
+}
+
+function seedDemoSchool() {
+  const demoLevels: EducationLevelKey[] = ['kindergarten', 'primary', 'jhs'];
+  const demoModules = { ...getDefaultEnabledModules(), hostel: true };
+
+  const schoolInfo = db
+    .prepare(
+      `INSERT INTO schools (
+        name, slug, district, phone, email, address, academic_year, current_term, reopening_date,
+        plan, is_demo, educational_levels_json, enabled_modules_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+    )
+    .run(
+      'Sirbus Northbridge Academy',
+      'sirbus-northbridge',
+      'ACCRA METRO EDUCATION DIRECTORATE',
+      '0546541122',
+      'admin@northbridge.edu',
+      '140 Academy Way, Cantonments, Accra',
+      '2025/2026',
+      'Term 2',
+      'Tuesday, 21st April, 2026',
+      'Growth',
+      JSON.stringify(demoLevels),
+      JSON.stringify(demoModules)
+    );
+  const schoolId = Number(schoolInfo.lastInsertRowid);
+
+  seedRolesForSchool(schoolId);
+  provisionLevelsForSchool(schoolId, demoLevels, false);
+
+  const insertTeacher = db.prepare(`
+    INSERT INTO teachers (school_id, employee_code, first_name, last_name, email, phone, staff_type, department, designation, qualification, base_salary, hire_date, status)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const teachersData = [
+    ['FAC-101', 'Elena', 'Rostova', 'e.rostova@northbridge.edu', '054-110-0142', 'Teaching', 'Mathematics', 'Senior Mathematics Teacher', 'M.Ed. Mathematics', 4200, '2019-08-15', 'Active'],
+    ['FAC-102', 'Marcus', 'Vance', 'm.vance@northbridge.edu', '054-110-0148', 'Teaching', 'Sciences', 'Integrated Science Lead', 'M.Sc. Biology', 3900, '2020-09-01', 'Active'],
+    ['FAC-103', 'Clara', 'Whitmore', 'c.whitmore@northbridge.edu', '054-110-0153', 'Teaching', 'Humanities', 'Basic 4B Class Teacher', 'B.Ed. Primary Education', 3600, '2018-08-20', 'Active'],
+    ['FAC-104', 'Devon', 'Kulkarni', 'd.kulkarni@northbridge.edu', '054-110-0161', 'Teaching', 'Computing', 'ICT Instructor', 'B.Sc. Computer Science', 4000, '2021-01-12', 'Active'],
+    ['FAC-105', 'Sora', 'Takahashi', 's.takahashi@northbridge.edu', '054-110-0169', 'Teaching', 'Languages', 'Languages Lead', 'M.A. English & Twi', 3500, '2022-08-18', 'Active'],
+    ['STF-201', 'Samuel', 'Mensah', 's.mensah@northbridge.edu', '054-110-0181', 'Non-Teaching', 'Accounts', 'School Accountant & Bursar', 'B.Sc. Accounting (ICAG)', 3400, '2020-02-10', 'Active'],
+    ['STF-202', 'Grace', 'Appiah', 'g.appiah@northbridge.edu', '054-110-0188', 'Non-Teaching', 'Library & Records', 'Chief Librarian', 'B.A. Information Studies', 2800, '2021-05-03', 'Active'],
+  ];
+
+  const teacherIds: number[] = [];
+  for (const row of teachersData) {
+    const info = insertTeacher.run(schoolId, ...row);
+    teacherIds.push(Number(info.lastInsertRowid));
+  }
+
+  const insertStudent = db.prepare(`
+    INSERT INTO students (
+      school_id, student_code, admission_form_no, roll_no, first_name, last_name, email, phone, alt_phone,
+      date_of_birth, gender, blood_group, grade_level, section, guardian_name, mother_name, guardian_phone,
+      address, district, state_region, transport_fee, enrollment_date, status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const studentsData = [
+    ['ADM-26-1001', 'FORM-26-001', 1, 'Cassandra', 'Owusu Nyarko', 'cassandra.owusu@student.northbridge.edu', '054-200-0201', '024-200-1201', '2015-04-12', 'Female', 'O+', 'Basic 4', 'B', 'Kwame Owusu', 'Abena Owusu', '024-200-1201', '24 Cedar Lane, East Legon', 'Accra Metro', 'Greater Accra', 450, '2024-09-01', 'Active'],
+    ['ADM-26-1002', 'FORM-26-002', 2, 'Kofi', 'Boateng-Lin', 'kofi.lin@student.northbridge.edu', '054-200-0202', '024-200-1202', '2015-07-19', 'Male', 'A+', 'Basic 4', 'B', 'Kwame Owusu', 'Mei Lin', '024-200-1202', '24 Cedar Lane, East Legon', 'Accra Metro', 'Greater Accra', 0, '2024-09-01', 'Active'],
+    ['ADM-26-1003', 'FORM-26-003', 3, 'Lucas', 'Mercer', 'lucas.mercer@student.northbridge.edu', '054-200-0203', '024-200-1203', '2015-09-23', 'Male', 'B+', 'Basic 4', 'B', 'Hannah Mercer', 'Hannah Mercer', '024-200-1203', '19 Elm Street, Airport Res.', 'Accra Metro', 'Greater Accra', 450, '2024-09-01', 'Active'],
+    ['ADM-26-1004', 'FORM-26-004', 4, 'Nadia', 'Al-Mansoor', 'nadia.almansoor@student.northbridge.edu', '054-200-0204', '024-200-1204', '2014-01-17', 'Female', 'O+', 'Basic 5', 'A', 'Tariq Al-Mansoor', 'Layla Al-Mansoor', '024-200-1204', '104 Pine Road, Labone', 'Accra Metro', 'Greater Accra', 0, '2024-09-02', 'Active'],
+    ['ADM-26-1005', 'FORM-26-005', 5, 'Ethan', 'Calloway', 'ethan.calloway@student.northbridge.edu', '054-200-0205', '024-200-1205', '2014-06-05', 'Male', 'AB+', 'Basic 5', 'A', 'Rachel Calloway', 'Rachel Calloway', '024-200-1205', '12 Birch Court, Osu', 'Accra Metro', 'Greater Accra', 450, '2024-09-02', 'Active'],
+    ['ADM-26-1006', 'FORM-26-006', 6, 'Abena', 'Subramanian', 'abena.s@student.northbridge.edu', '054-200-0206', '024-200-1206', '2012-02-28', 'Female', 'A+', 'JHS 1', 'A', 'Anand Subramanian', 'Kavita Subramanian', '024-200-1206', '47 Maple Drive, Ridge', 'Accra Metro', 'Greater Accra', 0, '2023-09-01', 'Active'],
+    ['ADM-26-1007', 'FORM-26-007', 7, 'Yaw', 'Lindqvist', 'yaw.lindqvist@student.northbridge.edu', '054-200-0207', '024-200-1207', '2011-11-09', 'Male', 'O-', 'JHS 2', 'A', 'Astrid Lindqvist', 'Astrid Lindqvist', '024-200-1207', '9 Willow Way, Roman Ridge', 'Accra Metro', 'Greater Accra', 450, '2023-09-01', 'Active'],
+    ['ADM-26-1008', 'FORM-26-008', 8, 'Caleb', 'Okafor', 'caleb.okafor@student.northbridge.edu', '054-200-0208', '024-200-1208', '2020-05-03', 'Male', 'B+', 'KG 2', 'A', 'Ngozi Okafor', 'Ngozi Okafor', '024-200-1208', '31 Harbor Road, Tema', 'Accra Metro', 'Greater Accra', 0, '2025-09-01', 'Active'],
+  ];
+
+  const studentIds: number[] = [];
+  for (const row of studentsData) {
+    const info = insertStudent.run(schoolId, ...row);
+    studentIds.push(Number(info.lastInsertRowid));
+  }
+
+  // Seed user accounts across Ghana school roles
+  const insertUser = db.prepare(`
+    INSERT INTO users (
+      school_id, email, password_hash, role, role_slug, staff_type, full_name,
+      identifier_code, linked_student_id, linked_student_ids_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const demoSecretHash = hashPassword(crypto.randomBytes(24).toString('hex'));
+  insertUser.run(schoolId, 'admin@northbridge.edu', demoSecretHash, 'admin', 'admin', 'Administration', 'Dr. Margaret Hayes', 'ADM-001', null, '[]');
+  insertUser.run(schoolId, 'headteacher@northbridge.edu', demoSecretHash, 'staff', 'headteacher', 'Administration', 'Mr. Daniel Osei-Bonsu (Headteacher)', 'HT-002', null, '[]');
+  insertUser.run(schoolId, 'e.rostova@northbridge.edu', demoSecretHash, 'staff', 'teacher', 'Teaching', 'Dr. Elena Rostova (Teacher)', 'FAC-101', null, '[]');
+  insertUser.run(schoolId, 's.mensah@northbridge.edu', demoSecretHash, 'staff', 'accountant', 'Non-Teaching', 'Samuel Mensah (Accountant)', 'STF-201', null, '[]');
+  insertUser.run(schoolId, 'g.appiah@northbridge.edu', demoSecretHash, 'staff', 'librarian', 'Non-Teaching', 'Grace Appiah (Librarian)', 'STF-202', null, '[]');
+  insertUser.run(schoolId, 'cassandra.owusu@student.northbridge.edu', demoSecretHash, 'student', 'student', 'Student', 'Cassandra Owusu Nyarko', 'ADM-26-1001', studentIds[0], JSON.stringify([studentIds[0]]));
+  insertUser.run(schoolId, 'parent.owusu@northbridge.edu', demoSecretHash, 'parent', 'parent', 'Parent', 'Kwame Owusu (Guardian)', 'PAR-1001', studentIds[0], JSON.stringify([studentIds[0], studentIds[1]]));
+
+  const insertCourse = db.prepare(`
+    INSERT INTO courses (school_id, course_code, title, department, grade_level, teacher_id, room, schedule, capacity)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const coursesData = [
+    ['ENG-401', 'English Language', 'Languages', 'Basic 4', teacherIds[4], 'Room 4B', 'Mon / Wed / Fri · 08:30', 35],
+    ['MATH-401', 'Mathematics', 'Mathematics', 'Basic 4', teacherIds[0], 'Room 4B', 'Mon - Fri · 09:30', 35],
+    ['SCI-401', 'Integrated Science', 'Sciences', 'Basic 4', teacherIds[1], 'Lab 1', 'Tue / Thu · 10:30', 35],
+    ['COMP-401', 'Computing', 'Computing', 'Basic 4', teacherIds[3], 'ICT Lab', 'Tue / Thu · 13:00', 30],
+    ['HIST-401', 'History & Citizenship', 'Humanities', 'Basic 4', teacherIds[2], 'Room 4B', 'Mon / Wed · 11:30', 35],
+    ['ARTS-401', 'Creative Arts', 'Humanities', 'Basic 4', teacherIds[2], 'Studio A', 'Fri · 13:00', 35],
+    ['LANG-401', 'Ghanaian Language (Twi)', 'Languages', 'Basic 4', teacherIds[4], 'Room 4B', 'Tue / Thu · 14:00', 35],
+    ['RME-401', 'Religious & Moral Education', 'Humanities', 'Basic 4', teacherIds[2], 'Room 4B', 'Wed · 14:00', 35],
+  ];
+
+  const courseIds: number[] = [];
+  for (const row of coursesData) {
+    const info = insertCourse.run(schoolId, ...row);
+    courseIds.push(Number(info.lastInsertRowid));
+  }
+
+  const insertEnrollment = db.prepare(
+    'INSERT INTO enrollments (school_id, student_id, course_id, enrolled_at) VALUES (?, ?, ?, ?)'
+  );
+  for (const sid of [studentIds[0], studentIds[1], studentIds[2]]) {
+    for (const cid of courseIds) {
+      insertEnrollment.run(schoolId, sid, cid, '2026-01-12');
+    }
+  }
+  for (const sid of [studentIds[3], studentIds[4], studentIds[5], studentIds[6], studentIds[7]]) {
+    insertEnrollment.run(schoolId, sid, courseIds[1], '2026-01-12');
+    insertEnrollment.run(schoolId, sid, courseIds[2], '2026-01-12');
+  }
+
+  const insertAttendance = db.prepare(`
+    INSERT INTO attendance (school_id, student_id, course_id, date, status, remarks)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  for (let offset = -4; offset <= 0; offset++) {
+    const dStr = formatDateOffset(offset);
+    for (const sid of [studentIds[0], studentIds[1], studentIds[2]]) {
+      for (let cIdx = 0; cIdx < courseIds.length; cIdx++) {
+        if (offset === 0 && cIdx === 7) continue;
+        let st = 'Present';
+        if (sid === studentIds[2] && offset === -2 && cIdx === 2) st = 'Absent';
+        if (sid === studentIds[1] && offset === -1 && cIdx === 0) st = 'Late';
+        insertAttendance.run(schoolId, sid, courseIds[cIdx], dStr, st, '');
+      }
+    }
+  }
+
+  const insertGrade = db.prepare(`
+    INSERT INTO grades (school_id, student_id, course_id, assessment_name, term, class_score, exam_score, score, max_score, letter_grade, recorded_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 100, ?, ?)
+  `);
+
+  const cassandraScores: Array<[number, number, number]> = [
+    [courseIds[6], 26, 70],
+    [courseIds[3], 26, 59.5],
+    [courseIds[5], 30, 58.8],
+    [courseIds[1], 29, 70],
+    [courseIds[2], 27, 63.7],
+    [courseIds[0], 25, 60.2],
+    [courseIds[4], 29, 70],
+    [courseIds[7], 28, 70],
+  ];
+  for (const [cid, cls, ex] of cassandraScores) {
+    const total = Math.round((cls + ex) * 10) / 10;
+    insertGrade.run(schoolId, studentIds[0], cid, 'Terminal Examination', 'Term 2', cls, ex, total, computeLetterGrade(total, 100), formatDateOffset(-2));
+  }
+
+  const kofiScores: Array<[number, number, number]> = [
+    [courseIds[6], 25, 66],
+    [courseIds[3], 28, 64],
+    [courseIds[5], 29, 62],
+    [courseIds[1], 27, 65],
+    [courseIds[2], 28, 64],
+    [courseIds[0], 27, 64],
+    [courseIds[4], 26, 63],
+    [courseIds[7], 26, 64],
+  ];
+  for (const [cid, cls, ex] of kofiScores) {
+    const total = Math.round((cls + ex) * 10) / 10;
+    insertGrade.run(schoolId, studentIds[1], cid, 'Terminal Examination', 'Term 2', cls, ex, total, computeLetterGrade(total, 100), formatDateOffset(-2));
+  }
+
+  const lucasScores: Array<[number, number, number]> = [
+    [courseIds[6], 22, 54],
+    [courseIds[3], 24, 52],
+    [courseIds[5], 28, 63],
+    [courseIds[1], 23, 55],
+    [courseIds[2], 24, 56],
+    [courseIds[0], 25, 62],
+    [courseIds[4], 23, 58],
+    [courseIds[7], 24, 57],
+  ];
+  for (const [cid, cls, ex] of lucasScores) {
+    const total = Math.round((cls + ex) * 10) / 10;
+    insertGrade.run(schoolId, studentIds[2], cid, 'Terminal Examination', 'Term 2', cls, ex, total, computeLetterGrade(total, 100), formatDateOffset(-2));
+  }
+
+  db.prepare(`
+    INSERT INTO student_report_meta (school_id, student_id, term, conduct, attitude, interest, teacher_remarks, promoted_to)
+    VALUES (?, ?, 'Term 2', 'Respectful', 'Hardworking', 'Reading', 'Has improved steadily across all core subjects.', 'Basic 5')
+  `).run(schoolId, studentIds[0]);
+
+  db.prepare(`
+    INSERT INTO student_report_meta (school_id, student_id, term, conduct, attitude, interest, teacher_remarks, promoted_to)
+    VALUES (?, ?, 'Term 2', 'Disciplined', 'Focused', 'Science & Coding', 'Excellent analytical skills and classroom participation.', 'Basic 5')
+  `).run(schoolId, studentIds[1]);
+
+  const insertEnquiry = db.prepare(`
+    INSERT INTO admission_enquiries (school_id, enquiry_no, student_name, guardian_name, phone, email, target_grade, notes, status)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  insertEnquiry.run(schoolId, 'ENQ-2026-01', 'Kofi Boateng', 'Ama Boateng', '024-555-3101', 'ama.boateng@example.com', 'Basic 4', 'Transferring from Ridge Prep, requested campus tour.', 'New');
+  insertEnquiry.run(schoolId, 'ENQ-2026-02', 'Sophia Mensah', 'Daniel Mensah', '024-555-3102', 'd.mensah@example.com', 'JHS 1', 'Submitted transcript for Term 3 entry.', 'Follow-Up');
+
+  const insertFeeStruct = db.prepare(`
+    INSERT INTO fee_structures (school_id, grade_level, fee_name, amount, frequency)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+  insertFeeStruct.run(schoolId, 'KG 2', 'Early Childhood Tuition & Activity Kit', 950, 'Per Term');
+  insertFeeStruct.run(schoolId, 'Basic 4', 'Tuition & Learning Materials', 1200, 'Per Term');
+  insertFeeStruct.run(schoolId, 'Basic 4', 'ICT & Science Lab Levy', 250, 'Per Term');
+  insertFeeStruct.run(schoolId, 'JHS 1', 'JHS Tuition & BECE Prep Levy', 1550, 'Per Term');
+
+  const insertInv = db.prepare(`
+    INSERT INTO fee_invoices (school_id, invoice_number, student_id, description, amount, due_date, status, paid_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  insertInv.run(schoolId, 'INV-2026-001', studentIds[0], 'Term 2 Tuition & Transport Fee', 1650, '2026-09-15', 'Paid', '2026-09-10');
+  insertInv.run(schoolId, 'INV-2026-002', studentIds[1], 'Term 2 Tuition & ICT Levy', 1450, '2026-09-15', 'Paid', '2026-09-12');
+  insertInv.run(schoolId, 'INV-2026-003', studentIds[2], 'Term 2 Tuition Installment II', 950, formatDateOffset(10), 'Pending', null);
+  insertInv.run(schoolId, 'INV-2026-004', studentIds[5], 'Term 2 JHS Tuition & Lab Levy', 1550, formatDateOffset(-5), 'Overdue', null);
+  insertInv.run(schoolId, 'INV-2026-005', studentIds[6], 'Term 2 JHS Boarding & Tech Fee', 820, formatDateOffset(-2), 'Overdue', null);
+
+  const insertExp = db.prepare(`
+    INSERT INTO expenses (school_id, voucher_no, category, description, amount, expense_date, paid_to)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  insertExp.run(schoolId, 'EXP-2026-01', 'Utilities', 'ECG & Ghana Water Campus Billing', 840, formatDateOffset(-10), 'ECG Metro District');
+  insertExp.run(schoolId, 'EXP-2026-02', 'Supplies', 'Science Lab Reagents & Printed Report Sheets', 620, formatDateOffset(-6), 'Academic Press Ghana Ltd');
+  insertExp.run(schoolId, 'EXP-2026-03', 'Transport', 'School Bus Fuel & Routine Servicing', 510, formatDateOffset(-3), 'Goil Fleet Station');
+
+  const payMonth = new Date().toISOString().slice(0, 7);
+  const insertPay = db.prepare(`
+    INSERT INTO payroll_records (school_id, teacher_id, pay_month, basic_salary, allowances, deductions, net_pay, status, paid_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  teacherIds.forEach((tid, idx) => {
+    const base = teachersData[idx][10] as number;
+    const allow = 250;
+    const ded = 120;
+    const net = base + allow - ded;
+    const paid = idx < 4 ? 'Paid' : 'Pending';
+    insertPay.run(schoolId, tid, payMonth, base, allow, ded, net, paid, paid === 'Paid' ? formatDateOffset(-1) : null);
+  });
+
+  const insertDl = db.prepare(`
+    INSERT INTO academic_deadlines (school_id, title, category, due_date, description)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+  insertDl.run(schoolId, 'Term 3 Course & Class Registration Closes', 'Enrollment', formatDateOffset(4), 'Finalize class rosters and promotion lists.');
+  insertDl.run(schoolId, 'Terminal Report Card Distribution Day', 'Enrollment', formatDateOffset(9), 'Print and publish signed terminal report sheets to parent portals.');
+
+  // Seed Timetable
+  const insertTT = db.prepare(`
+    INSERT INTO timetables (school_id, day_of_week, period_label, start_time, end_time, class_name, course_id, teacher_id, room)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  insertTT.run(schoolId, 'Monday', 'Period 1', '08:00', '09:00', 'Basic 4', courseIds[0], teacherIds[4], 'Room 4B');
+  insertTT.run(schoolId, 'Monday', 'Period 2', '09:10', '10:10', 'Basic 4', courseIds[1], teacherIds[0], 'Room 4B');
+  insertTT.run(schoolId, 'Tuesday', 'Period 1', '08:00', '09:00', 'Basic 4', courseIds[2], teacherIds[1], 'Lab 1');
+  insertTT.run(schoolId, 'Tuesday', 'Period 3', '10:30', '11:30', 'Basic 4', courseIds[3], teacherIds[3], 'ICT Lab');
+  insertTT.run(schoolId, 'Wednesday', 'Period 2', '09:10', '10:10', 'Basic 4', courseIds[4], teacherIds[2], 'Room 4B');
+
+  // Seed Homework
+  const hwInfo = db.prepare(`
+    INSERT INTO homework (school_id, title, description, class_name, course_id, teacher_id, due_date, max_points, status)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active')
+  `).run(
+    schoolId,
+    'Fractions & Word Problems Worksheet',
+    'Complete Exercises 1 to 10 in your NaCCA Mathematics workbook and submit your answers.',
+    'Basic 4',
+    courseIds[1],
+    teacherIds[0],
+    formatDateOffset(3),
+    20
+  );
+  db.prepare(`
+    INSERT INTO homework_submissions (school_id, homework_id, student_id, submission_text, score, feedback, status)
+    VALUES (?, ?, ?, ?, 18, 'Well structured workings and accurate answers.', 'Graded')
+  `).run(schoolId, Number(hwInfo.lastInsertRowid), studentIds[0], 'Completed all 10 fraction problems showing LCM steps.');
+
+  // Seed Library
+  const book1 = db.prepare(`
+    INSERT INTO library_books (school_id, isbn, title, author, category, total_copies, available_copies, shelf_location)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(schoolId, '978-9988-401-11', 'NaCCA Primary Mathematics Basic 4', 'Prof. K. Asiedu', 'Textbook', 25, 24, 'Shelf B2');
+  db.prepare(`
+    INSERT INTO library_books (school_id, isbn, title, author, category, total_copies, available_copies, shelf_location)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(schoolId, '978-9988-204-88', 'The Ananse Stories Anthology', 'Efua Sutherland', 'Literature', 15, 15, 'Shelf A1');
+  db.prepare(`
+    INSERT INTO library_loans (school_id, book_id, student_id, issued_date, due_date, status)
+    VALUES (?, ?, ?, ?, ?, 'Issued')
+  `).run(schoolId, Number(book1.lastInsertRowid), studentIds[0], formatDateOffset(-4), formatDateOffset(10));
+
+  // Seed Transport
+  const route1 = db.prepare(`
+    INSERT INTO transport_routes (school_id, route_name, vehicle_no, driver_name, driver_phone, stops, term_fee, capacity)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(schoolId, 'East Legon – Cantonments Express', 'GW-4821-24', 'Emmanuel Tetteh', '024-880-1122', 'A&C Mall · Shiashie · 37 Station · Campus', 450, 32);
+  db.prepare(`
+    INSERT INTO transport_assignments (school_id, route_id, student_id, pickup_stop)
+    VALUES (?, ?, ?, ?)
+  `).run(schoolId, Number(route1.lastInsertRowid), studentIds[0], 'A&C Mall Junction');
+
+  // Seed Hostel
+  const room1 = db.prepare(`
+    INSERT INTO hostel_rooms (school_id, hostel_name, room_no, gender_group, capacity, term_fee, warden_name)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(schoolId, 'Yaa Asantewaa House', 'YA-102', 'Girls', 6, 850, 'Mrs. Comfort Boateng');
+  db.prepare(`
+    INSERT INTO hostel_allocations (school_id, room_id, student_id, bed_no)
+    VALUES (?, ?, ?, ?)
+  `).run(schoolId, Number(room1.lastInsertRowid), studentIds[5], 'Bed B2');
+
+  // Seed Inventory
+  db.prepare(`
+    INSERT INTO inventory_items (school_id, item_code, name, category, quantity, unit, reorder_level, location, unit_cost)
+    VALUES (?, 'INV-LAB-01', 'Microscope Optical Sets', 'Science Lab', 18, 'units', 6, 'Science Lab 1', 145)
+  `).run(schoolId);
+  db.prepare(`
+    INSERT INTO inventory_items (school_id, item_code, name, category, quantity, unit, reorder_level, location, unit_cost)
+    VALUES (?, 'INV-STA-04', 'A4 Examination Answer Booklets', 'Stationery', 42, 'packs', 50, 'Central Store', 18)
+  `).run(schoolId);
+
+  // Seed Announcements & Logs
+  db.prepare(`
+    INSERT INTO announcements (school_id, title, audience, channel, body, author_name)
+    VALUES (?, ?, 'Parents & Students', 'All Channels', ?, 'Dr. Margaret Hayes')
+  `).run(
+    schoolId,
+    'Mid-Term Open Day & PTA Consultation',
+    'Parents and guardians are invited this Friday from 9:00 AM to review Term 2 classwork and terminal report readiness.'
+  );
+  db.prepare(`
+    INSERT INTO notification_logs (school_id, recipient, channel, subject, message, status)
+    VALUES (?, '+233 24 200 1201', 'SMS', 'Fee Receipt Confirmation', 'Dear Kwame Owusu, GHS 1,650.00 payment for INV-2026-001 has been confirmed.', 'Sent')
+  `).run(schoolId);
+
+  // Seed Sample Document
+  const sampleCircular = Buffer.from(
+    'SIRBUS NORTHBRIDGE ACADEMY\nTERM 2 ACADEMIC CALENDAR & REOPENING NOTICE\nReopening Date: Tuesday, 21st April, 2026\nAll parents should settle outstanding levies before report collection.',
+    'utf8'
+  ).toString('base64');
+  db.prepare(`
+    INSERT INTO school_documents (school_id, title, category, target_role, file_name, mime_type, size_bytes, content_base64, uploaded_by)
+    VALUES (?, 'Term 2 Reopening Circular', 'Circular', 'All', 'term2_reopening_circular.txt', 'text/plain', ?, ?, 'Dr. Margaret Hayes')
+  `).run(schoolId, Buffer.from(sampleCircular, 'base64').length, sampleCircular);
+
+  seedGradingScaleForSchool(schoolId);
+
+  // Seed Class-Subject Mappings & Exam Schedule for Basic 4
+  const mapStmt = db.prepare(
+    `INSERT OR IGNORE INTO class_subject_mappings (school_id, class_name, course_id, teacher_id, is_mandatory)
+     VALUES (?, 'Basic 4', ?, ?, 1)`
+  );
+  courseIds.forEach((cid, idx) => {
+    mapStmt.run(schoolId, cid, teacherIds[idx % teacherIds.length]);
+  });
+
+  const insertExam = db.prepare(
+    `INSERT INTO exam_schedules (school_id, exam_name, term, class_name, course_id, exam_date, start_time, end_time, room, invigilator)
+     VALUES (?, ?, 'Term 2', 'Basic 4', ?, ?, ?, ?, ?, ?)`
+  );
+  insertExam.run(schoolId, 'End of Term 2 Examination', courseIds[0], formatDateOffset(5), '08:30', '10:30', 'Assembly Hall A', 'Dr. Elena Rostova');
+  insertExam.run(schoolId, 'End of Term 2 Examination', courseIds[1], formatDateOffset(6), '08:30', '10:30', 'Assembly Hall A', 'Clara Whitmore');
+  insertExam.run(schoolId, 'End of Term 2 Examination', courseIds[2], formatDateOffset(7), '09:00', '11:00', 'Science Lab 1', 'Marcus Vance');
+
+  writeAuditLog(
+    schoolId,
+    { userId: null, fullName: 'System Bootstrap', roleName: 'System' },
+    'school_settings',
+    'SEED',
+    'School',
+    schoolId,
+    'Initialized Ghana Multi-School demo tenant with Kindergarten, Primary, and JHS levels.',
+    { levels: demoLevels }
+  );
+}
+
+initializeDatabase();
+
+const app = express();
+app.use(express.json({ limit: '6mb' }));
+
+// Ephemeral or master-key-backed ECDH P-256 keypair for client-side payload encryption
+const SERVER_ECDH = crypto.createECDH('prime256v1');
+const encryptionSeed = process.env.ENCRYPTION_MASTER_KEY || SESSION_SECRET;
+SERVER_ECDH.setPrivateKey(crypto.createHash('sha256').update(`ghana-sms-ecdh:${encryptionSeed}`).digest());
+const SERVER_ECDH_PUB_UNCOMPRESSED = SERVER_ECDH.getPublicKey(); // 65 bytes: 0x04 || X(32) || Y(32)
+const SERVER_ECDH_KID = crypto.createHash('sha256').update(SERVER_ECDH_PUB_UNCOMPRESSED).digest('hex').slice(0, 16);
+const SERVER_ECDH_JWK = {
+  kty: 'EC',
+  crv: 'P-256',
+  x: SERVER_ECDH_PUB_UNCOMPRESSED.subarray(1, 33).toString('base64url'),
+  y: SERVER_ECDH_PUB_UNCOMPRESSED.subarray(33, 65).toString('base64url'),
+  ext: true,
+};
+
+// Security headers on all responses (allow AI Studio & Cloud Run preview iframes cleanly)
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader(
+    'Content-Security-Policy',
+    "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com https://*.run.app"
+  );
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+// Transparent ECDH P-256 + HKDF-SHA256 + AES-256-GCM decryption for encrypted sensitive requests
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (req.headers['x-payload-encrypted'] !== '1') {
+    next();
+    return;
+  }
+  const env = (req.body as { encrypted_payload?: Record<string, unknown> } | undefined)?.encrypted_payload;
+  if (!env || env.v !== 1 || env.alg !== 'ECDH-P256-HKDF-SHA256-AES256-GCM') {
+    res.status(400).json({ error: 'Invalid encrypted payload envelope.' });
+    return;
+  }
+  if (env.kid !== SERVER_ECDH_KID) {
+    res.status(400).json({ error: 'Server encryption key rotated. Refresh and retry.' });
+    return;
+  }
+  try {
+    const epk = env.epk as { x?: string; y?: string };
+    if (!epk?.x || !epk?.y) {
+      res.status(400).json({ error: 'Missing client ephemeral public key.' });
+      return;
+    }
+    const clientPubUncompressed = Buffer.concat([
+      Buffer.from([0x04]),
+      Buffer.from(epk.x, 'base64url'),
+      Buffer.from(epk.y, 'base64url'),
+    ]);
+    const sharedSecret = SERVER_ECDH.computeSecret(clientPubUncompressed);
+    const cleanPath = req.path.split('?')[0];
+    const salt = Buffer.from(`ghana-sms-kid:${SERVER_ECDH_KID}`, 'utf8');
+    const info = Buffer.from(`ghana-sms-v1:${req.method.toUpperCase()}:${cleanPath}`, 'utf8');
+    const aad = Buffer.from(`${req.method.toUpperCase()}:${cleanPath}`, 'utf8');
+    const aesKey = Buffer.from(crypto.hkdfSync('sha256', sharedSecret, salt, info, 32));
+    const iv = Buffer.from(String(env.iv || ''), 'base64');
+    const combined = Buffer.from(String(env.ciphertext || ''), 'base64');
+    if (iv.length !== 12 || combined.length < 16) {
+      res.status(400).json({ error: 'Malformed AES-GCM ciphertext.' });
+      return;
+    }
+    const ciphertext = combined.subarray(0, combined.length - 16);
+    const authTag = combined.subarray(combined.length - 16);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', aesKey, iv);
+    decipher.setAAD(aad);
+    decipher.setAuthTag(authTag);
+    const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    req.body = JSON.parse(plaintext);
+    (req as Request & { payloadEncrypted?: boolean }).payloadEncrypted = true;
+    next();
+  } catch {
+    res.status(400).json({ error: 'Failed to decrypt or authenticate sensitive payload.' });
+  }
+});
+
+app.get('/api/security/public-key', (_req, res) => {
+  res.json({
+    kid: SERVER_ECDH_KID,
+    alg: 'ECDH-P256-HKDF-SHA256-AES256-GCM',
+    publicKeyJwk: SERVER_ECDH_JWK,
+  });
+});
+
+app.get('/api/security/status', requireAuth, async (req: AuthedRequest, res) => {
+  const pgStatus = isPostgresConfigured()
+    ? await ensureAndVerifyPostgresRls()
+    : { connected: false, policiesApplied: 0, rlsTables: [] };
+  res.json({
+    encryption: {
+      algorithm: 'ECDH-P256-HKDF-SHA256-AES256-GCM',
+      kid: SERVER_ECDH_KID,
+      active: true,
+    },
+    rls: {
+      postgresConfigured: isPostgresConfigured(),
+      postgresConnected: pgStatus.connected,
+      policiesApplied: pgStatus.policiesApplied,
+      rlsTables: pgStatus.rlsTables,
+      tenantIsolationSchoolId: req.auth!.schoolId,
+      error: pgStatus.error,
+    },
+  });
+});
+
+const authLimiter = createRateLimiter('auth', 20, 60 * 1000);
+const resetLimiter = createRateLimiter('reset', 10, 60 * 1000);
+
+// =======================
+// PUBLIC AUTH, REGISTRATION & PASSWORD RECOVERY
+// =======================
+
+function hashOtpValue(raw: string): string {
+  return crypto.createHmac('sha256', SESSION_SECRET).update(raw).digest('hex');
+}
+
+app.post('/api/auth/send-signup-otp', resetLimiter, async (req, res) => {
+  const { email, school_name } = req.body as { email?: string; school_name?: string };
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    res.status(400).json({ error: 'Enter a valid school administrator email address.' });
+    return;
+  }
+
+  const existingSchool = db.prepare('SELECT id FROM schools WHERE LOWER(email) = ?').get(cleanEmail);
+  if (existingSchool) {
+    res.status(400).json({ error: 'An account with this school email already exists. Please sign in.' });
+    return;
+  }
+
+  const otpCode = String(crypto.randomInt(100000, 1000000));
+  const codeHash = hashOtpValue(`${cleanEmail}:${otpCode}`);
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+
+  db.prepare(`DELETE FROM email_otp_verifications WHERE email = ? AND purpose = 'signup'`).run(cleanEmail);
+  db.prepare(
+    `INSERT INTO email_otp_verifications (email, purpose, code_hash, expires_at)
+     VALUES (?, 'signup', ?, ?)`
+  ).run(cleanEmail, codeHash, expiresAt);
+
+  const labelSchool = String(school_name || 'Your New School').trim();
+  const mailResult = await sendBrandedSchoolEmail({
+    to: cleanEmail,
+    school: {
+      name: labelSchool,
+      district: 'School Onboarding Verification',
+      email: cleanEmail,
+      primary_color: '#047857',
+      motto: 'Ghana Multi-School Management Platform',
+    },
+    subject: 'Verify Your School Administrator Email (OTP)',
+    badgeLabel: 'Email Verification',
+    bodyText: `Use the 6-digit verification code below to confirm ownership of ${cleanEmail} and finish creating the ${labelSchool} workspace.`,
+    otpCode,
+    footerNote: 'Sent by Sirbus Campus OS Security Verification Service.',
+  });
+
+  res.json({
+    sent: true,
+    email: cleanEmail,
+    expiresInMinutes: 10,
+    provider: mailResult.provider,
+    delivered: mailResult.delivered,
+    message: mailResult.delivered
+      ? `Verification OTP sent to ${cleanEmail} via Gmail SMTP.`
+      : `Verification OTP generated for ${cleanEmail}. Configure Gmail SMTP secrets to send live inbox emails.`,
+    ...(mailResult.delivered ? {} : { demo_otp_code: otpCode }),
+  });
+});
+
+app.post('/api/auth/verify-signup-otp', authLimiter, (req, res) => {
+  const { email, otp_code } = req.body as { email?: string; otp_code?: string };
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanCode = String(otp_code || '').trim();
+  if (!cleanEmail || !/^\d{6}$/.test(cleanCode)) {
+    res.status(400).json({ error: 'Valid email and 6-digit OTP code are required.' });
+    return;
+  }
+
+  const record = db
+    .prepare(
+      `SELECT id, code_hash, attempts, expires_at
+       FROM email_otp_verifications
+       WHERE email = ? AND purpose = 'signup'
+       ORDER BY id DESC LIMIT 1`
+    )
+    .get(cleanEmail) as
+    | { id: number; code_hash: string; attempts: number; expires_at: string }
+    | undefined;
+
+  if (!record) {
+    res.status(400).json({ error: 'No active OTP found for this email. Request a new verification code.' });
+    return;
+  }
+  if (record.attempts >= 5) {
+    res.status(429).json({ error: 'Too many invalid OTP attempts. Request a new verification code.' });
+    return;
+  }
+  if (new Date(record.expires_at).getTime() < Date.now()) {
+    res.status(400).json({ error: 'Verification OTP has expired. Request a new code.' });
+    return;
+  }
+
+  const candidateHash = hashOtpValue(`${cleanEmail}:${cleanCode}`);
+  const match = crypto.timingSafeEqual(
+    Buffer.from(record.code_hash, 'hex'),
+    Buffer.from(candidateHash, 'hex')
+  );
+  if (!match) {
+    db.prepare('UPDATE email_otp_verifications SET attempts = attempts + 1 WHERE id = ?').run(record.id);
+    res.status(400).json({ error: 'Invalid OTP verification code.' });
+    return;
+  }
+
+  const verificationToken = crypto.randomBytes(24).toString('hex');
+  const tokenHash = hashOtpValue(`${cleanEmail}:${verificationToken}`);
+  db.prepare(
+    `UPDATE email_otp_verifications
+     SET verified_at = datetime('now'), verification_token_hash = ?
+     WHERE id = ?`
+  ).run(tokenHash, record.id);
+
+  res.json({
+    verified: true,
+    email: cleanEmail,
+    verification_token: verificationToken,
+  });
+});
+
+app.post('/api/auth/register-school', authLimiter, async (req, res) => {
+  const {
+    school_name,
+    district,
+    phone,
+    email,
+    password,
+    full_name,
+    plan,
+    educational_levels,
+    enabled_modules,
+    otp_verification_token,
+  } = req.body as {
+    school_name?: string;
+    district?: string;
+    phone?: string;
+    email?: string;
+    password?: string;
+    full_name?: string;
+    plan?: string;
+    educational_levels?: EducationLevelKey[];
+    enabled_modules?: Partial<Record<ModuleKey, boolean>>;
+    otp_verification_token?: string;
+  };
+
+  if (!school_name || !email || !password || !full_name) {
+    res.status(400).json({ error: 'School name, administrator name, email, and password are required.' });
+    return;
+  }
+  if (password.length < 6) {
+    res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+    return;
+  }
+
+  const validLevelSet = new Set<string>(GHANA_EDUCATION_LEVELS.map((l) => l.key));
+  const selectedLevels: EducationLevelKey[] = Array.isArray(educational_levels)
+    ? educational_levels.filter((k): k is EducationLevelKey => validLevelSet.has(k))
+    : [];
+
+  if (selectedLevels.length === 0) {
+    res.status(400).json({ error: 'Select at least one Ghana educational level (e.g., Creche, Primary, JHS).' });
+    return;
+  }
+
+  const cleanEmail = email.trim().toLowerCase();
+  const existingSchool = db.prepare('SELECT id FROM schools WHERE LOWER(email) = ?').get(cleanEmail);
+  if (existingSchool) {
+    res.status(400).json({ error: 'An account with this school email already exists. Please sign in.' });
+    return;
+  }
+
+  let emailVerified = 0;
+  if (otp_verification_token) {
+    const tokenHash = hashOtpValue(`${cleanEmail}:${otp_verification_token}`);
+    const otpRec = db
+      .prepare(
+        `SELECT id, verified_at, expires_at
+         FROM email_otp_verifications
+         WHERE email = ? AND purpose = 'signup' AND verification_token_hash = ? AND verified_at IS NOT NULL
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get(cleanEmail, tokenHash) as { id: number } | undefined;
+    if (!otpRec) {
+      res.status(400).json({ error: 'Invalid or expired email verification token. Verify your OTP again.' });
+      return;
+    }
+    emailVerified = 1;
+    db.prepare('DELETE FROM email_otp_verifications WHERE email = ?').run(cleanEmail);
+  }
+
+  const baseSlug =
+    school_name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'school';
+  const slug = `${baseSlug}-${crypto.randomBytes(2).toString('hex')}`;
+
+  const moduleConfig = {
+    ...getDefaultEnabledModules(),
+    ...(enabled_modules || {}),
+    school_settings: true,
+  };
+
+  const tx = db.transaction(() => {
+    const sInfo = db
+      .prepare(
+        `INSERT INTO schools (
+          name, slug, district, phone, email, plan, is_demo, email_verified, educational_levels_json, enabled_modules_json
+        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
+      )
+      .run(
+        school_name.trim(),
+        slug,
+        (district || 'Accra Metro Education Directorate').trim(),
+        (phone || '').trim(),
+        cleanEmail,
+        (plan || 'Growth').trim(),
+        emailVerified,
+        JSON.stringify(selectedLevels),
+        JSON.stringify(moduleConfig)
+      );
+    const schoolId = Number(sInfo.lastInsertRowid);
+
+    seedRolesForSchool(schoolId);
+    seedGradingScaleForSchool(schoolId);
+    provisionLevelsForSchool(schoolId, selectedLevels, true);
+
+    const passwordHash = hashPassword(password);
+    const uInfo = db
+      .prepare(
+        `INSERT INTO users (school_id, email, password_hash, role, role_slug, staff_type, full_name, identifier_code, status)
+         VALUES (?, ?, ?, 'admin', 'admin', 'Administration', ?, 'ADM-001', 'Active')`
+      )
+      .run(schoolId, cleanEmail, passwordHash, full_name.trim());
+    const userId = Number(uInfo.lastInsertRowid);
+
+    const firstClass =
+      GHANA_EDUCATION_LEVELS.find((l) => l.key === selectedLevels[0])?.classes[0] || 'Basic 1';
+    db.prepare(
+      `INSERT INTO fee_structures (school_id, grade_level, fee_name, amount, frequency)
+       VALUES (?, ?, 'Termly Tuition Fee', 1000, 'Per Term')`
+    ).run(schoolId, firstClass);
+
+    db.prepare(
+      `INSERT INTO academic_deadlines (school_id, title, category, due_date, description)
+       VALUES (?, 'New Term Enrollment Cutoff', 'Enrollment', ?, 'Complete student admissions and class assignments.')`
+    ).run(schoolId, formatDateOffset(14));
+
+    writeAuditLog(
+      schoolId,
+      { userId, fullName: full_name.trim(), roleName: 'School Administrator' },
+      'school_settings',
+      'REGISTER_SCHOOL',
+      'School',
+      schoolId,
+      `Registered school workspace with levels: ${selectedLevels.join(', ')}`,
+      { levels: selectedLevels, emailVerified: Boolean(emailVerified) }
+    );
+
+    return { schoolId, userId };
+  });
+
+  const { schoolId, userId } = tx();
+  const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId) as Record<string, unknown>;
+  const serializedSchool = serializeSchool(schoolRow);
+
+  // Send branded school welcome email cleanly
+  sendBrandedSchoolEmail({
+    to: cleanEmail,
+    school: {
+      name: String(schoolRow.name),
+      district: String(schoolRow.district),
+      phone: String(schoolRow.phone),
+      email: cleanEmail,
+      primary_color: String(schoolRow.primary_color || '#047857'),
+      motto: String(schoolRow.motto || ''),
+    },
+    recipientName: full_name.trim(),
+    badgeLabel: 'Workspace Ready',
+    subject: `Welcome to Sirbus Campus OS — ${schoolRow.name}`,
+    bodyText: `Your independent multi-tenant school workspace (${slug}) has been provisioned with levels: ${selectedLevels.join(
+      ', '
+    )}.\n\nYou can now customize your school logo, Student & Staff ID Card designs, Cloudflare R2 media folder, and staff/student portal accounts from School Settings.`,
+  })
+    .then((mailRes) => {
+      db.prepare(
+        `INSERT INTO notification_logs (school_id, recipient, channel, subject, message, status, preview_html)
+         VALUES (?, ?, 'Email', ?, ?, ?, ?)`
+      ).run(
+        schoolId,
+        cleanEmail,
+        `Welcome to ${schoolRow.name}`,
+        `School workspace created (${slug}).`,
+        mailRes.delivered ? 'Sent (Gmail SMTP)' : 'Logged',
+        mailRes.previewHtml
+      );
+    })
+    .catch(() => {});
+
+  const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as {
+    id: number;
+    school_id: number;
+    email: string;
+    role: UserRole;
+    role_slug: string;
+    custom_role_id: number | null;
+    staff_type: string;
+    full_name: string;
+    linked_student_id: number | null;
+    linked_student_ids_json: string;
+    permission_overrides_json: string;
+  };
+  const resolvedRole = resolveUserPermissions(schoolId, userRow);
+  const authUser: ResolvedAuthContext = {
+    userId,
+    schoolId,
+    role: 'admin',
+    roleSlug: resolvedRole.roleSlug,
+    roleName: resolvedRole.roleName,
+    staffType: 'Administration',
+    fullName: full_name.trim(),
+    email: cleanEmail,
+    linkedStudentId: null,
+    linkedStudentIds: [],
+    permissions: resolvedRole.permissions,
+    educationalLevels: selectedLevels,
+    enabledModules: moduleConfig,
+  };
+  const token = signToken({ userId, schoolId, role: 'admin' });
+  res.status(201).json({ token, user: authUser, school: serializedSchool });
+});
+
+app.post('/api/auth/login', authLimiter, (req, res) => {
+  const { role, identifier, password, school_slug } = req.body as {
+    role?: UserRole;
+    identifier?: string;
+    password?: string;
+    school_slug?: string;
+  };
+  if (!role || !identifier || !password) {
+    res.status(400).json({ error: 'Role, email/ID, and password are required.' });
+    return;
+  }
+
+  const cleanId = identifier.trim().toLowerCase();
+  let sql = `
+    SELECT u.*, s.name as school_name, s.slug as school_slug
+    FROM users u
+    JOIN schools s ON s.id = u.school_id
+    WHERE u.role = ?
+      AND (LOWER(u.email) = ? OR LOWER(u.identifier_code) = ?)
+  `;
+  const params: Array<string> = [role, cleanId, cleanId];
+  if (school_slug && school_slug.trim()) {
+    sql += ' AND s.slug = ?';
+    params.push(school_slug.trim());
+  }
+  sql += ' ORDER BY u.id DESC LIMIT 1';
+
+  const user = db.prepare(sql).get(...params) as
+    | {
+        id: number;
+        school_id: number;
+        email: string;
+        password_hash: string;
+        role: UserRole;
+        role_slug: string;
+        custom_role_id: number | null;
+        staff_type: string;
+        full_name: string;
+        linked_student_id: number | null;
+        linked_student_ids_json: string;
+        permission_overrides_json: string;
+        status: string;
+        failed_attempts: number;
+        locked_until: string | null;
+      }
+    | undefined;
+
+  if (!user) {
+    res.status(401).json({ error: 'Invalid credentials for the selected portal role.' });
+    return;
+  }
+
+  if (user.status !== 'Active') {
+    res.status(403).json({
+      error: `Account is ${user.status.toLowerCase()}. Contact your school administrator.`,
+    });
+    return;
+  }
+
+  if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
+    res.status(403).json({
+      error: 'Account locked after repeated failed attempts. Try again in 15 minutes or ask an administrator to unlock.',
+    });
+    return;
+  }
+
+  if (!verifyPassword(password, user.password_hash)) {
+    const nextAttempts = (user.failed_attempts || 0) + 1;
+    const lockUntil =
+      nextAttempts >= 5 ? new Date(Date.now() + 15 * 60 * 1000).toISOString() : null;
+    db.prepare('UPDATE users SET failed_attempts = ?, locked_until = ? WHERE id = ?').run(
+      nextAttempts,
+      lockUntil,
+      user.id
+    );
+    if (lockUntil) {
+      writeAuditLog(
+        user.school_id,
+        { userId: user.id, fullName: user.full_name, roleName: user.role_slug || user.role },
+        'school_settings',
+        'ACCOUNT_LOCKED',
+        'User',
+        user.id,
+        `Account temporarily locked after ${nextAttempts} failed login attempts.`,
+        {},
+        req.ip || '127.0.0.1'
+      );
+      res.status(403).json({
+        error: 'Too many failed password attempts. Account locked for 15 minutes.',
+      });
+      return;
+    }
+    res.status(401).json({ error: 'Invalid credentials for the selected portal role.' });
+    return;
+  }
+
+  // Successful login resets failed attempts
+  db.prepare('UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE id = ?').run(user.id);
+
+  const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(user.school_id) as Record<string, unknown>;
+  const resolvedRole = resolveUserPermissions(user.school_id, user);
+  const linkedIds = getLinkedStudentIdsFromRow(user);
+
+  const authUser: ResolvedAuthContext = {
+    userId: user.id,
+    schoolId: user.school_id,
+    role: user.role,
+    roleSlug: resolvedRole.roleSlug,
+    roleName: resolvedRole.roleName,
+    staffType: user.staff_type,
+    fullName: user.full_name,
+    email: user.email,
+    linkedStudentId: linkedIds[0] ?? null,
+    linkedStudentIds: linkedIds,
+    permissions: resolvedRole.permissions,
+    educationalLevels: parseLevels(schoolRow.educational_levels_json as string | undefined),
+    enabledModules: parseEnabledModules(schoolRow.enabled_modules_json as string | undefined),
+  };
+
+  writeAuditLog(
+    user.school_id,
+    { userId: user.id, fullName: user.full_name, roleName: resolvedRole.roleName },
+    'school_settings',
+    'LOGIN',
+    'User',
+    user.id,
+    `Signed into ${resolvedRole.roleName} workspace`,
+    {},
+    req.ip || '127.0.0.1'
+  );
+
+  const token = signToken({ userId: user.id, schoolId: user.school_id, role: user.role });
+  res.json({ token, user: authUser, school: serializeSchool(schoolRow) });
+});
+
+app.post('/api/auth/demo-session', authLimiter, (req, res) => {
+  const { role, staff_type, role_slug } = req.body as {
+    role?: UserRole;
+    staff_type?: string;
+    role_slug?: string;
+  };
+
+  const demoSchool = db.prepare('SELECT * FROM schools WHERE is_demo = 1 LIMIT 1').get() as
+    | Record<string, unknown>
+    | undefined;
+  if (!demoSchool) {
+    res.status(404).json({ error: 'Demo sandbox school not available.' });
+    return;
+  }
+
+  let user:
+    | {
+        id: number;
+        school_id: number;
+        email: string;
+        role: UserRole;
+        role_slug: string;
+        custom_role_id: number | null;
+        staff_type: string;
+        full_name: string;
+        linked_student_id: number | null;
+        linked_student_ids_json: string;
+        permission_overrides_json: string;
+      }
+    | undefined;
+
+  if (role_slug) {
+    user = db
+      .prepare("SELECT * FROM users WHERE school_id = ? AND role_slug = ? AND status = 'Active' LIMIT 1")
+      .get(demoSchool.id, role_slug) as typeof user;
+  }
+
+  if (!user) {
+    const targetRole: UserRole =
+      role && ['admin', 'staff', 'student', 'parent'].includes(role) ? role : 'admin';
+    let sql = "SELECT * FROM users WHERE school_id = ? AND role = ? AND status = 'Active'";
+    const params: Array<string | number> = [demoSchool.id as number, targetRole];
+    if (targetRole === 'staff' && staff_type) {
+      sql += ' AND staff_type = ?';
+      params.push(staff_type);
+    }
+    sql += ' LIMIT 1';
+    user = db.prepare(sql).get(...params) as typeof user;
+  }
+
+  if (!user) {
+    res.status(404).json({ error: 'Demo role user not found.' });
+    return;
+  }
+
+  const resolvedRole = resolveUserPermissions(user.school_id, user);
+  const linkedIds = getLinkedStudentIdsFromRow(user);
+  const authUser: ResolvedAuthContext = {
+    userId: user.id,
+    schoolId: user.school_id,
+    role: user.role,
+    roleSlug: resolvedRole.roleSlug,
+    roleName: resolvedRole.roleName,
+    staffType: user.staff_type,
+    fullName: user.full_name,
+    email: user.email,
+    linkedStudentId: linkedIds[0] ?? null,
+    linkedStudentIds: linkedIds,
+    permissions: resolvedRole.permissions,
+    educationalLevels: parseLevels(demoSchool.educational_levels_json as string | undefined),
+    enabledModules: parseEnabledModules(demoSchool.enabled_modules_json as string | undefined),
+  };
+  const token = signToken({ userId: user.id, schoolId: user.school_id, role: user.role });
+  res.json({ token, user: authUser, school: serializeSchool(demoSchool) });
+});
+
+app.post('/api/auth/request-reset', resetLimiter, async (req, res) => {
+  const { email, school_slug } = req.body as { email?: string; school_slug?: string };
+  if (!email) {
+    res.status(400).json({ error: 'Account email is required.' });
+    return;
+  }
+  const cleanEmail = email.trim().toLowerCase();
+  let sql = `
+    SELECT u.id, u.school_id, u.full_name, u.role_slug
+    FROM users u JOIN schools s ON s.id = u.school_id
+    WHERE LOWER(u.email) = ?
+  `;
+  const params: string[] = [cleanEmail];
+  if (school_slug && school_slug.trim()) {
+    sql += ' AND s.slug = ?';
+    params.push(school_slug.trim());
+  }
+  sql += ' LIMIT 1';
+
+  const user = db.prepare(sql).get(...params) as
+    | { id: number; school_id: number; full_name: string; role_slug: string }
+    | undefined;
+
+  if (!user) {
+    res.json({
+      requested: true,
+      message: 'If an account matches that email, a password reset code has been generated.',
+    });
+    return;
+  }
+
+  const resetCode = crypto.randomBytes(4).toString('hex').toUpperCase();
+  const expires = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+  db.prepare('UPDATE users SET password_reset_token = ?, password_reset_expires = ? WHERE id = ?').run(
+    resetCode,
+    expires,
+    user.id
+  );
+
+  const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(user.school_id) as Record<string, unknown>;
+  const mailResult = await sendBrandedSchoolEmail({
+    to: cleanEmail,
+    school: {
+      name: String(schoolRow?.name || 'Sirbus Campus OS'),
+      district: String(schoolRow?.district || ''),
+      phone: String(schoolRow?.phone || ''),
+      email: String(schoolRow?.email || ''),
+      address: String(schoolRow?.address || ''),
+      motto: String(schoolRow?.motto || ''),
+      logo_url: String(schoolRow?.logo_url || ''),
+      primary_color: String(schoolRow?.primary_color || '#047857'),
+    },
+    recipientName: user.full_name,
+    badgeLabel: 'Account Security',
+    subject: 'Password Recovery Verification Code',
+    bodyText: `We received a request to reset your ${schoolRow?.name || 'school'} portal password. Enter the verification code below within 30 minutes to set a new password.`,
+    otpCode: resetCode,
+  });
+
+  db.prepare(
+    `INSERT INTO notification_logs (school_id, recipient, channel, subject, message, status, preview_html)
+     VALUES (?, ?, 'Email', 'Password Recovery Code', ?, ?, ?)`
+  ).run(
+    user.school_id,
+    cleanEmail,
+    `Password reset verification code generated for ${user.full_name} (expires in 30 mins).`,
+    mailResult.delivered ? 'Sent (Gmail SMTP)' : 'Sent',
+    mailResult.previewHtml
+  );
+  writeAuditLog(
+    user.school_id,
+    { userId: user.id, fullName: user.full_name, roleName: user.role_slug },
+    'school_settings',
+    'PASSWORD_RESET_REQUEST',
+    'User',
+    user.id,
+    'Generated password recovery token',
+    { provider: mailResult.provider },
+    req.ip || '127.0.0.1'
+  );
+
+  res.json({
+    requested: true,
+    message: mailResult.delivered
+      ? 'Branded password recovery email sent to your inbox via Gmail SMTP.'
+      : 'Password reset code generated and logged to school outbound Email logs.',
+    ...(mailResult.delivered ? {} : { demo_reset_code: resetCode }),
+  });
+});
+
+app.post('/api/auth/reset-password', resetLimiter, (req, res) => {
+  const { email, reset_code, new_password } = req.body as {
+    email?: string;
+    reset_code?: string;
+    new_password?: string;
+  };
+  if (!email || !reset_code || !new_password || new_password.length < 6) {
+    res.status(400).json({ error: 'Email, valid reset code, and a new password (min 6 chars) are required.' });
+    return;
+  }
+  const user = db
+    .prepare(
+      'SELECT id, school_id, full_name, role_slug, password_reset_token, password_reset_expires FROM users WHERE LOWER(email) = ? LIMIT 1'
+    )
+    .get(email.trim().toLowerCase()) as
+    | {
+        id: number;
+        school_id: number;
+        full_name: string;
+        role_slug: string;
+        password_reset_token: string | null;
+        password_reset_expires: string | null;
+      }
+    | undefined;
+
+  if (
+    !user ||
+    !user.password_reset_token ||
+    user.password_reset_token !== reset_code.trim().toUpperCase() ||
+    !user.password_reset_expires ||
+    new Date(user.password_reset_expires).getTime() < Date.now()
+  ) {
+    res.status(400).json({ error: 'Invalid or expired reset code.' });
+    return;
+  }
+
+  db.prepare(
+    `UPDATE users SET password_hash = ?, password_reset_token = NULL, password_reset_expires = NULL, failed_attempts = 0, locked_until = NULL WHERE id = ?`
+  ).run(hashPassword(new_password), user.id);
+
+  writeAuditLog(
+    user.school_id,
+    { userId: user.id, fullName: user.full_name, roleName: user.role_slug },
+    'school_settings',
+    'PASSWORD_RESET_COMPLETE',
+    'User',
+    user.id,
+    'Completed password reset via recovery token',
+    {},
+    req.ip || '127.0.0.1'
+  );
+  res.json({ reset: true });
+});
+
+app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
+  const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(req.auth!.schoolId) as Record<string, unknown>;
+  res.json({ user: req.auth, school: serializeSchool(schoolRow) });
+});
+
+app.post('/api/auth/change-password', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const { current_password, new_password } = req.body as {
+    current_password?: string;
+    new_password?: string;
+  };
+  if (!current_password || !new_password || new_password.length < 6) {
+    res.status(400).json({ error: 'Current password and a new password (min 6 characters) are required.' });
+    return;
+  }
+  const userRow = db.prepare('SELECT id, password_hash FROM users WHERE id = ? AND school_id = ?').get(auth.userId, auth.schoolId) as
+    | { id: number; password_hash: string }
+    | undefined;
+  if (!userRow || !verifyPassword(current_password, userRow.password_hash)) {
+    res.status(400).json({ error: 'Current password is incorrect.' });
+    return;
+  }
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ? AND school_id = ?').run(
+    hashPassword(new_password),
+    auth.userId,
+    auth.schoolId
+  );
+  writeAuditLog(auth.schoolId, auth, 'school_settings', 'CHANGE_PASSWORD', 'User', auth.userId, 'Updated account password', {}, req.ip || '127.0.0.1');
+  res.json({ changed: true });
+});
+
+// =======================
+// OVERVIEW, SEARCH & NOTIFICATIONS
+// =======================
+
+function buildNotifications(schoolId: number, auth: ResolvedAuthContext) {
+  const today = formatDateOffset(0);
+  const dismissedRows = db
+    .prepare('SELECT alert_key FROM notification_dismissals WHERE school_id = ?')
+    .all(schoolId) as Array<{ alert_key: string }>;
+  const dismissedSet = new Set(dismissedRows.map((r) => r.alert_key));
+
+  const alerts: Array<{
+    key: string;
+    category: 'enrollment' | 'payment' | 'grade';
+    severity: 'urgent' | 'warning' | 'info';
+    title: string;
+    detail: string;
+    date: string;
+    target_section: string;
+    dismissed: boolean;
+  }> = [];
+
+  if (auth.enabledModules.academic_management) {
+    const deadlines = db
+      .prepare(
+        `SELECT id, title, due_date, description FROM academic_deadlines
+         WHERE school_id = ? AND due_date >= ? ORDER BY due_date ASC LIMIT 6`
+      )
+      .all(schoolId, formatDateOffset(-1)) as Array<{
+      id: number;
+      title: string;
+      due_date: string;
+      description: string;
+    }>;
+
+    for (const dl of deadlines) {
+      const diff = Math.round((new Date(dl.due_date).getTime() - new Date(today).getTime()) / 86400000);
+      const key = `deadline-${dl.id}`;
+      const timing = diff <= 0 ? 'Due today' : `Due in ${diff} days`;
+      alerts.push({
+        key,
+        category: 'enrollment',
+        severity: diff <= 5 ? 'warning' : 'info',
+        title: dl.title,
+        detail: `${timing} (${dl.due_date}) · ${dl.description}`,
+        date: dl.due_date,
+        target_section: 'courses',
+        dismissed: dismissedSet.has(key),
+      });
+    }
+  }
+
+  if (auth.enabledModules.fees_financial && auth.permissions.fees_financial?.view) {
+    let invSql = `
+      SELECT f.id, f.invoice_number, f.description, f.amount, f.due_date, f.status,
+             s.first_name || ' ' || s.last_name as student_name
+      FROM fee_invoices f
+      JOIN students s ON s.id = f.student_id
+      WHERE f.school_id = ? AND f.is_archived = 0 AND f.status NOT IN ('Paid', 'Voided')
+    `;
+    const invParams: Array<string | number> = [schoolId];
+    if (isStudentOrParent(auth)) {
+      if (auth.linkedStudentIds.length === 0) {
+        invSql += ' AND 1=0';
+      } else {
+        invSql += ` AND f.student_id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+        invParams.push(...auth.linkedStudentIds);
+      }
+    }
+    invSql += ' ORDER BY f.due_date ASC LIMIT 8';
+
+    const invoices = db.prepare(invSql).all(...invParams) as Array<{
+      id: number;
+      invoice_number: string;
+      description: string;
+      amount: number;
+      due_date: string;
+      status: string;
+      student_name: string;
+    }>;
+
+    for (const inv of invoices) {
+      const diff = Math.round((new Date(inv.due_date).getTime() - new Date(today).getTime()) / 86400000);
+      if (diff > 21) continue;
+      const key = `invoice-${inv.id}`;
+      const isOverdue = inv.status === 'Overdue' || diff < 0;
+      alerts.push({
+        key,
+        category: 'payment',
+        severity: isOverdue ? 'urgent' : 'warning',
+        title: `${inv.invoice_number} · ${inv.student_name}`,
+        detail: `${inv.due_date} · GHS ${inv.amount.toLocaleString()} · ${inv.description}`,
+        date: inv.due_date,
+        target_section: 'fees',
+        dismissed: dismissedSet.has(key),
+      });
+    }
+  }
+
+  if (auth.enabledModules.results_reports && auth.permissions.results_reports?.view) {
+    let gSql = `
+      SELECT g.id, g.assessment_name, g.score, g.max_score, g.letter_grade, g.recorded_at,
+             s.first_name || ' ' || s.last_name as student_name, c.course_code
+      FROM grades g
+      JOIN students s ON s.id = g.student_id
+      JOIN courses c ON c.id = g.course_id
+      WHERE g.school_id = ? AND g.is_archived = 0 AND g.recorded_at >= ?
+    `;
+    const gParams: Array<string | number> = [schoolId, formatDateOffset(-7)];
+    if (isStudentOrParent(auth)) {
+      if (auth.linkedStudentIds.length === 0) {
+        gSql += ' AND 1=0';
+      } else {
+        gSql += ` AND g.student_id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+        gParams.push(...auth.linkedStudentIds);
+      }
+    }
+    gSql += ' ORDER BY g.recorded_at DESC, g.id DESC LIMIT 6';
+
+    const recentGrades = db.prepare(gSql).all(...gParams) as Array<{
+      id: number;
+      assessment_name: string;
+      score: number;
+      max_score: number;
+      letter_grade: string;
+      recorded_at: string;
+      student_name: string;
+      course_code: string;
+    }>;
+
+    for (const g of recentGrades) {
+      const key = `grade-${g.id}`;
+      alerts.push({
+        key,
+        category: 'grade',
+        severity: 'info',
+        title: `Grade Posted · ${g.course_code} ${g.assessment_name}`,
+        detail: `${g.student_name} · ${g.score}/${g.max_score} (${g.letter_grade}) · ${g.recorded_at}`,
+        date: g.recorded_at,
+        target_section: 'terminal_report',
+        dismissed: dismissedSet.has(key),
+      });
+    }
+  }
+
+  const severityOrder = { urgent: 0, warning: 1, info: 2 };
+  alerts.sort((a, b) => severityOrder[a.severity] - severityOrder[b.severity]);
+  return alerts;
+}
+
+app.get('/api/overview', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const schoolId = auth.schoolId;
+  const today = formatDateOffset(0);
+
+  const studentScopeClause = isStudentOrParent(auth)
+    ? auth.linkedStudentIds.length > 0
+      ? ` AND id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`
+      : ' AND 1=0'
+    : '';
+  const studentScopeParams = isStudentOrParent(auth) ? auth.linkedStudentIds : [];
+
+  const totalStudents = (
+    db
+      .prepare(`SELECT COUNT(*) as c FROM students WHERE school_id = ? AND is_archived = 0${studentScopeClause}`)
+      .get(schoolId, ...studentScopeParams) as { c: number }
+  ).c;
+  const activeStudents = (
+    db
+      .prepare(`SELECT COUNT(*) as c FROM students WHERE school_id = ? AND is_archived = 0 AND status = 'Active'${studentScopeClause}`)
+      .get(schoolId, ...studentScopeParams) as { c: number }
+  ).c;
+  const activeFaculty = (
+    db.prepare("SELECT COUNT(*) as c FROM teachers WHERE school_id = ? AND status = 'Active'").get(schoolId) as { c: number }
+  ).c;
+  const totalCourses = (
+    db.prepare('SELECT COUNT(*) as c FROM courses WHERE school_id = ?').get(schoolId) as { c: number }
+  ).c;
+
+  const todayStats = db
+    .prepare(
+      `SELECT COUNT(*) as total, SUM(CASE WHEN status IN ('Present', 'Late') THEN 1 ELSE 0 END) as attended
+       FROM attendance WHERE school_id = ? AND date = ?`
+    )
+    .get(schoolId, today) as { total: number; attended: number | null };
+
+  const todayAttendanceRate =
+    todayStats.total > 0 ? Math.round(((todayStats.attended || 0) / todayStats.total) * 1000) / 10 : 100;
+
+  let feeStats = { total_billed: 0, total_paid: 0, total_outstanding: 0 };
+  if (auth.permissions.fees_financial?.view && auth.enabledModules.fees_financial) {
+    let fSql = `
+      SELECT COALESCE(SUM(amount), 0) as total_billed,
+             COALESCE(SUM(CASE WHEN status = 'Paid' THEN amount ELSE 0 END), 0) as total_paid,
+             COALESCE(SUM(CASE WHEN status NOT IN ('Paid', 'Voided') THEN amount ELSE 0 END), 0) as total_outstanding
+      FROM fee_invoices WHERE school_id = ? AND is_archived = 0 AND status != 'Voided'
+    `;
+    const fParams: Array<number> = [schoolId];
+    if (isStudentOrParent(auth) && auth.linkedStudentIds.length > 0) {
+      fSql += ` AND student_id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+      fParams.push(...auth.linkedStudentIds);
+    }
+    feeStats = db.prepare(fSql).get(...fParams) as typeof feeStats;
+  }
+
+  const feeCollectionRate =
+    feeStats.total_billed > 0 ? Math.round((feeStats.total_paid / feeStats.total_billed) * 1000) / 10 : 100;
+
+  const weeklyAttendance: Array<{ date: string; label: string; present: number; late: number; absent: number; rate: number }> = [];
+  for (let offset = -4; offset <= 0; offset++) {
+    const dStr = formatDateOffset(offset);
+    const dObj = new Date(dStr + 'T12:00:00');
+    const label = dObj.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+    const row = db
+      .prepare(
+        `SELECT SUM(CASE WHEN status = 'Present' THEN 1 ELSE 0 END) as present,
+                SUM(CASE WHEN status = 'Late' THEN 1 ELSE 0 END) as late,
+                SUM(CASE WHEN status = 'Absent' THEN 1 ELSE 0 END) as absent,
+                COUNT(*) as total
+         FROM attendance WHERE school_id = ? AND date = ?`
+      )
+      .get(schoolId, dStr) as { present: number | null; late: number | null; absent: number | null; total: number };
+    const p = row.present || 0;
+    const l = row.late || 0;
+    const a = row.absent || 0;
+    const rate = row.total > 0 ? Math.round(((p + l) / row.total) * 100) : 0;
+    weeklyAttendance.push({ date: dStr, label, present: p, late: l, absent: a, rate });
+  }
+
+  const courseSnapshot = db
+    .prepare(
+      `SELECT c.id, c.course_code, c.title, c.schedule, c.room, c.capacity,
+              COALESCE(t.first_name || ' ' || t.last_name, 'Unassigned') as teacher_name,
+              (SELECT COUNT(*) FROM enrollments e WHERE e.course_id = c.id) as enrolled_count,
+              (SELECT COUNT(*) FROM attendance a WHERE a.course_id = c.id AND a.date = ?) as today_marked
+       FROM courses c
+       LEFT JOIN teachers t ON t.id = c.teacher_id
+       WHERE c.school_id = ?
+       ORDER BY c.course_code ASC`
+    )
+    .all(today, schoolId);
+
+  let recentInvoices: unknown[] = [];
+  if (auth.permissions.fees_financial?.view && auth.enabledModules.fees_financial) {
+    let invSql = `
+      SELECT f.*, s.student_code, s.first_name || ' ' || s.last_name as student_name, s.grade_level
+      FROM fee_invoices f
+      JOIN students s ON s.id = f.student_id
+      WHERE f.school_id = ? AND f.is_archived = 0 AND f.status != 'Voided'
+    `;
+    const invParams: number[] = [schoolId];
+    if (isStudentOrParent(auth)) {
+      if (auth.linkedStudentIds.length === 0) invSql += ' AND 1=0';
+      else {
+        invSql += ` AND f.student_id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+        invParams.push(...auth.linkedStudentIds);
+      }
+    }
+    invSql += " ORDER BY CASE f.status WHEN 'Overdue' THEN 1 WHEN 'Pending' THEN 2 ELSE 3 END, f.due_date ASC LIMIT 6";
+    recentInvoices = db.prepare(invSql).all(...invParams);
+  }
+
+  let gradeStats = { avg_pct: 0, total_assessments: 0, honor_count: 0 as number | null };
+  if (auth.permissions.results_reports?.view || auth.permissions.examination_assessment?.view) {
+    let gSql = `
+      SELECT COALESCE(AVG((score / max_score) * 100), 0) as avg_pct,
+             COUNT(*) as total_assessments,
+             SUM(CASE WHEN (score / max_score) * 100 >= 80 THEN 1 ELSE 0 END) as honor_count
+      FROM grades WHERE school_id = ? AND is_archived = 0
+    `;
+    const gParams: number[] = [schoolId];
+    if (isStudentOrParent(auth) && auth.linkedStudentIds.length > 0) {
+      gSql += ` AND student_id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+      gParams.push(...auth.linkedStudentIds);
+    }
+    gradeStats = db.prepare(gSql).get(...gParams) as typeof gradeStats;
+  }
+
+  const enrollmentByClass = db
+    .prepare(
+      `SELECT sc.name as name,
+              COUNT(s.id) as students,
+              MAX(sc.capacity) as capacity
+       FROM school_classes sc
+       LEFT JOIN students s
+         ON s.school_id = sc.school_id AND s.grade_level = sc.name AND s.is_archived = 0
+       WHERE sc.school_id = ? AND sc.is_active = 1
+       GROUP BY sc.name
+       ORDER BY MIN(sc.id) ASC`
+    )
+    .all(schoolId) as Array<{ name: string; students: number; capacity: number }>;
+
+  const teacherStudentRatios = db
+    .prepare(
+      `SELECT dept.department as name,
+              dept.teachers as teachers,
+              COALESCE((
+                SELECT COUNT(DISTINCT e.student_id)
+                FROM courses c2
+                JOIN enrollments e ON e.course_id = c2.id
+                WHERE c2.school_id = ? AND c2.department = dept.department
+              ), 0) as students
+       FROM (
+         SELECT department, COUNT(*) as teachers
+         FROM teachers
+         WHERE school_id = ? AND status = 'Active'
+         GROUP BY department
+       ) dept
+       ORDER BY dept.department ASC`
+    )
+    .all(schoolId, schoolId) as Array<{ name: string; teachers: number; students: number }>;
+
+  const teacherStudentRatioSeries = teacherStudentRatios.map((r) => ({
+    ...r,
+    ratio: r.teachers > 0 ? Math.round((r.students / r.teachers) * 10) / 10 : r.students,
+  }));
+
+  const feeCollectionBreakdown = auth.permissions.fees_financial?.view && auth.enabledModules.fees_financial
+    ? (db
+        .prepare(
+          `SELECT status as name, COUNT(*) as count, COALESCE(SUM(amount), 0) as amount
+           FROM fee_invoices
+           WHERE school_id = ? AND is_archived = 0 AND status != 'Voided'
+           GROUP BY status
+           ORDER BY CASE status WHEN 'Paid' THEN 1 WHEN 'Pending' THEN 2 ELSE 3 END`
+        )
+        .all(schoolId) as Array<{ name: string; count: number; amount: number }>)
+    : [];
+
+  res.json({
+    metrics: {
+      totalStudents,
+      activeStudents,
+      activeFaculty,
+      totalCourses,
+      todayAttendanceRate,
+      todayMarkedCount: todayStats.total,
+      feeCollectionRate,
+      outstandingTotal: feeStats.total_outstanding,
+    },
+    weeklyAttendance,
+    courseSnapshot,
+    recentInvoices,
+    gradeSummary: {
+      averagePercent: Math.round(gradeStats.avg_pct * 10) / 10,
+      totalAssessments: gradeStats.total_assessments,
+      honorRollCount: gradeStats.honor_count || 0,
+    },
+    notifications: buildNotifications(schoolId, auth),
+    analyticsCharts: {
+      enrollmentByClass,
+      teacherStudentRatios: teacherStudentRatioSeries,
+      attendanceTrends: weeklyAttendance.map((d) => ({
+        name: d.label,
+        rate: d.rate,
+        present: d.present + d.late,
+        absent: d.absent,
+      })),
+      feeCollection: feeCollectionBreakdown,
+    },
+  });
+});
+
+app.get('/api/search', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const schoolId = auth.schoolId;
+  const q = String(req.query.q || '').trim().toLowerCase();
+  if (!q) {
+    res.json({ students: [], teachers: [], courses: [] });
+    return;
+  }
+  const like = `%${q}%`;
+
+  let students: unknown[] = [];
+  if (auth.permissions.student_management?.view) {
+    let studentSql = `
+      SELECT id, student_code, first_name, last_name, grade_level, section, status, photo_url
+      FROM students
+      WHERE school_id = ? AND is_archived = 0
+        AND (LOWER(first_name || ' ' || last_name) LIKE ? OR LOWER(student_code) LIKE ?)
+    `;
+    const sParams: Array<string | number> = [schoolId, like, like];
+    if (isStudentOrParent(auth)) {
+      if (auth.linkedStudentIds.length === 0) studentSql += ' AND 1=0';
+      else {
+        studentSql += ` AND id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+        sParams.push(...auth.linkedStudentIds);
+      }
+    }
+    studentSql += ' ORDER BY student_code ASC LIMIT 6';
+    students = db.prepare(studentSql).all(...sParams);
+  }
+
+  const teachers =
+    isStudentOrParent(auth) || !auth.permissions.staff_management?.view
+      ? []
+      : db
+          .prepare(
+            `SELECT id, employee_code, first_name, last_name, staff_type, department, designation, status, photo_url
+             FROM teachers
+             WHERE school_id = ? AND (LOWER(first_name || ' ' || last_name) LIKE ? OR LOWER(employee_code) LIKE ? OR LOWER(designation) LIKE ?)
+             ORDER BY employee_code ASC LIMIT 6`
+          )
+          .all(schoolId, like, like, like);
+
+  const courses = auth.permissions.subject_management?.view
+    ? db
+        .prepare(
+          `SELECT c.id, c.course_code, c.title, c.department, c.grade_level, c.room,
+                  COALESCE(t.first_name || ' ' || t.last_name, 'Unassigned') as teacher_name
+           FROM courses c
+           LEFT JOIN teachers t ON t.id = c.teacher_id
+           WHERE c.school_id = ? AND (LOWER(c.course_code) LIKE ? OR LOWER(c.title) LIKE ?)
+           ORDER BY c.course_code ASC LIMIT 6`
+        )
+        .all(schoolId, like, like)
+    : [];
+
+  res.json({ students, teachers, courses });
+});
+
+app.post('/api/notifications/dismiss', requireAuth, (req: AuthedRequest, res) => {
+  const key = String(req.body?.key || '').trim();
+  if (!key) {
+    res.status(400).json({ error: 'Notification key is required' });
+    return;
+  }
+  db.prepare('INSERT OR IGNORE INTO notification_dismissals (school_id, alert_key) VALUES (?, ?)').run(
+    req.auth!.schoolId,
+    key
+  );
+  res.json({ dismissed: true, key });
+});
+
+app.post('/api/notifications/restore', requireAuth, (req: AuthedRequest, res) => {
+  db.prepare('DELETE FROM notification_dismissals WHERE school_id = ?').run(req.auth!.schoolId);
+  res.json({ restored: true });
+});
+
+app.post(
+  '/api/deadlines',
+  requireAuth,
+  requirePermission('academic_management', 'create'),
+  (req: AuthedRequest, res) => {
+    const { title, due_date, description } = req.body;
+    if (!title || !due_date) {
+      res.status(400).json({ error: 'Title and due date are required' });
+      return;
+    }
+    const info = db
+      .prepare(
+        `INSERT INTO academic_deadlines (school_id, title, category, due_date, description)
+         VALUES (?, ?, 'Enrollment', ?, ?)`
+      )
+      .run(req.auth!.schoolId, String(title).trim(), String(due_date), String(description || '').trim());
+    writeAuditLog(
+      req.auth!.schoolId,
+      req.auth!,
+      'academic_management',
+      'CREATE',
+      'AcademicDeadline',
+      Number(info.lastInsertRowid),
+      `Scheduled academic deadline: ${title}`
+    );
+    res.status(201).json(db.prepare('SELECT * FROM academic_deadlines WHERE id = ?').get(info.lastInsertRowid));
+  }
+);
+
+// =======================
+// STUDENTS, ADMISSIONS & ARCHIVING
+// =======================
+
+app.get(
+  '/api/students',
+  requireAuth,
+  requirePermission('student_management', 'view'),
+  (req: AuthedRequest, res) => {
+    const auth = req.auth!;
+    const schoolId = auth.schoolId;
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const grade = String(req.query.grade || '').trim();
+    const statusFilter = String(req.query.status || '').trim();
+    const includeArchived = req.query.archived === '1' && !isStudentOrParent(auth);
+
+    let sql = `
+      SELECT s.*,
+        (SELECT COUNT(*) FROM enrollments e WHERE e.student_id = s.id) as enrolled_courses_count,
+        COALESCE((SELECT ROUND(AVG(CASE WHEN a.status IN ('Present', 'Late') THEN 100.0 ELSE 0.0 END), 1) FROM attendance a WHERE a.student_id = s.id), 100.0) as attendance_rate,
+        COALESCE((SELECT SUM(f.amount) FROM fee_invoices f WHERE f.student_id = s.id AND f.is_archived = 0 AND f.status NOT IN ('Paid', 'Voided')), 0) as outstanding_balance
+      FROM students s
+      WHERE s.school_id = ? AND s.is_archived = ?
+    `;
+    const params: Array<string | number> = [schoolId, includeArchived ? 1 : 0];
+
+    if (isStudentOrParent(auth)) {
+      if (auth.linkedStudentIds.length === 0) {
+        sql += ' AND 1=0';
+      } else {
+        sql += ` AND s.id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+        params.push(...auth.linkedStudentIds);
+      }
+    }
+    if (q) {
+      sql += ` AND (LOWER(s.first_name || ' ' || s.last_name) LIKE ? OR LOWER(s.student_code) LIKE ? OR LOWER(s.guardian_name) LIKE ?)`;
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+    }
+    if (grade && grade !== 'All') {
+      sql += ' AND s.grade_level = ?';
+      params.push(grade);
+    }
+    if (statusFilter && statusFilter !== 'All') {
+      sql += ' AND s.status = ?';
+      params.push(statusFilter);
+    }
+    sql += ' ORDER BY s.student_code ASC';
+
+    res.json(db.prepare(sql).all(...params));
+  }
+);
+
+app.get(
+  '/api/students/:id/dossier',
+  requireAuth,
+  requirePermission('student_management', 'view'),
+  (req: AuthedRequest, res) => {
+    const auth = req.auth!;
+    const schoolId = auth.schoolId;
+    const id = Number(req.params.id);
+    if (isStudentOrParent(auth) && !auth.linkedStudentIds.includes(id)) {
+      res.status(403).json({ error: 'Access restricted to your registered student record(s).' });
+      return;
+    }
+
+    const student = db.prepare('SELECT * FROM students WHERE id = ? AND school_id = ?').get(id, schoolId);
+    if (!student) {
+      res.status(404).json({ error: 'Student not found' });
+      return;
+    }
+
+    const courses = db
+      .prepare(
+        `SELECT c.*, COALESCE(t.first_name || ' ' || t.last_name, 'Unassigned') as teacher_name
+         FROM enrollments e
+         JOIN courses c ON c.id = e.course_id
+         LEFT JOIN teachers t ON t.id = c.teacher_id
+         WHERE e.student_id = ? AND c.school_id = ?
+         ORDER BY c.course_code ASC`
+      )
+      .all(id, schoolId);
+
+    const grades =
+      auth.permissions.results_reports?.view || auth.permissions.examination_assessment?.view
+        ? db
+            .prepare(
+              `SELECT g.*, c.course_code, c.title as course_title, s.student_code, s.first_name || ' ' || s.last_name as student_name
+               FROM grades g
+               JOIN courses c ON c.id = g.course_id
+               JOIN students s ON s.id = g.student_id
+               WHERE g.student_id = ? AND g.school_id = ? AND g.is_archived = 0
+               ORDER BY g.recorded_at DESC, g.id DESC`
+            )
+            .all(id, schoolId)
+        : [];
+
+    const invoices = auth.permissions.fees_financial?.view
+      ? db
+          .prepare(
+            `SELECT f.*, s.student_code, s.first_name || ' ' || s.last_name as student_name, s.grade_level
+             FROM fee_invoices f
+             JOIN students s ON s.id = f.student_id
+             WHERE f.student_id = ? AND f.school_id = ? AND f.is_archived = 0
+             ORDER BY f.due_date DESC`
+          )
+          .all(id, schoolId)
+      : [];
+
+    const attRows = db
+      .prepare('SELECT status, COUNT(*) as c FROM attendance WHERE student_id = ? AND school_id = ? GROUP BY status')
+      .all(id, schoolId) as Array<{ status: string; c: number }>;
+    const counts = { present: 0, late: 0, absent: 0, excused: 0 };
+    for (const r of attRows) {
+      if (r.status === 'Present') counts.present = r.c;
+      if (r.status === 'Late') counts.late = r.c;
+      if (r.status === 'Absent') counts.absent = r.c;
+      if (r.status === 'Excused') counts.excused = r.c;
+    }
+    const total = counts.present + counts.late + counts.absent + counts.excused;
+    const rate = total > 0 ? Math.round(((counts.present + counts.late) / total) * 1000) / 10 : 100;
+
+    res.json({
+      student,
+      courses,
+      grades,
+      invoices,
+      attendanceSummary: { ...counts, total, rate },
+    });
+  }
+);
+
+app.post(
+  '/api/students',
+  requireAuth,
+  requirePermission('student_management', 'create'),
+  (req: AuthedRequest, res) => {
+    const auth = req.auth!;
+    const schoolId = auth.schoolId;
+    const {
+      student_code: providedCode,
+      admission_form_no,
+      first_name,
+      last_name,
+      email,
+      phone,
+      alt_phone,
+      date_of_birth,
+      gender,
+      blood_group,
+      national_id,
+      pen_no,
+      grade_level,
+      section,
+      category,
+      religion,
+      nationality,
+      guardian_name,
+      mother_name,
+      guardian_phone,
+      address,
+      district,
+      state_region,
+      pin_code,
+      transport_fee,
+      photo_url,
+      remarks,
+      enrollment_date,
+      status,
+      portal_password,
+    } = req.body;
+
+    if (!first_name || !last_name || !email || !grade_level) {
+      res.status(400).json({ error: 'First name, last name, email, and class level are required.' });
+      return;
+    }
+
+    const photoCheck = validateImageDataUrl(photo_url, 2 * 1024 * 1024);
+    if (photoCheck.ok === false) {
+      res.status(400).json({ error: photoCheck.error });
+      return;
+    }
+
+    const cleanEmail = String(email).trim().toLowerCase();
+    const cleanPen = String(pen_no || '').trim().toUpperCase();
+    const dupEmail = db
+      .prepare('SELECT id FROM students WHERE school_id = ? AND LOWER(email) = ? AND is_archived = 0')
+      .get(schoolId, cleanEmail);
+    if (dupEmail) {
+      res.status(400).json({ error: `A student with email "${cleanEmail}" already exists in this school.` });
+      return;
+    }
+    if (cleanPen) {
+      const dupPen = db
+        .prepare('SELECT id FROM students WHERE school_id = ? AND UPPER(pen_no) = ? AND is_archived = 0')
+        .get(schoolId, cleanPen);
+      if (dupPen) {
+        res.status(400).json({ error: `PEN No "${cleanPen}" is already assigned to another student.` });
+        return;
+      }
+    }
+
+    const maxRow = db
+      .prepare('SELECT COUNT(*) as cnt, MAX(roll_no) as maxRoll FROM students WHERE school_id = ?')
+      .get(schoolId) as { cnt: number; maxRoll: number | null };
+    const nextRoll = (maxRow.maxRoll || 0) + 1;
+    const student_code =
+      providedCode && String(providedCode).trim()
+        ? String(providedCode).trim().toUpperCase()
+        : `ADM-26-${String(1000 + maxRow.cnt + 1)}`;
+
+    try {
+      const info = db
+        .prepare(
+          `INSERT INTO students (
+            school_id, student_code, admission_form_no, roll_no, first_name, last_name, email, phone, alt_phone,
+            date_of_birth, gender, blood_group, national_id, pen_no, grade_level, section, category, religion, nationality,
+            guardian_name, mother_name, guardian_phone, address, district, state_region, pin_code,
+            transport_fee, photo_url, remarks, enrollment_date, status
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          schoolId,
+          student_code,
+          String(admission_form_no || '').trim(),
+          nextRoll,
+          String(first_name).trim(),
+          String(last_name).trim(),
+          cleanEmail,
+          String(phone || '054-000-0000').trim(),
+          String(alt_phone || '').trim(),
+          String(date_of_birth || '2016-01-01'),
+          String(gender || 'Female'),
+          String(blood_group || ''),
+          String(national_id || '').trim(),
+          cleanPen,
+          String(grade_level),
+          String(section || 'A'),
+          String(category || 'General'),
+          String(religion || ''),
+          String(nationality || 'Ghanaian'),
+          String(guardian_name || 'Guardian on File').trim(),
+          String(mother_name || '').trim(),
+          String(guardian_phone || phone || '054-000-1000').trim(),
+          String(address || '').trim(),
+          String(district || '').trim(),
+          String(state_region || '').trim(),
+          String(pin_code || '').trim(),
+          Number(transport_fee || 0),
+          photoCheck.value,
+          String(remarks || '').trim(),
+          String(enrollment_date || formatDateOffset(0)),
+          String(status || 'Active')
+        );
+
+      const newStudentId = Number(info.lastInsertRowid);
+
+      const matchingCourses = db
+        .prepare('SELECT id FROM courses WHERE school_id = ? AND grade_level = ?')
+        .all(schoolId, String(grade_level)) as Array<{ id: number }>;
+      const enrollStmt = db.prepare(
+        'INSERT OR IGNORE INTO enrollments (school_id, student_id, course_id) VALUES (?, ?, ?)'
+      );
+      for (const c of matchingCourses) {
+        enrollStmt.run(schoolId, newStudentId, c.id);
+      }
+
+      const tFee = Number(transport_fee || 0);
+      if (tFee > 0 && auth.enabledModules.fees_financial) {
+        const invCnt = (
+          db.prepare('SELECT COUNT(*) as c FROM fee_invoices WHERE school_id = ?').get(schoolId) as { c: number }
+        ).c;
+        const invNo = `INV-2026-${String(invCnt + 1).padStart(3, '0')}`;
+        db.prepare(
+          `INSERT INTO fee_invoices (school_id, invoice_number, student_id, description, amount, due_date, status)
+           VALUES (?, ?, ?, 'Termly Transport Fee', ?, ?, 'Pending')`
+        ).run(schoolId, invNo, newStudentId, tFee, formatDateOffset(14));
+      }
+
+      if (portal_password && String(portal_password).length >= 6) {
+        db.prepare(
+          `INSERT OR IGNORE INTO users (
+            school_id, email, password_hash, role, role_slug, staff_type, full_name,
+            identifier_code, linked_student_id, linked_student_ids_json
+          ) VALUES (?, ?, ?, 'student', 'student', 'Student', ?, ?, ?, ?)`
+        ).run(
+          schoolId,
+          cleanEmail,
+          hashPassword(String(portal_password)),
+          `${String(first_name).trim()} ${String(last_name).trim()}`,
+          student_code,
+          newStudentId,
+          JSON.stringify([newStudentId])
+        );
+      }
+
+      writeAuditLog(
+        schoolId,
+        auth,
+        'student_management',
+        'CREATE',
+        'Student',
+        newStudentId,
+        `Admitted student ${first_name} ${last_name} (${student_code}) into ${grade_level}`,
+        { student_code, grade_level },
+        req.ip || '127.0.0.1'
+      );
+
+      res.status(201).json(db.prepare('SELECT * FROM students WHERE id = ?').get(newStudentId));
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to admit student' });
+    }
+  }
+);
+
+app.put(
+  '/api/students/:id',
+  requireAuth,
+  requirePermission('student_management', 'edit'),
+  (req: AuthedRequest, res) => {
+    const auth = req.auth!;
+    const schoolId = auth.schoolId;
+    const id = Number(req.params.id);
+    const {
+      first_name,
+      last_name,
+      email,
+      phone,
+      alt_phone,
+      date_of_birth,
+      gender,
+      blood_group,
+      national_id,
+      grade_level,
+      section,
+      category,
+      religion,
+      nationality,
+      guardian_name,
+      mother_name,
+      guardian_phone,
+      address,
+      district,
+      state_region,
+      pin_code,
+      remarks,
+      pen_no,
+      photo_url,
+      status,
+    } = req.body;
+
+    if (photo_url !== undefined) {
+      const photoCheck = validateImageDataUrl(photo_url, 2 * 1024 * 1024);
+      if (photoCheck.ok === false) {
+        res.status(400).json({ error: photoCheck.error });
+        return;
+      }
+    }
+
+    const cleanPen = pen_no !== undefined ? String(pen_no).trim().toUpperCase() : undefined;
+    if (cleanPen) {
+      const dupPen = db
+        .prepare('SELECT id FROM students WHERE school_id = ? AND UPPER(pen_no) = ? AND id != ? AND is_archived = 0')
+        .get(schoolId, cleanPen, id);
+      if (dupPen) {
+        res.status(400).json({ error: `PEN No "${cleanPen}" is already assigned to another student.` });
+        return;
+      }
+    }
+
+    try {
+      const result = db
+        .prepare(
+          `UPDATE students
+           SET first_name = ?, last_name = ?, email = ?, phone = ?, date_of_birth = ?, grade_level = ?, section = ?,
+               guardian_name = ?, guardian_phone = ?, status = ?,
+               alt_phone = COALESCE(?, alt_phone),
+               gender = COALESCE(?, gender),
+               blood_group = COALESCE(?, blood_group),
+               national_id = COALESCE(?, national_id),
+               category = COALESCE(?, category),
+               religion = COALESCE(?, religion),
+               nationality = COALESCE(?, nationality),
+               mother_name = COALESCE(?, mother_name),
+               address = COALESCE(?, address),
+               district = COALESCE(?, district),
+               state_region = COALESCE(?, state_region),
+               pin_code = COALESCE(?, pin_code),
+               remarks = COALESCE(?, remarks),
+               pen_no = COALESCE(?, pen_no),
+               photo_url = COALESCE(?, photo_url)
+           WHERE id = ? AND school_id = ?`
+        )
+        .run(
+          String(first_name).trim(),
+          String(last_name).trim(),
+          String(email).trim(),
+          String(phone || '').trim(),
+          String(date_of_birth || '2016-01-01'),
+          String(grade_level),
+          String(section || 'A'),
+          String(guardian_name || '').trim(),
+          String(guardian_phone || '').trim(),
+          String(status || 'Active'),
+          alt_phone !== undefined ? String(alt_phone).trim() : null,
+          gender !== undefined ? String(gender).trim() : null,
+          blood_group !== undefined ? String(blood_group).trim() : null,
+          national_id !== undefined ? String(national_id).trim() : null,
+          category !== undefined ? String(category).trim() : null,
+          religion !== undefined ? String(religion).trim() : null,
+          nationality !== undefined ? String(nationality).trim() : null,
+          mother_name !== undefined ? String(mother_name).trim() : null,
+          address !== undefined ? String(address).trim() : null,
+          district !== undefined ? String(district).trim() : null,
+          state_region !== undefined ? String(state_region).trim() : null,
+          pin_code !== undefined ? String(pin_code).trim() : null,
+          remarks !== undefined ? String(remarks).trim() : null,
+          cleanPen ?? null,
+          photo_url !== undefined ? String(photo_url).trim() : null,
+          id,
+          schoolId
+        );
+      if (result.changes === 0) {
+        res.status(404).json({ error: 'Student not found' });
+        return;
+      }
+      writeAuditLog(
+        schoolId,
+        auth,
+        'student_management',
+        'UPDATE',
+        'Student',
+        id,
+        `Updated student record ${first_name} ${last_name} (${grade_level})`,
+        {},
+        req.ip || '127.0.0.1'
+      );
+      res.json(db.prepare('SELECT * FROM students WHERE id = ?').get(id));
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update student' });
+    }
+  }
+);
+
+// Soft-delete / archive student (preserving historical grades, invoices & attendance!)
+app.delete(
+  '/api/students/:id',
+  requireAuth,
+  requirePermission('student_management', 'delete'),
+  (req: AuthedRequest, res) => {
+    const auth = req.auth!;
+    const id = Number(req.params.id);
+    const existing = db
+      .prepare('SELECT id, student_code, first_name, last_name FROM students WHERE id = ? AND school_id = ?')
+      .get(id, auth.schoolId) as
+      | { id: number; student_code: string; first_name: string; last_name: string }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Student not found' });
+      return;
+    }
+    db.prepare(
+      `UPDATE students SET is_archived = 1, archived_at = datetime('now'), archived_by = ? WHERE id = ? AND school_id = ?`
+    ).run(auth.userId, id, auth.schoolId);
+    writeAuditLog(
+      auth.schoolId,
+      auth,
+      'student_management',
+      'ARCHIVE',
+      'Student',
+      id,
+      `Archived student ${existing.first_name} ${existing.last_name} (${existing.student_code}) while preserving historical records.`,
+      {},
+      req.ip || '127.0.0.1'
+    );
+    res.json({ deleted: true, archived: true });
+  }
+);
+
+app.post(
+  '/api/students/:id/restore',
+  requireAuth,
+  requirePermission('student_management', 'edit'),
+  (req: AuthedRequest, res) => {
+    const auth = req.auth!;
+    const id = Number(req.params.id);
+    const result = db
+      .prepare('UPDATE students SET is_archived = 0, archived_at = NULL, archived_by = NULL WHERE id = ? AND school_id = ?')
+      .run(id, auth.schoolId);
+    if (result.changes === 0) {
+      res.status(404).json({ error: 'Student not found' });
+      return;
+    }
+    writeAuditLog(auth.schoolId, auth, 'student_management', 'RESTORE', 'Student', id, 'Restored archived student record');
+    res.json({ restored: true });
+  }
+);
+
+app.post(
+  '/api/students/promote',
+  requireAuth,
+  requirePermission('student_management', 'edit'),
+  (req: AuthedRequest, res) => {
+    const auth = req.auth!;
+    const schoolId = auth.schoolId;
+    const { student_ids, target_grade, target_section } = req.body as {
+      student_ids: number[];
+      target_grade: string;
+      target_section?: string;
+    };
+    if (!Array.isArray(student_ids) || student_ids.length === 0 || !target_grade) {
+      res.status(400).json({ error: 'Select students and target class.' });
+      return;
+    }
+    const stmt = db.prepare(
+      'UPDATE students SET grade_level = ?, section = COALESCE(?, section) WHERE id = ? AND school_id = ?'
+    );
+    const tx = db.transaction(() => {
+      for (const sid of student_ids) {
+        stmt.run(target_grade, target_section || null, Number(sid), schoolId);
+      }
+    });
+    tx();
+    writeAuditLog(
+      schoolId,
+      auth,
+      'student_management',
+      'PROMOTE',
+      'Student',
+      student_ids.join(','),
+      `Promoted ${student_ids.length} student(s) to ${target_grade}`
+    );
+    res.json({ promoted: student_ids.length });
+  }
+);
+
+// Admission Enquiries
+app.get(
+  '/api/enquiries',
+  requireAuth,
+  requirePermission('admissions_enrolment', 'view'),
+  (req: AuthedRequest, res) => {
+    res.json(
+      db.prepare('SELECT * FROM admission_enquiries WHERE school_id = ? ORDER BY id DESC').all(req.auth!.schoolId)
+    );
+  }
+);
+
+app.post(
+  '/api/enquiries',
+  requireAuth,
+  requirePermission('admissions_enrolment', 'create'),
+  (req: AuthedRequest, res) => {
+    const schoolId = req.auth!.schoolId;
+    const { student_name, guardian_name, phone, email, target_grade, notes } = req.body;
+    if (!student_name || !guardian_name || !phone || !target_grade) {
+      res.status(400).json({ error: 'Student name, guardian, phone, and target class are required.' });
+      return;
+    }
+    const cnt = (db.prepare('SELECT COUNT(*) as c FROM admission_enquiries WHERE school_id = ?').get(schoolId) as { c: number }).c;
+    const enquiry_no = `ENQ-2026-${String(cnt + 1).padStart(2, '0')}`;
+    const info = db
+      .prepare(
+        `INSERT INTO admission_enquiries (school_id, enquiry_no, student_name, guardian_name, phone, email, target_grade, notes, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'New')`
+      )
+      .run(
+        schoolId,
+        enquiry_no,
+        String(student_name).trim(),
+        String(guardian_name).trim(),
+        String(phone).trim(),
+        String(email || '').trim(),
+        String(target_grade),
+        String(notes || '').trim()
+      );
+    res.status(201).json(db.prepare('SELECT * FROM admission_enquiries WHERE id = ?').get(info.lastInsertRowid));
+  }
+);
+
+app.patch(
+  '/api/enquiries/:id',
+  requireAuth,
+  requirePermission('admissions_enrolment', 'edit'),
+  (req: AuthedRequest, res) => {
+    const { status } = req.body;
+    db.prepare('UPDATE admission_enquiries SET status = ? WHERE id = ? AND school_id = ?').run(
+      String(status),
+      Number(req.params.id),
+      req.auth!.schoolId
+    );
+    res.json(db.prepare('SELECT * FROM admission_enquiries WHERE id = ?').get(Number(req.params.id)));
+  }
+);
+
+app.get(
+  '/api/enquiries/lookup',
+  requireAuth,
+  requirePermission('admissions_enrolment', 'view'),
+  (req: AuthedRequest, res) => {
+    const enquiryNo = String(req.query.enquiry_no || '').trim().toUpperCase();
+    if (!enquiryNo) {
+      res.status(400).json({ error: 'enquiry_no query parameter is required.' });
+      return;
+    }
+    const row = db
+      .prepare('SELECT * FROM admission_enquiries WHERE school_id = ? AND UPPER(enquiry_no) = ? LIMIT 1')
+      .get(req.auth!.schoolId, enquiryNo);
+    if (!row) {
+      res.status(404).json({ error: `No enquiry found matching "${enquiryNo}".` });
+      return;
+    }
+    res.json(row);
+  }
+);
+
+// =======================
+// STAFF / TEACHERS & PAYROLL
+// =======================
+
+app.get(
+  '/api/teachers',
+  requireAuth,
+  requirePermission('staff_management', 'view'),
+  (req: AuthedRequest, res) => {
+    const schoolId = req.auth!.schoolId;
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const department = String(req.query.department || '').trim();
+    const staffType = String(req.query.staff_type || '').trim();
+
+    let sql = `
+      SELECT t.*, (SELECT COUNT(*) FROM courses c WHERE c.teacher_id = t.id) as courses_count
+      FROM teachers t
+      WHERE t.school_id = ?
+    `;
+    const params: Array<string | number> = [schoolId];
+    if (q) {
+      sql += ` AND (LOWER(t.first_name || ' ' || t.last_name) LIKE ? OR LOWER(t.employee_code) LIKE ? OR LOWER(t.department) LIKE ?)`;
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+    }
+    if (department && department !== 'All') {
+      sql += ' AND t.department = ?';
+      params.push(department);
+    }
+    if (staffType && staffType !== 'All') {
+      sql += ' AND t.staff_type = ?';
+      params.push(staffType);
+    }
+    sql += ' ORDER BY t.employee_code ASC';
+    res.json(db.prepare(sql).all(...params));
+  }
+);
+
+app.get(
+  '/api/teachers/:id/profile',
+  requireAuth,
+  requirePermission('staff_management', 'view'),
+  (req: AuthedRequest, res) => {
+    const schoolId = req.auth!.schoolId;
+    const id = Number(req.params.id);
+    const teacher = db
+      .prepare('SELECT * FROM teachers WHERE id = ? AND school_id = ?')
+      .get(id, schoolId) as Record<string, unknown> | undefined;
+    if (!teacher) {
+      res.status(404).json({ error: 'Staff profile not found' });
+      return;
+    }
+
+    const assignedCourses = db
+      .prepare(
+        `SELECT c.*, (SELECT COUNT(*) FROM enrollments e WHERE e.course_id = c.id) as enrolled_count
+         FROM courses c
+         WHERE c.school_id = ? AND c.teacher_id = ?
+         ORDER BY c.course_code ASC`
+      )
+      .all(schoolId, id);
+
+    const homeroomClasses = db
+      .prepare(
+        `SELECT sc.*,
+                (SELECT COUNT(*) FROM students s WHERE s.school_id = sc.school_id AND s.grade_level = sc.name AND s.is_archived = 0) as student_count
+         FROM school_classes sc
+         WHERE sc.school_id = ? AND sc.class_teacher_id = ? AND sc.is_active = 1
+         ORDER BY sc.name ASC`
+      )
+      .all(schoolId, id);
+
+    const payrollHistory =
+      req.auth!.permissions.payroll?.view && req.auth!.enabledModules.payroll
+        ? db
+            .prepare(
+              `SELECT * FROM payroll_records
+               WHERE school_id = ? AND teacher_id = ? AND is_archived = 0
+               ORDER BY pay_month DESC LIMIT 12`
+            )
+            .all(schoolId, id)
+        : [];
+
+    res.json({
+      teacher,
+      assignedCourses,
+      homeroomClasses,
+      payrollHistory,
+    });
+  }
+);
+
+app.post(
+  '/api/teachers',
+  requireAuth,
+  requirePermission('staff_management', 'create'),
+  (req: AuthedRequest, res) => {
+    const schoolId = req.auth!.schoolId;
+    const {
+      first_name,
+      last_name,
+      email,
+      phone,
+      staff_type,
+      department,
+      designation,
+      qualification,
+      base_salary,
+      photo_url,
+      hire_date,
+      status,
+    } = req.body;
+    if (!first_name || !last_name || !email || !department) {
+      res.status(400).json({ error: 'First name, last name, email, and department are required.' });
+      return;
+    }
+    const photoCheck = validateImageDataUrl(photo_url, 2 * 1024 * 1024);
+    if (photoCheck.ok === false) {
+      res.status(400).json({ error: photoCheck.error });
+      return;
+    }
+    const cnt = (db.prepare('SELECT COUNT(*) as c FROM teachers WHERE school_id = ?').get(schoolId) as { c: number }).c;
+    const prefix = staff_type === 'Non-Teaching' ? 'STF' : 'FAC';
+    const employee_code = `${prefix}-${100 + cnt + 1}`;
+    try {
+      const info = db
+        .prepare(
+          `INSERT INTO teachers (school_id, employee_code, first_name, last_name, email, phone, staff_type, department, designation, qualification, base_salary, photo_url, hire_date, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          schoolId,
+          employee_code,
+          String(first_name).trim(),
+          String(last_name).trim(),
+          String(email).trim(),
+          String(phone || '054-000-0100').trim(),
+          String(staff_type || 'Teaching'),
+          String(department),
+          String(designation || (staff_type === 'Non-Teaching' ? 'Staff Officer' : 'Subject Teacher')).trim(),
+          String(qualification || 'B.Ed.').trim(),
+          Number(base_salary || 3000),
+          photoCheck.value,
+          String(hire_date || formatDateOffset(0)),
+          String(status || 'Active')
+        );
+      writeAuditLog(
+        schoolId,
+        req.auth!,
+        'staff_management',
+        'CREATE',
+        'Staff',
+        Number(info.lastInsertRowid),
+        `Added ${staff_type || 'Teaching'} staff ${first_name} ${last_name} (${employee_code})`
+      );
+      res.status(201).json(db.prepare('SELECT * FROM teachers WHERE id = ?').get(info.lastInsertRowid));
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create staff record' });
+    }
+  }
+);
+
+app.put(
+  '/api/teachers/:id',
+  requireAuth,
+  requirePermission('staff_management', 'edit'),
+  (req: AuthedRequest, res) => {
+    const schoolId = req.auth!.schoolId;
+    const id = Number(req.params.id);
+    const {
+      first_name,
+      last_name,
+      email,
+      phone,
+      staff_type,
+      department,
+      designation,
+      qualification,
+      base_salary,
+      photo_url,
+      status,
+    } = req.body;
+    if (photo_url !== undefined) {
+      const photoCheck = validateImageDataUrl(photo_url, 2 * 1024 * 1024);
+      if (photoCheck.ok === false) {
+        res.status(400).json({ error: photoCheck.error });
+        return;
+      }
+    }
+    try {
+      const result = db
+        .prepare(
+          `UPDATE teachers
+           SET first_name = ?, last_name = ?, email = ?, phone = ?, staff_type = ?, department = ?,
+               designation = ?, qualification = ?, base_salary = ?, status = ?,
+               photo_url = COALESCE(?, photo_url)
+           WHERE id = ? AND school_id = ?`
+        )
+        .run(
+          String(first_name).trim(),
+          String(last_name).trim(),
+          String(email).trim(),
+          String(phone || '').trim(),
+          String(staff_type || 'Teaching'),
+          String(department),
+          String(designation || 'Instructor').trim(),
+          String(qualification || '').trim(),
+          Number(base_salary || 3000),
+          String(status || 'Active'),
+          photo_url !== undefined ? String(photo_url).trim() : null,
+          id,
+          schoolId
+        );
+      if (result.changes === 0) {
+        res.status(404).json({ error: 'Staff record not found' });
+        return;
+      }
+      writeAuditLog(schoolId, req.auth!, 'staff_management', 'UPDATE', 'Staff', id, `Updated staff ${first_name} ${last_name}`);
+      res.json(db.prepare('SELECT * FROM teachers WHERE id = ?').get(id));
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update staff record' });
+    }
+  }
+);
+
+app.delete(
+  '/api/teachers/:id',
+  requireAuth,
+  requirePermission('staff_management', 'delete'),
+  (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    const result = db.prepare('DELETE FROM teachers WHERE id = ? AND school_id = ?').run(id, req.auth!.schoolId);
+    if (result.changes === 0) {
+      res.status(404).json({ error: 'Staff record not found' });
+      return;
+    }
+    writeAuditLog(req.auth!.schoolId, req.auth!, 'staff_management', 'DELETE', 'Staff', id, 'Removed staff record');
+    res.json({ deleted: true });
+  }
+);
+
+app.get('/api/payroll', requireAuth, requirePermission('payroll', 'view'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const month = String(req.query.month || new Date().toISOString().slice(0, 7));
+  const rows = db
+    .prepare(
+      `SELECT p.*, t.employee_code, t.first_name || ' ' || t.last_name as staff_name, t.staff_type, t.department, t.designation, t.photo_url
+       FROM payroll_records p
+       JOIN teachers t ON t.id = p.teacher_id
+       WHERE p.school_id = ? AND p.pay_month = ? AND p.is_archived = 0
+       ORDER BY t.employee_code ASC`
+    )
+    .all(schoolId, month);
+  res.json(rows);
+});
+
+app.post(
+  '/api/payroll/generate',
+  requireAuth,
+  requirePermission('payroll', 'create'),
+  (req: AuthedRequest, res) => {
+    const schoolId = req.auth!.schoolId;
+    const month = String(req.body.pay_month || new Date().toISOString().slice(0, 7));
+    const staff = db.prepare("SELECT * FROM teachers WHERE school_id = ? AND status = 'Active'").all(schoolId) as Array<{
+      id: number;
+      base_salary: number;
+    }>;
+    const insertStmt = db.prepare(`
+      INSERT OR IGNORE INTO payroll_records (school_id, teacher_id, pay_month, basic_salary, allowances, deductions, net_pay, status)
+      VALUES (?, ?, ?, ?, 250, 120, ?, 'Pending')
+    `);
+    const tx = db.transaction(() => {
+      for (const s of staff) {
+        insertStmt.run(schoolId, s.id, month, s.base_salary, s.base_salary + 250 - 120);
+      }
+    });
+    tx();
+    writeAuditLog(schoolId, req.auth!, 'payroll', 'GENERATE', 'Payroll', month, `Generated payroll for ${month}`);
+    res.json({ generated: staff.length, month });
+  }
+);
+
+app.patch(
+  '/api/payroll/:id/pay',
+  requireAuth,
+  requirePermission('payroll', 'approve'),
+  (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    const result = db
+      .prepare("UPDATE payroll_records SET status = 'Paid', paid_at = ? WHERE id = ? AND school_id = ?")
+      .run(formatDateOffset(0), id, req.auth!.schoolId);
+    if (result.changes === 0) {
+      res.status(404).json({ error: 'Payroll record not found' });
+      return;
+    }
+    writeAuditLog(req.auth!.schoolId, req.auth!, 'payroll', 'APPROVE_PAY', 'PayrollRecord', id, 'Marked salary disbursement Paid');
+    res.json(db.prepare('SELECT * FROM payroll_records WHERE id = ?').get(id));
+  }
+);
+
+// =======================
+// CLASSES & SUBJECTS
+// =======================
+
+app.get('/api/classes', requireAuth, (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const includeInactive = req.query.all === '1';
+  const rows = db
+    .prepare(
+      `SELECT c.*,
+              COALESCE(t.first_name || ' ' || t.last_name, 'Unassigned') as class_teacher_name,
+              (SELECT COUNT(*) FROM students s WHERE s.school_id = c.school_id AND s.grade_level = c.name AND s.is_archived = 0) as student_count
+       FROM school_classes c
+       LEFT JOIN teachers t ON t.id = c.class_teacher_id
+       WHERE c.school_id = ? ${includeInactive ? '' : 'AND c.is_active = 1'}
+       ORDER BY c.id ASC`
+    )
+    .all(schoolId);
+  res.json(rows);
+});
+
+app.post(
+  '/api/classes',
+  requireAuth,
+  requirePermission('class_department', 'create'),
+  (req: AuthedRequest, res) => {
+    const schoolId = req.auth!.schoolId;
+    const { level_key, name, section, capacity, class_teacher_id } = req.body;
+    if (!level_key || !name) {
+      res.status(400).json({ error: 'Educational level and class name are required.' });
+      return;
+    }
+    try {
+      const info = db
+        .prepare(
+          `INSERT INTO school_classes (school_id, level_key, name, section, capacity, class_teacher_id, is_active)
+           VALUES (?, ?, ?, ?, ?, ?, 1)`
+        )
+        .run(
+          schoolId,
+          String(level_key),
+          String(name).trim(),
+          String(section || 'A').trim(),
+          Number(capacity || 35),
+          class_teacher_id ? Number(class_teacher_id) : null
+        );
+      writeAuditLog(schoolId, req.auth!, 'class_department', 'CREATE', 'SchoolClass', Number(info.lastInsertRowid), `Created class ${name} (${section || 'A'})`);
+      res.status(201).json(db.prepare('SELECT * FROM school_classes WHERE id = ?').get(info.lastInsertRowid));
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create class' });
+    }
+  }
+);
+
+app.put(
+  '/api/classes/:id',
+  requireAuth,
+  requirePermission('class_department', 'edit'),
+  (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    const { name, section, capacity, class_teacher_id, is_active } = req.body;
+    const result = db
+      .prepare(
+        `UPDATE school_classes SET name = ?, section = ?, capacity = ?, class_teacher_id = ?, is_active = ?
+         WHERE id = ? AND school_id = ?`
+      )
+      .run(
+        String(name).trim(),
+        String(section || 'A').trim(),
+        Number(capacity || 35),
+        class_teacher_id ? Number(class_teacher_id) : null,
+        is_active === 0 ? 0 : 1,
+        id,
+        req.auth!.schoolId
+      );
+    if (result.changes === 0) {
+      res.status(404).json({ error: 'Class not found' });
+      return;
+    }
+    res.json(db.prepare('SELECT * FROM school_classes WHERE id = ?').get(id));
+  }
+);
+
+app.get(
+  '/api/courses',
+  requireAuth,
+  requirePermission('subject_management', 'view'),
+  (req: AuthedRequest, res) => {
+    const schoolId = req.auth!.schoolId;
+    res.json(
+      db
+        .prepare(
+          `SELECT c.*, COALESCE(t.first_name || ' ' || t.last_name, 'Unassigned') as teacher_name,
+                  (SELECT COUNT(*) FROM enrollments e WHERE e.course_id = c.id) as enrolled_count
+           FROM courses c
+           LEFT JOIN teachers t ON t.id = c.teacher_id
+           WHERE c.school_id = ?
+           ORDER BY c.course_code ASC`
+        )
+        .all(schoolId)
+    );
+  }
+);
+
+app.post(
+  '/api/courses',
+  requireAuth,
+  requirePermission('subject_management', 'create'),
+  (req: AuthedRequest, res) => {
+    const schoolId = req.auth!.schoolId;
+    const { course_code, title, department, grade_level, teacher_id, room, schedule, capacity } = req.body;
+    if (!course_code || !title || !department || !grade_level) {
+      res.status(400).json({ error: 'Subject code, title, department, and class level are required.' });
+      return;
+    }
+    try {
+      const info = db
+        .prepare(
+          `INSERT INTO courses (school_id, course_code, title, department, grade_level, teacher_id, room, schedule, capacity)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          schoolId,
+          String(course_code).trim().toUpperCase(),
+          String(title).trim(),
+          String(department),
+          String(grade_level),
+          teacher_id ? Number(teacher_id) : null,
+          String(room || 'TBD').trim(),
+          String(schedule || 'Mon / Wed · 10:00').trim(),
+          Number(capacity || 35)
+        );
+      res.status(201).json(db.prepare('SELECT * FROM courses WHERE id = ?').get(info.lastInsertRowid));
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create subject' });
+    }
+  }
+);
+
+app.put(
+  '/api/courses/:id',
+  requireAuth,
+  requirePermission('subject_management', 'edit'),
+  (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    const { course_code, title, department, grade_level, teacher_id, room, schedule, capacity } = req.body;
+    const result = db
+      .prepare(
+        `UPDATE courses SET course_code = ?, title = ?, department = ?, grade_level = ?, teacher_id = ?, room = ?, schedule = ?, capacity = ?
+         WHERE id = ? AND school_id = ?`
+      )
+      .run(
+        String(course_code).trim().toUpperCase(),
+        String(title).trim(),
+        String(department),
+        String(grade_level),
+        teacher_id ? Number(teacher_id) : null,
+        String(room || '').trim(),
+        String(schedule || '').trim(),
+        Number(capacity || 35),
+        id,
+        req.auth!.schoolId
+      );
+    if (result.changes === 0) {
+      res.status(404).json({ error: 'Subject not found' });
+      return;
+    }
+    res.json(db.prepare('SELECT * FROM courses WHERE id = ?').get(id));
+  }
+);
+
+app.delete(
+  '/api/courses/:id',
+  requireAuth,
+  requirePermission('subject_management', 'delete'),
+  (req: AuthedRequest, res) => {
+    const result = db.prepare('DELETE FROM courses WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+    if (result.changes === 0) {
+      res.status(404).json({ error: 'Subject not found' });
+      return;
+    }
+    res.json({ deleted: true });
+  }
+);
+
+app.get(
+  '/api/courses/:id/enrollments',
+  requireAuth,
+  requirePermission('subject_management', 'view'),
+  (req: AuthedRequest, res) => {
+    const courseId = Number(req.params.id);
+    res.json(
+      db
+        .prepare(
+          `SELECT s.* FROM enrollments e
+           JOIN students s ON s.id = e.student_id
+           WHERE e.course_id = ? AND e.school_id = ? AND s.is_archived = 0
+           ORDER BY s.last_name ASC, s.first_name ASC`
+        )
+        .all(courseId, req.auth!.schoolId)
+    );
+  }
+);
+
+app.post(
+  '/api/courses/:id/enrollments',
+  requireAuth,
+  requirePermission('subject_management', 'edit'),
+  (req: AuthedRequest, res) => {
+    const courseId = Number(req.params.id);
+    const studentId = Number(req.body.student_id);
+    if (!studentId) {
+      res.status(400).json({ error: 'student_id is required' });
+      return;
+    }
+    db.prepare('INSERT OR IGNORE INTO enrollments (school_id, student_id, course_id) VALUES (?, ?, ?)').run(
+      req.auth!.schoolId,
+      studentId,
+      courseId
+    );
+    res.status(201).json({ enrolled: true });
+  }
+);
+
+app.delete(
+  '/api/courses/:id/enrollments/:studentId',
+  requireAuth,
+  requirePermission('subject_management', 'edit'),
+  (req: AuthedRequest, res) => {
+    db.prepare('DELETE FROM enrollments WHERE course_id = ? AND student_id = ? AND school_id = ?').run(
+      Number(req.params.id),
+      Number(req.params.studentId),
+      req.auth!.schoolId
+    );
+    res.json({ removed: true });
+  }
+);
+
+// =======================
+// ATTENDANCE & QR SCAN
+// =======================
+
+app.get('/api/attendance', requireAuth, requirePermission('attendance', 'view'), (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const schoolId = auth.schoolId;
+  const courseId = Number(req.query.course_id);
+  const date = String(req.query.date || formatDateOffset(0));
+  if (!courseId) {
+    res.status(400).json({ error: 'course_id is required' });
+    return;
+  }
+  let sql = `
+    SELECT s.id as student_id, s.student_code, s.first_name, s.last_name, s.grade_level, s.section, s.photo_url,
+           ? as course_id, ? as date, a.id as id, a.status as status, COALESCE(a.remarks, '') as remarks
+    FROM enrollments e
+    JOIN students s ON s.id = e.student_id
+    LEFT JOIN attendance a ON a.student_id = s.id AND a.course_id = e.course_id AND a.date = ?
+    WHERE e.course_id = ? AND e.school_id = ? AND s.is_archived = 0
+  `;
+  const params: Array<string | number> = [courseId, date, date, courseId, schoolId];
+  if (isStudentOrParent(auth)) {
+    if (auth.linkedStudentIds.length === 0) sql += ' AND 1=0';
+    else {
+      sql += ` AND s.id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+      params.push(...auth.linkedStudentIds);
+    }
+  }
+  sql += ' ORDER BY s.last_name ASC, s.first_name ASC';
+  res.json(db.prepare(sql).all(...params));
+});
+
+app.post('/api/attendance/bulk', requireAuth, requirePermission('attendance', 'create'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const { course_id, date, records } = req.body as {
+    course_id: number;
+    date: string;
+    records: Array<{ student_id: number; status: 'Present' | 'Absent' | 'Late' | 'Excused'; remarks?: string }>;
+  };
+  if (!course_id || !date || !Array.isArray(records)) {
+    res.status(400).json({ error: 'course_id, date, and records array are required' });
+    return;
+  }
+  const upsert = db.prepare(`
+    INSERT INTO attendance (school_id, student_id, course_id, date, status, remarks)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(student_id, course_id, date)
+    DO UPDATE SET status = excluded.status, remarks = excluded.remarks
+  `);
+  const tx = db.transaction(() => {
+    for (const r of records) {
+      upsert.run(schoolId, Number(r.student_id), Number(course_id), String(date), String(r.status), String(r.remarks || ''));
+    }
+  });
+  tx();
+  writeAuditLog(schoolId, req.auth!, 'attendance', 'SAVE_ROLLCALL', 'Attendance', course_id, `Saved ${records.length} attendance entries for ${date}`);
+  res.json({ saved: records.length });
+});
+
+app.post('/api/attendance/scan', requireAuth, requirePermission('attendance', 'create'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const { course_id, date, qr_payload, enroll_if_missing } = req.body as {
+    course_id?: number;
+    date?: string;
+    qr_payload?: string;
+    enroll_if_missing?: boolean;
+  };
+  if (!course_id || !date || !qr_payload) {
+    res.status(400).json({ error: 'course_id, date, and qr_payload are required.' });
+    return;
+  }
+  const normalizedCode = String(qr_payload).trim().toUpperCase();
+  const student = db
+    .prepare('SELECT id, student_code, first_name, last_name, grade_level, section FROM students WHERE school_id = ? AND UPPER(student_code) = ? AND is_archived = 0')
+    .get(schoolId, normalizedCode) as
+    | { id: number; student_code: string; first_name: string; last_name: string; grade_level: string; section: string }
+    | undefined;
+
+  if (!student) {
+    res.status(404).json({ error: `Unrecognized student ID QR code: "${qr_payload}"` });
+    return;
+  }
+
+  const enrolled = db
+    .prepare('SELECT id FROM enrollments WHERE student_id = ? AND course_id = ? AND school_id = ?')
+    .get(student.id, Number(course_id), schoolId);
+
+  if (!enrolled) {
+    if (enroll_if_missing) {
+      db.prepare('INSERT OR IGNORE INTO enrollments (school_id, student_id, course_id) VALUES (?, ?, ?)').run(
+        schoolId,
+        student.id,
+        Number(course_id)
+      );
+    } else {
+      res.status(400).json({
+        error: `${student.first_name} ${student.last_name} (${student.student_code}) is not enrolled in this subject.`,
+        not_enrolled: true,
+      });
+      return;
+    }
+  }
+
+  db.prepare(
+    `INSERT INTO attendance (school_id, student_id, course_id, date, status, remarks)
+     VALUES (?, ?, ?, ?, 'Present', 'QR ID Scan')
+     ON CONFLICT(student_id, course_id, date)
+     DO UPDATE SET status = 'Present', remarks = CASE WHEN remarks = '' THEN 'QR ID Scan' ELSE remarks END`
+  ).run(schoolId, student.id, Number(course_id), String(date));
+
+  res.json({
+    student_id: student.id,
+    student_code: student.student_code,
+    student_name: `${student.first_name} ${student.last_name}`,
+    grade_level: student.grade_level,
+    section: student.section,
+    course_id: Number(course_id),
+    date: String(date),
+    status: 'Present',
+    scanned_at: new Date().toISOString(),
+  });
+});
+
+// =======================
+// MARKS ENTRY (30/70) & TERMINAL REPORT CARDS
+// =======================
+
+app.get(
+  '/api/grades',
+  requireAuth,
+  requirePermission('examination_assessment', 'view'),
+  (req: AuthedRequest, res) => {
+    const auth = req.auth!;
+    const schoolId = auth.schoolId;
+    const courseId = req.query.course_id ? Number(req.query.course_id) : null;
+    const term = String(req.query.term || '').trim();
+
+    let sql = `
+      SELECT g.*, s.student_code, s.first_name || ' ' || s.last_name as student_name, s.grade_level,
+             c.course_code, c.title as course_title
+      FROM grades g
+      JOIN students s ON s.id = g.student_id
+      JOIN courses c ON c.id = g.course_id
+      WHERE g.school_id = ? AND g.is_archived = 0
+    `;
+    const params: Array<string | number> = [schoolId];
+    if (isStudentOrParent(auth)) {
+      if (auth.linkedStudentIds.length === 0) sql += ' AND 1=0';
+      else {
+        sql += ` AND g.student_id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+        params.push(...auth.linkedStudentIds);
+      }
+    }
+    if (courseId) {
+      sql += ' AND g.course_id = ?';
+      params.push(courseId);
+    }
+    if (term && term !== 'All') {
+      sql += ' AND g.term = ?';
+      params.push(term);
+    }
+    sql += ' ORDER BY g.recorded_at DESC, g.id DESC';
+    res.json(db.prepare(sql).all(...params));
+  }
+);
+
+app.post(
+  '/api/grades',
+  requireAuth,
+  requirePermission('examination_assessment', 'create'),
+  (req: AuthedRequest, res) => {
+    const schoolId = req.auth!.schoolId;
+    const { student_id, course_id, assessment_name, term, class_score, exam_score, score, max_score } = req.body;
+    if (!student_id || !course_id) {
+      res.status(400).json({ error: 'student_id and course_id are required.' });
+      return;
+    }
+    const cls = Math.min(30, Math.max(0, Number(class_score ?? 0)));
+    const ex = Math.min(70, Math.max(0, Number(exam_score ?? 0)));
+    const totalScore =
+      class_score !== undefined || exam_score !== undefined
+        ? Math.round((cls + ex) * 10) / 10
+        : Number(score ?? 0);
+    const numMax = Number(max_score || 100);
+    const scale = getSchoolGradingScale(schoolId);
+    const letter = computeLetterGrade(totalScore, numMax, scale);
+
+    const info = db
+      .prepare(
+        `INSERT INTO grades (school_id, student_id, course_id, assessment_name, term, class_score, exam_score, score, max_score, letter_grade, recorded_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        schoolId,
+        Number(student_id),
+        Number(course_id),
+        String(assessment_name || 'Terminal Assessment').trim(),
+        String(term || 'Term 2'),
+        cls,
+        ex,
+        totalScore,
+        numMax,
+        letter,
+        formatDateOffset(0)
+      );
+    writeAuditLog(
+      schoolId,
+      req.auth!,
+      'examination_assessment',
+      'CREATE',
+      'Grade',
+      Number(info.lastInsertRowid),
+      `Recorded 30/70 score (${cls} + ${ex} = ${totalScore}) for student #${student_id}`
+    );
+    res.status(201).json(db.prepare('SELECT * FROM grades WHERE id = ?').get(info.lastInsertRowid));
+  }
+);
+
+app.put(
+  '/api/grades/:id',
+  requireAuth,
+  requirePermission('examination_assessment', 'edit'),
+  (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    const { assessment_name, term, class_score, exam_score, score, max_score } = req.body;
+    const cls = Math.min(30, Math.max(0, Number(class_score ?? 0)));
+    const ex = Math.min(70, Math.max(0, Number(exam_score ?? 0)));
+    const totalScore =
+      class_score !== undefined || exam_score !== undefined
+        ? Math.round((cls + ex) * 10) / 10
+        : Number(score ?? 0);
+    const numMax = Number(max_score || 100);
+    const scale = getSchoolGradingScale(req.auth!.schoolId);
+    const letter = computeLetterGrade(totalScore, numMax, scale);
+
+    const result = db
+      .prepare(
+        `UPDATE grades SET assessment_name = ?, term = ?, class_score = ?, exam_score = ?, score = ?, max_score = ?, letter_grade = ?
+         WHERE id = ? AND school_id = ? AND is_archived = 0`
+      )
+      .run(
+        String(assessment_name || 'Terminal Assessment').trim(),
+        String(term || 'Term 2'),
+        cls,
+        ex,
+        totalScore,
+        numMax,
+        letter,
+        id,
+        req.auth!.schoolId
+      );
+    if (result.changes === 0) {
+      res.status(404).json({ error: 'Grade record not found' });
+      return;
+    }
+    writeAuditLog(
+      req.auth!.schoolId,
+      req.auth!,
+      'examination_assessment',
+      'CORRECTION',
+      'Grade',
+      id,
+      `Corrected mark to ${cls} + ${ex} = ${totalScore}`
+    );
+    res.json(db.prepare('SELECT * FROM grades WHERE id = ?').get(id));
+  }
+);
+
+// Soft-archive exam grades with audit trail instead of unrestricted hard deletes
+app.delete(
+  '/api/grades/:id',
+  requireAuth,
+  requirePermission('examination_assessment', 'delete'),
+  (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    const result = db
+      .prepare("UPDATE grades SET is_archived = 1, archived_at = datetime('now') WHERE id = ? AND school_id = ?")
+      .run(id, req.auth!.schoolId);
+    if (result.changes === 0) {
+      res.status(404).json({ error: 'Grade record not found' });
+      return;
+    }
+    writeAuditLog(req.auth!.schoolId, req.auth!, 'examination_assessment', 'ARCHIVE', 'Grade', id, 'Archived grade entry with audit trail');
+    res.json({ deleted: true, archived: true });
+  }
+);
+
+function buildTerminalReportForStudent(
+  schoolRow: Record<string, unknown>,
+  student: {
+    id: number;
+    student_code: string;
+    roll_no: number;
+    first_name: string;
+    last_name: string;
+    grade_level: string;
+    section: string;
+    photo_url: string;
+  },
+  term: string,
+  scale: GradingScaleBandPayload[]
+) {
+  const schoolId = Number(schoolRow.id);
+  const peers = db
+    .prepare('SELECT id FROM students WHERE school_id = ? AND grade_level = ? AND is_archived = 0')
+    .all(schoolId, student.grade_level) as Array<{ id: number }>;
+  const peerIds = peers.map((p) => p.id);
+
+  const allTermGrades = db
+    .prepare(
+      `SELECT g.*, c.course_code, c.title as course_title
+       FROM grades g
+       JOIN courses c ON c.id = g.course_id
+       WHERE g.school_id = ? AND g.term = ? AND g.is_archived = 0`
+    )
+    .all(schoolId, term) as Array<{
+    id: number;
+    student_id: number;
+    course_id: number;
+    course_code: string;
+    course_title: string;
+    class_score: number;
+    exam_score: number;
+    score: number;
+    max_score: number;
+  }>;
+
+  const studentTotalEntries = peerIds.map((pid) => {
+    const sum = allTermGrades.filter((g) => g.student_id === pid).reduce((acc, g) => acc + g.score, 0);
+    return { id: pid, score: Math.round(sum * 10) / 10 };
+  });
+  const classRanks = assignCompetitionRanks(studentTotalEntries);
+  const classPosition = formatOrdinal(classRanks.get(student.id) || 1);
+  const totalMarks = studentTotalEntries.find((e) => e.id === student.id)?.score || 0;
+
+  const studentGrades = allTermGrades.filter((g) => g.student_id === student.id);
+  const subjects = studentGrades.map((g) => {
+    const subjectPeers = allTermGrades
+      .filter((other) => other.course_id === g.course_id && peerIds.includes(other.student_id))
+      .map((other) => ({ id: other.student_id, score: Math.round(other.score * 10) / 10 }));
+    const subjRanks = assignCompetitionRanks(subjectPeers);
+    const totalScore = Math.round(g.score * 10) / 10;
+    const classScore = g.class_score > 0 ? g.class_score : Math.round(totalScore * 0.3 * 10) / 10;
+    const examScore = g.exam_score > 0 ? g.exam_score : Math.round(totalScore * 0.7 * 10) / 10;
+    const evalOut = evaluateScale(totalScore, scale);
+    return {
+      course_id: g.course_id,
+      course_code: g.course_code,
+      subject: g.course_title,
+      class_score: classScore,
+      exam_score: examScore,
+      total_score: totalScore,
+      letter_grade: evalOut.grade,
+      position: formatOrdinal(subjRanks.get(student.id) || 1),
+      remarks: evalOut.remark,
+    };
+  });
+
+  const att = db
+    .prepare(
+      `SELECT COUNT(*) as total, SUM(CASE WHEN status IN ('Present', 'Late') THEN 1 ELSE 0 END) as attended
+       FROM attendance WHERE student_id = ? AND school_id = ?`
+    )
+    .get(student.id, schoolId) as { total: number; attended: number | null };
+
+  const meta = db
+    .prepare('SELECT * FROM student_report_meta WHERE student_id = ? AND term = ? AND school_id = ?')
+    .get(student.id, term, schoolId) as
+    | { conduct: string; attitude: string; interest: string; teacher_remarks: string; promoted_to: string }
+    | undefined;
+
+  return {
+    school: serializeSchool(schoolRow),
+    student,
+    term,
+    position: classPosition,
+    classSize: peerIds.length,
+    totalMarks,
+    subjects,
+    gradingScale: scale,
+    attendance: {
+      attended: att.attended || 0,
+      outOf: att.total || 0,
+    },
+    meta: meta || {
+      conduct: 'Respectful',
+      attitude: 'Hardworking',
+      interest: 'Reading',
+      teacher_remarks: 'Consistent effort across academic subjects.',
+      promoted_to: '',
+    },
+  };
+}
+
+app.get(
+  '/api/terminal-report',
+  requireAuth,
+  requirePermission('results_reports', 'view'),
+  (req: AuthedRequest, res) => {
+    const auth = req.auth!;
+    const schoolId = auth.schoolId;
+    const requestedId = Number(req.query.student_id || 0);
+    let studentId = requestedId;
+    if (isStudentOrParent(auth)) {
+      if (requestedId > 0 && !auth.linkedStudentIds.includes(requestedId)) {
+        res.status(403).json({ error: 'Access restricted to your registered student record(s).' });
+        return;
+      }
+      if (!studentId) {
+        studentId = auth.linkedStudentIds[0] || 0;
+      }
+      if (!studentId) {
+        res.status(403).json({ error: 'No student linked to your portal account.' });
+        return;
+      }
+    }
+    const term = String(req.query.term || 'Term 2');
+
+    const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId) as Record<string, unknown>;
+    const student = db
+      .prepare('SELECT * FROM students WHERE id = ? AND school_id = ?')
+      .get(studentId, schoolId) as
+      | {
+          id: number;
+          student_code: string;
+          roll_no: number;
+          first_name: string;
+          last_name: string;
+          grade_level: string;
+          section: string;
+          photo_url: string;
+        }
+      | undefined;
+
+    if (!student) {
+      res.status(404).json({ error: 'Student not found' });
+      return;
+    }
+
+    const scale = getSchoolGradingScale(schoolId);
+    res.json(buildTerminalReportForStudent(schoolRow, student, term, scale));
+  }
+);
+
+app.get(
+  '/api/terminal-report/bulk',
+  requireAuth,
+  requirePermission('results_reports', 'view'),
+  (req: AuthedRequest, res) => {
+    const auth = req.auth!;
+    if (isStudentOrParent(auth)) {
+      res.status(403).json({ error: 'Bulk class report generation is restricted to staff.' });
+      return;
+    }
+    const schoolId = auth.schoolId;
+    const gradeLevel = String(req.query.grade_level || '').trim();
+    const term = String(req.query.term || 'Term 2').trim();
+    if (!gradeLevel) {
+      res.status(400).json({ error: 'grade_level query parameter is required.' });
+      return;
+    }
+    const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId) as Record<string, unknown>;
+    const studentsList = db
+      .prepare('SELECT * FROM students WHERE school_id = ? AND grade_level = ? AND is_archived = 0 ORDER BY roll_no ASC, last_name ASC')
+      .all(schoolId, gradeLevel) as Array<{
+      id: number;
+      student_code: string;
+      roll_no: number;
+      first_name: string;
+      last_name: string;
+      grade_level: string;
+      section: string;
+      photo_url: string;
+    }>;
+    const scale = getSchoolGradingScale(schoolId);
+    const reports = studentsList.map((st) => buildTerminalReportForStudent(schoolRow, st, term, scale));
+    res.json({
+      school: serializeSchool(schoolRow),
+      grade_level: gradeLevel,
+      term,
+      gradingScale: scale,
+      reports,
+    });
+  }
+);
+
+app.get(
+  '/api/class-results',
+  requireAuth,
+  requirePermission('results_reports', 'view'),
+  (req: AuthedRequest, res) => {
+    const auth = req.auth!;
+    if (isStudentOrParent(auth)) {
+      res.status(403).json({ error: 'Class-wide broadsheet is restricted to authorized staff.' });
+      return;
+    }
+    const schoolId = auth.schoolId;
+    const gradeLevel = String(req.query.grade_level || '').trim();
+    const term = String(req.query.term || 'Term 2').trim();
+    if (!gradeLevel) {
+      res.status(400).json({ error: 'grade_level is required.' });
+      return;
+    }
+
+    const scale = getSchoolGradingScale(schoolId);
+    const classStudents = db
+      .prepare('SELECT id, student_code, first_name, last_name, roll_no, grade_level, section FROM students WHERE school_id = ? AND grade_level = ? AND is_archived = 0 ORDER BY roll_no ASC')
+      .all(schoolId, gradeLevel) as Array<{
+      id: number;
+      student_code: string;
+      first_name: string;
+      last_name: string;
+      roll_no: number;
+      grade_level: string;
+      section: string;
+    }>;
+
+    const subjects = db
+      .prepare('SELECT id, course_code, title FROM courses WHERE school_id = ? AND grade_level = ? ORDER BY course_code ASC')
+      .all(schoolId, gradeLevel) as Array<{ id: number; course_code: string; title: string }>;
+
+    const grades = db
+      .prepare('SELECT student_id, course_id, score FROM grades WHERE school_id = ? AND term = ? AND is_archived = 0')
+      .all(schoolId, term) as Array<{ student_id: number; course_id: number; score: number }>;
+
+    const rawRows = classStudents.map((st) => {
+      const stGrades = grades.filter((g) => g.student_id === st.id);
+      const subject_scores: Record<string, number> = {};
+      let total = 0;
+      for (const g of stGrades) {
+        subject_scores[String(g.course_id)] = Math.round(g.score * 10) / 10;
+        total += g.score;
+      }
+      const total_marks = Math.round(total * 10) / 10;
+      const avg = stGrades.length > 0 ? Math.round((total_marks / stGrades.length) * 10) / 10 : 0;
+      const evalOut = evaluateScale(avg, scale);
+      return {
+        student_id: st.id,
+        student_code: st.student_code,
+        student_name: `${st.last_name} ${st.first_name}`,
+        roll_no: st.roll_no,
+        grade_level: st.grade_level,
+        section: st.section,
+        subject_scores,
+        total_marks,
+        average_score: avg,
+        overall_remark: stGrades.length > 0 ? evalOut.remark : 'No Scores',
+      };
+    });
+
+    const ranks = assignCompetitionRanks(rawRows.map((r) => ({ id: r.student_id, score: r.total_marks })));
+    const rankedRows = rawRows
+      .map((r) => {
+        const rk = ranks.get(r.student_id) || 1;
+        return { ...r, rank: rk, position: formatOrdinal(rk) };
+      })
+      .sort((a, b) => a.rank - b.rank || a.roll_no - b.roll_no);
+
+    res.json({
+      grade_level: gradeLevel,
+      term,
+      ranking_policy: 'Standard Competition Ranking (1, 1, 3)',
+      subjects,
+      rows: rankedRows,
+    });
+  }
+);
+
+app.get(
+  '/api/attendance/report',
+  requireAuth,
+  requirePermission('attendance', 'view'),
+  (req: AuthedRequest, res) => {
+    const auth = req.auth!;
+    const schoolId = auth.schoolId;
+    const gradeLevel = String(req.query.grade_level || '').trim();
+    const fromDate = String(req.query.from || formatDateOffset(-30)).trim();
+    const toDate = String(req.query.to || formatDateOffset(0)).trim();
+
+    let sql = `
+      SELECT s.id as student_id, s.student_code, s.first_name || ' ' || s.last_name as student_name,
+             s.grade_level, s.section, s.photo_url,
+             SUM(CASE WHEN a.status = 'Present' THEN 1 ELSE 0 END) as present,
+             SUM(CASE WHEN a.status = 'Late' THEN 1 ELSE 0 END) as late,
+             SUM(CASE WHEN a.status = 'Absent' THEN 1 ELSE 0 END) as absent,
+             SUM(CASE WHEN a.status = 'Excused' THEN 1 ELSE 0 END) as excused,
+             COUNT(a.id) as total
+      FROM students s
+      LEFT JOIN attendance a ON a.student_id = s.id AND a.school_id = s.school_id AND a.date >= ? AND a.date <= ?
+      WHERE s.school_id = ? AND s.is_archived = 0
+    `;
+    const params: Array<string | number> = [fromDate, toDate, schoolId];
+    if (isStudentOrParent(auth)) {
+      if (auth.linkedStudentIds.length === 0) sql += ' AND 1=0';
+      else {
+        sql += ` AND s.id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+        params.push(...auth.linkedStudentIds);
+      }
+    }
+    if (gradeLevel && gradeLevel !== 'All') {
+      sql += ' AND s.grade_level = ?';
+      params.push(gradeLevel);
+    }
+    sql += ' GROUP BY s.id ORDER BY s.grade_level ASC, s.last_name ASC';
+    const rows = db.prepare(sql).all(...params) as Array<{
+      student_id: number;
+      student_code: string;
+      student_name: string;
+      grade_level: string;
+      section: string;
+      present: number;
+      late: number;
+      absent: number;
+      excused: number;
+      total: number;
+    }>;
+    res.json(
+      rows.map((r) => ({
+        ...r,
+        attendance_rate: r.total > 0 ? Math.round(((r.present + r.late) / r.total) * 1000) / 10 : 100,
+      }))
+    );
+  }
+);
+
+app.get('/api/exam-schedules', requireAuth, requirePermission('examination_assessment', 'view'), (req: AuthedRequest, res) => {
+  const term = String(req.query.term || '').trim();
+  let sql = `
+    SELECT es.*, c.course_code, c.title as course_title
+    FROM exam_schedules es
+    LEFT JOIN courses c ON c.id = es.course_id
+    WHERE es.school_id = ?
+  `;
+  const params: Array<string | number> = [req.auth!.schoolId];
+  if (term && term !== 'All') {
+    sql += ' AND es.term = ?';
+    params.push(term);
+  }
+  sql += ' ORDER BY es.exam_date ASC, es.start_time ASC';
+  res.json(db.prepare(sql).all(...params));
+});
+
+app.post('/api/exam-schedules', requireAuth, requirePermission('examination_assessment', 'create'), (req: AuthedRequest, res) => {
+  const { exam_name, term, class_name, course_id, exam_date, start_time, end_time, room, invigilator } = req.body;
+  if (!exam_name || !class_name || !exam_date) {
+    res.status(400).json({ error: 'Exam title, class, and exam date are required.' });
+    return;
+  }
+  const info = db
+    .prepare(
+      `INSERT INTO exam_schedules (school_id, exam_name, term, class_name, course_id, exam_date, start_time, end_time, room, invigilator)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      req.auth!.schoolId,
+      String(exam_name).trim(),
+      String(term || 'Term 2'),
+      String(class_name),
+      course_id ? Number(course_id) : null,
+      String(exam_date),
+      String(start_time || '09:00'),
+      String(end_time || '11:00'),
+      String(room || 'Main Hall').trim(),
+      String(invigilator || '').trim()
+    );
+  writeAuditLog(req.auth!.schoolId, req.auth!, 'examination_assessment', 'CREATE_EXAM_SCHEDULE', 'ExamSchedule', Number(info.lastInsertRowid), `Scheduled ${exam_name} for ${class_name}`);
+  res.status(201).json(db.prepare('SELECT * FROM exam_schedules WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.delete('/api/exam-schedules/:id', requireAuth, requirePermission('examination_assessment', 'delete'), (req: AuthedRequest, res) => {
+  db.prepare('DELETE FROM exam_schedules WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+  res.json({ deleted: true });
+});
+
+app.get('/api/class-subject-maps', requireAuth, requirePermission('subject_management', 'view'), (req: AuthedRequest, res) => {
+  const className = String(req.query.class_name || '').trim();
+  let sql = `
+    SELECT m.*, c.course_code, c.title as course_title, c.department,
+           COALESCE(t.first_name || ' ' || t.last_name, 'Unassigned') as teacher_name
+    FROM class_subject_mappings m
+    JOIN courses c ON c.id = m.course_id
+    LEFT JOIN teachers t ON t.id = m.teacher_id
+    WHERE m.school_id = ?
+  `;
+  const params: Array<string | number> = [req.auth!.schoolId];
+  if (className && className !== 'All') {
+    sql += ' AND m.class_name = ?';
+    params.push(className);
+  }
+  sql += ' ORDER BY m.class_name ASC, c.course_code ASC';
+  res.json(db.prepare(sql).all(...params));
+});
+
+app.post('/api/class-subject-maps', requireAuth, requirePermission('subject_management', 'create'), (req: AuthedRequest, res) => {
+  const { class_name, course_id, teacher_id, is_mandatory } = req.body;
+  if (!class_name || !course_id) {
+    res.status(400).json({ error: 'class_name and course_id are required.' });
+    return;
+  }
+  db.prepare(
+    `INSERT INTO class_subject_mappings (school_id, class_name, course_id, teacher_id, is_mandatory)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(school_id, class_name, course_id)
+     DO UPDATE SET teacher_id = excluded.teacher_id, is_mandatory = excluded.is_mandatory`
+  ).run(req.auth!.schoolId, String(class_name), Number(course_id), teacher_id ? Number(teacher_id) : null, is_mandatory === false || is_mandatory === 0 ? 0 : 1);
+  writeAuditLog(req.auth!.schoolId, req.auth!, 'subject_management', 'MAP_SUBJECT', 'ClassSubjectMapping', `${class_name}:${course_id}`, `Mapped subject #${course_id} to ${class_name}`);
+  res.status(201).json({ mapped: true });
+});
+
+app.delete('/api/class-subject-maps/:id', requireAuth, requirePermission('subject_management', 'delete'), (req: AuthedRequest, res) => {
+  db.prepare('DELETE FROM class_subject_mappings WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+  res.json({ deleted: true });
+});
+
+app.put(
+  '/api/terminal-report/meta',
+  requireAuth,
+  requirePermission('results_reports', 'edit'),
+  (req: AuthedRequest, res) => {
+    const schoolId = req.auth!.schoolId;
+    const { student_id, term, conduct, attitude, interest, teacher_remarks, promoted_to } = req.body;
+    if (!student_id || !term) {
+      res.status(400).json({ error: 'student_id and term are required.' });
+      return;
+    }
+    db.prepare(
+      `INSERT INTO student_report_meta (school_id, student_id, term, conduct, attitude, interest, teacher_remarks, promoted_to)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(student_id, term)
+       DO UPDATE SET conduct = excluded.conduct, attitude = excluded.attitude, interest = excluded.interest,
+                     teacher_remarks = excluded.teacher_remarks, promoted_to = excluded.promoted_to`
+    ).run(
+      schoolId,
+      Number(student_id),
+      String(term),
+      String(conduct || 'Respectful'),
+      String(attitude || 'Hardworking'),
+      String(interest || 'Reading'),
+      String(teacher_remarks || ''),
+      String(promoted_to || '')
+    );
+    writeAuditLog(schoolId, req.auth!, 'results_reports', 'UPDATE_REMARKS', 'TerminalReport', student_id, `Updated remarks for ${term}`);
+    res.json({ saved: true });
+  }
+);
+
+// =======================
+// FEES, PAYMENTS, EXPENSES & FINANCE
+// =======================
+
+app.get('/api/fee-structures', requireAuth, requirePermission('fees_financial', 'view'), (req: AuthedRequest, res) => {
+  res.json(
+    db.prepare('SELECT * FROM fee_structures WHERE school_id = ? ORDER BY grade_level ASC, id ASC').all(req.auth!.schoolId)
+  );
+});
+
+app.post('/api/fee-structures', requireAuth, requirePermission('fees_financial', 'create'), (req: AuthedRequest, res) => {
+  const { grade_level, fee_name, amount, frequency } = req.body;
+  if (!grade_level || !fee_name || amount === undefined) {
+    res.status(400).json({ error: 'Class level, fee name, and amount are required.' });
+    return;
+  }
+  const info = db
+    .prepare('INSERT INTO fee_structures (school_id, grade_level, fee_name, amount, frequency) VALUES (?, ?, ?, ?, ?)')
+    .run(req.auth!.schoolId, String(grade_level), String(fee_name).trim(), Number(amount), String(frequency || 'Per Term'));
+  writeAuditLog(req.auth!.schoolId, req.auth!, 'fees_financial', 'CREATE', 'FeeStructure', Number(info.lastInsertRowid), `Added fee structure ${fee_name} (${grade_level})`);
+  res.status(201).json(db.prepare('SELECT * FROM fee_structures WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.delete('/api/fee-structures/:id', requireAuth, requirePermission('fees_financial', 'delete'), (req: AuthedRequest, res) => {
+  db.prepare('DELETE FROM fee_structures WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+  res.json({ deleted: true });
+});
+
+app.get('/api/invoices', requireAuth, requirePermission('fees_financial', 'view'), (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const schoolId = auth.schoolId;
+  const statusFilter = String(req.query.status || '').trim();
+  let sql = `
+    SELECT f.*, s.student_code, s.first_name || ' ' || s.last_name as student_name, s.grade_level, s.photo_url
+    FROM fee_invoices f
+    JOIN students s ON s.id = f.student_id
+    WHERE f.school_id = ? AND f.is_archived = 0
+  `;
+  const params: Array<string | number> = [schoolId];
+  if (isStudentOrParent(auth)) {
+    if (auth.linkedStudentIds.length === 0) sql += ' AND 1=0';
+    else {
+      sql += ` AND f.student_id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+      params.push(...auth.linkedStudentIds);
+    }
+  }
+  if (statusFilter && statusFilter !== 'All') {
+    sql += ' AND f.status = ?';
+    params.push(statusFilter);
+  }
+  sql += ' ORDER BY f.due_date DESC, f.id DESC';
+  res.json(db.prepare(sql).all(...params));
+});
+
+app.post('/api/invoices', requireAuth, requirePermission('fees_financial', 'create'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const { student_id, description, amount, due_date, status: invSt } = req.body;
+  if (!student_id || !description || amount === undefined || !due_date) {
+    res.status(400).json({ error: 'student_id, description, amount, and due_date are required.' });
+    return;
+  }
+  const cnt = (db.prepare('SELECT COUNT(*) as c FROM fee_invoices WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  const invoice_number = `INV-2026-${String(cnt + 1).padStart(3, '0')}`;
+  const invStatus = String(invSt || 'Pending');
+  const paid_at = invStatus === 'Paid' ? formatDateOffset(0) : null;
+  const info = db
+    .prepare(
+      `INSERT INTO fee_invoices (school_id, invoice_number, student_id, description, amount, due_date, status, paid_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(schoolId, invoice_number, Number(student_id), String(description).trim(), Number(amount), String(due_date), invStatus, paid_at);
+  writeAuditLog(schoolId, req.auth!, 'fees_financial', 'CREATE', 'FeeInvoice', Number(info.lastInsertRowid), `Issued ${invoice_number} for GHS ${amount}`);
+  res.status(201).json(db.prepare('SELECT * FROM fee_invoices WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.patch(
+  '/api/invoices/:id/pay',
+  requireAuth,
+  requirePermission('payments_receipts', 'approve'),
+  (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    const result = db
+      .prepare("UPDATE fee_invoices SET status = 'Paid', paid_at = ? WHERE id = ? AND school_id = ? AND is_archived = 0")
+      .run(formatDateOffset(0), id, req.auth!.schoolId);
+    if (result.changes === 0) {
+      res.status(404).json({ error: 'Invoice not found' });
+      return;
+    }
+    writeAuditLog(req.auth!.schoolId, req.auth!, 'payments_receipts', 'RECORD_PAYMENT', 'FeeInvoice', id, 'Recorded full fee payment');
+    res.json(db.prepare('SELECT * FROM fee_invoices WHERE id = ?').get(id));
+  }
+);
+
+// Controlled Voiding/Archival of financial invoices with immutable Fee Deletion Log
+app.delete(
+  '/api/invoices/:id',
+  requireAuth,
+  requirePermission('fees_financial', 'delete'),
+  (req: AuthedRequest, res) => {
+    const auth = req.auth!;
+    const id = Number(req.params.id);
+    const reason = String(req.body?.reason || req.query.reason || 'Administrative invoice void').trim();
+
+    const inv = db
+      .prepare(
+        `SELECT f.id, f.invoice_number, f.student_id, f.amount,
+                s.first_name || ' ' || s.last_name as student_name, s.student_code
+         FROM fee_invoices f
+         JOIN students s ON s.id = f.student_id
+         WHERE f.id = ? AND f.school_id = ? AND f.is_archived = 0`
+      )
+      .get(id, auth.schoolId) as
+      | { id: number; invoice_number: string; student_id: number; amount: number; student_name: string; student_code: string }
+      | undefined;
+
+    if (!inv) {
+      res.status(404).json({ error: 'Invoice not found' });
+      return;
+    }
+
+    db.transaction(() => {
+      db.prepare("UPDATE fee_invoices SET status = 'Voided', is_archived = 1, archived_at = datetime('now') WHERE id = ? AND school_id = ?").run(
+        id,
+        auth.schoolId
+      );
+      db.prepare(
+        `INSERT INTO fee_deletion_logs (school_id, invoice_id, invoice_number, student_id, student_name, student_code, amount, reason, deleted_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(auth.schoolId, inv.id, inv.invoice_number, inv.student_id, inv.student_name, inv.student_code, inv.amount, reason, auth.fullName);
+    })();
+
+    writeAuditLog(
+      auth.schoolId,
+      auth,
+      'fees_financial',
+      'VOID_ARCHIVE',
+      'FeeInvoice',
+      id,
+      `Voided ${inv.invoice_number} (GHS ${inv.amount}) — Reason: ${reason}`
+    );
+    res.json({ deleted: true, voided: true });
+  }
+);
+
+app.get('/api/fee-deletion-logs', requireAuth, requirePermission('fees_financial', 'view'), (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Fee deletion audit log is restricted to staff.' });
+    return;
+  }
+  res.json(db.prepare('SELECT * FROM fee_deletion_logs WHERE school_id = ? ORDER BY id DESC LIMIT 200').all(req.auth!.schoolId));
+});
+
+app.post('/api/invoices/whatsapp-reminder', requireAuth, requirePermission('fees_financial', 'view'), (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  if (isStudentOrParent(auth)) {
+    res.status(403).json({ error: 'Fee reminder dispatch is restricted to staff.' });
+    return;
+  }
+  const { invoice_id, student_id, custom_message } = req.body as {
+    invoice_id?: number;
+    student_id?: number;
+    custom_message?: string;
+  };
+  let targetStudent:
+    | { id: number; first_name: string; last_name: string; guardian_name: string; guardian_phone: string; phone: string }
+    | undefined;
+  let invoice:
+    | { id: number; invoice_number: string; amount: number; due_date: string; description: string; student_id: number }
+    | undefined;
+
+  if (invoice_id) {
+    invoice = db
+      .prepare('SELECT id, invoice_number, amount, due_date, description, student_id FROM fee_invoices WHERE id = ? AND school_id = ? AND is_archived = 0')
+      .get(Number(invoice_id), auth.schoolId) as typeof invoice;
+    if (invoice) {
+      targetStudent = db
+        .prepare('SELECT id, first_name, last_name, guardian_name, guardian_phone, phone FROM students WHERE id = ? AND school_id = ?')
+        .get(invoice.student_id, auth.schoolId) as typeof targetStudent;
+    }
+  } else if (student_id) {
+    targetStudent = db
+      .prepare('SELECT id, first_name, last_name, guardian_name, guardian_phone, phone FROM students WHERE id = ? AND school_id = ?')
+      .get(Number(student_id), auth.schoolId) as typeof targetStudent;
+  }
+
+  if (!targetStudent) {
+    res.status(404).json({ error: 'Student or invoice not found for WhatsApp reminder.' });
+    return;
+  }
+
+  const schoolRow = db.prepare('SELECT name FROM schools WHERE id = ?').get(auth.schoolId) as { name: string };
+  const rawPhone = (targetStudent.guardian_phone || targetStudent.phone || '').replace(/[^0-9]/g, '');
+  const normalizedPhone = rawPhone.startsWith('0') ? `233${rawPhone.slice(1)}` : rawPhone || '233000000000';
+  const defaultMsg = invoice
+    ? `Dear ${targetStudent.guardian_name || 'Parent/Guardian'}, kindly settle ${invoice.invoice_number} (${invoice.description}) of GHS ${invoice.amount.toFixed(2)} for ${targetStudent.first_name} ${targetStudent.last_name} (due ${invoice.due_date}). — ${schoolRow.name}`
+    : `Dear ${targetStudent.guardian_name || 'Parent/Guardian'}, friendly reminder regarding outstanding school fees for ${targetStudent.first_name} ${targetStudent.last_name}. — ${schoolRow.name}`;
+  const finalMsg = String(custom_message || defaultMsg).trim();
+
+  const info = db
+    .prepare(
+      `INSERT INTO notification_logs (school_id, recipient, channel, subject, message, status)
+       VALUES (?, ?, 'WhatsApp', ?, ?, 'Sent')`
+    )
+    .run(
+      auth.schoolId,
+      `${targetStudent.guardian_name} (${targetStudent.guardian_phone || targetStudent.phone})`,
+      invoice ? `Fee Reminder · ${invoice.invoice_number}` : `Fee Reminder · ${targetStudent.first_name} ${targetStudent.last_name}`,
+      finalMsg
+    );
+
+  writeAuditLog(auth.schoolId, auth, 'fees_financial', 'WHATSAPP_REMINDER', 'NotificationLog', Number(info.lastInsertRowid), `Queued WhatsApp fee reminder for ${targetStudent.first_name} ${targetStudent.last_name}`);
+
+  const waUrl = `https://wa.me/${normalizedPhone}?text=${encodeURIComponent(finalMsg)}`;
+  res.status(201).json({
+    sent: true,
+    logged: true,
+    wa_url: waUrl,
+    whatsapp_url: waUrl,
+    message_preview: finalMsg,
+    log: db.prepare('SELECT * FROM notification_logs WHERE id = ?').get(info.lastInsertRowid),
+  });
+});
+
+app.get('/api/expenses', requireAuth, requirePermission('expenses_accounting', 'view'), (req: AuthedRequest, res) => {
+  res.json(
+    db.prepare('SELECT * FROM expenses WHERE school_id = ? AND is_archived = 0 ORDER BY expense_date DESC, id DESC').all(req.auth!.schoolId)
+  );
+});
+
+app.post('/api/expenses', requireAuth, requirePermission('expenses_accounting', 'create'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const { category, description, amount, expense_date, paid_to } = req.body;
+  if (!category || !description || amount === undefined || !expense_date) {
+    res.status(400).json({ error: 'Category, description, amount, and date are required.' });
+    return;
+  }
+  const cnt = (db.prepare('SELECT COUNT(*) as c FROM expenses WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  const voucher_no = `EXP-2026-${String(cnt + 1).padStart(2, '0')}`;
+  const info = db
+    .prepare(
+      `INSERT INTO expenses (school_id, voucher_no, category, description, amount, expense_date, paid_to)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(schoolId, voucher_no, String(category), String(description).trim(), Number(amount), String(expense_date), String(paid_to || '').trim());
+  writeAuditLog(schoolId, req.auth!, 'expenses_accounting', 'CREATE', 'Expense', Number(info.lastInsertRowid), `Logged expense ${voucher_no} (${amount})`);
+  res.status(201).json(db.prepare('SELECT * FROM expenses WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.delete('/api/expenses/:id', requireAuth, requirePermission('expenses_accounting', 'delete'), (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  db.prepare("UPDATE expenses SET is_archived = 1, archived_at = datetime('now') WHERE id = ? AND school_id = ?").run(id, req.auth!.schoolId);
+  writeAuditLog(req.auth!.schoolId, req.auth!, 'expenses_accounting', 'ARCHIVE', 'Expense', id, 'Archived expense voucher');
+  res.json({ deleted: true, archived: true });
+});
+
+app.get('/api/finance/summary', requireAuth, requirePermission('expenses_accounting', 'view'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const incomeRow = db
+    .prepare("SELECT COALESCE(SUM(amount), 0) as collected FROM fee_invoices WHERE school_id = ? AND is_archived = 0 AND status = 'Paid'")
+    .get(schoolId) as { collected: number };
+  const expenseRow = db
+    .prepare('SELECT COALESCE(SUM(amount), 0) as spent FROM expenses WHERE school_id = ? AND is_archived = 0')
+    .get(schoolId) as { spent: number };
+  const payrollRow = db
+    .prepare("SELECT COALESCE(SUM(net_pay), 0) as payroll FROM payroll_records WHERE school_id = ? AND is_archived = 0 AND status = 'Paid'")
+    .get(schoolId) as { payroll: number };
+
+  const byCategory = db
+    .prepare('SELECT category, SUM(amount) as total FROM expenses WHERE school_id = ? AND is_archived = 0 GROUP BY category')
+    .all(schoolId);
+
+  res.json({
+    totalIncome: incomeRow.collected,
+    totalOperatingExpenses: expenseRow.spent,
+    totalPayrollPaid: payrollRow.payroll,
+    netBalance: incomeRow.collected - expenseRow.spent - payrollRow.payroll,
+    expenseByCategory: byCategory,
+  });
+});
+
+// =======================
+// TIMETABLE & HOMEWORK MODULES
+// =======================
+
+app.get('/api/timetables', requireAuth, requirePermission('timetable', 'view'), (req: AuthedRequest, res) => {
+  const className = String(req.query.class_name || '').trim();
+  let sql = `
+    SELECT tt.*, c.title as course_title, c.course_code,
+           COALESCE(t.first_name || ' ' || t.last_name, 'Unassigned') as teacher_name
+    FROM timetables tt
+    LEFT JOIN courses c ON c.id = tt.course_id
+    LEFT JOIN teachers t ON t.id = tt.teacher_id
+    WHERE tt.school_id = ?
+  `;
+  const params: Array<string | number> = [req.auth!.schoolId];
+  if (className && className !== 'All') {
+    sql += ' AND tt.class_name = ?';
+    params.push(className);
+  }
+  sql += ' ORDER BY tt.day_of_week ASC, tt.start_time ASC';
+  res.json(db.prepare(sql).all(...params));
+});
+
+app.post('/api/timetables', requireAuth, requirePermission('timetable', 'create'), (req: AuthedRequest, res) => {
+  const { day_of_week, period_label, start_time, end_time, class_name, course_id, teacher_id, room } = req.body;
+  if (!day_of_week || !period_label || !start_time || !end_time || !class_name) {
+    res.status(400).json({ error: 'Day, period, time range, and class are required.' });
+    return;
+  }
+  const info = db
+    .prepare(
+      `INSERT INTO timetables (school_id, day_of_week, period_label, start_time, end_time, class_name, course_id, teacher_id, room)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      req.auth!.schoolId,
+      String(day_of_week),
+      String(period_label),
+      String(start_time),
+      String(end_time),
+      String(class_name),
+      course_id ? Number(course_id) : null,
+      teacher_id ? Number(teacher_id) : null,
+      String(room || '').trim()
+    );
+  res.status(201).json(db.prepare('SELECT * FROM timetables WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.delete('/api/timetables/:id', requireAuth, requirePermission('timetable', 'delete'), (req: AuthedRequest, res) => {
+  db.prepare('DELETE FROM timetables WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+  res.json({ deleted: true });
+});
+
+app.get('/api/homework', requireAuth, requirePermission('homework_assignments', 'view'), (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  let sql = `
+    SELECT h.*, c.title as course_title,
+           COALESCE(t.first_name || ' ' || t.last_name, 'Class Teacher') as teacher_name,
+           (SELECT COUNT(*) FROM homework_submissions hs WHERE hs.homework_id = h.id) as submission_count
+    FROM homework h
+    LEFT JOIN courses c ON c.id = h.course_id
+    LEFT JOIN teachers t ON t.id = h.teacher_id
+    WHERE h.school_id = ?
+  `;
+  const params: Array<string | number> = [auth.schoolId];
+  if (isStudentOrParent(auth) && auth.linkedStudentIds.length > 0) {
+    const studentGrades = db
+      .prepare(`SELECT DISTINCT grade_level FROM students WHERE id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`)
+      .all(...auth.linkedStudentIds) as Array<{ grade_level: string }>;
+    if (studentGrades.length > 0) {
+      sql += ` AND h.class_name IN (${studentGrades.map(() => '?').join(',')})`;
+      params.push(...studentGrades.map((g) => g.grade_level));
+    }
+  }
+  sql += ' ORDER BY h.due_date DESC, h.id DESC';
+  res.json(db.prepare(sql).all(...params));
+});
+
+app.post('/api/homework', requireAuth, requirePermission('homework_assignments', 'create'), (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  // If student submitting homework via separate endpoint or creating assignment: teachers/admins create assignments
+  const { title, description, class_name, course_id, teacher_id, due_date, max_points } = req.body;
+  if (!title || !class_name || !due_date) {
+    res.status(400).json({ error: 'Title, class level, and due date are required.' });
+    return;
+  }
+  const info = db
+    .prepare(
+      `INSERT INTO homework (school_id, title, description, class_name, course_id, teacher_id, due_date, max_points, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active')`
+    )
+    .run(
+      auth.schoolId,
+      String(title).trim(),
+      String(description || '').trim(),
+      String(class_name),
+      course_id ? Number(course_id) : null,
+      teacher_id ? Number(teacher_id) : null,
+      String(due_date),
+      Number(max_points || 20)
+    );
+  res.status(201).json(db.prepare('SELECT * FROM homework WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.delete('/api/homework/:id', requireAuth, requirePermission('homework_assignments', 'delete'), (req: AuthedRequest, res) => {
+  db.prepare('DELETE FROM homework WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+  res.json({ deleted: true });
+});
+
+app.get('/api/homework/:id/submissions', requireAuth, requirePermission('homework_assignments', 'view'), (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  let sql = `
+    SELECT hs.*, s.student_code, s.first_name || ' ' || s.last_name as student_name
+    FROM homework_submissions hs
+    JOIN students s ON s.id = hs.student_id
+    WHERE hs.homework_id = ? AND hs.school_id = ?
+  `;
+  const params: number[] = [Number(req.params.id), auth.schoolId];
+  if (isStudentOrParent(auth)) {
+    if (auth.linkedStudentIds.length === 0) sql += ' AND 1=0';
+    else {
+      sql += ` AND hs.student_id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+      params.push(...auth.linkedStudentIds);
+    }
+  }
+  sql += ' ORDER BY hs.submitted_at DESC';
+  res.json(db.prepare(sql).all(...params));
+});
+
+app.post('/api/homework/:id/submissions', requireAuth, requirePermission('homework_assignments', 'create'), (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const hwId = Number(req.params.id);
+  const studentId = isStudentOrParent(auth) ? auth.linkedStudentId : Number(req.body.student_id);
+  const submissionText = String(req.body.submission_text || '').trim();
+  if (!studentId || !submissionText) {
+    res.status(400).json({ error: 'Student and submission answer are required.' });
+    return;
+  }
+  db.prepare(
+    `INSERT INTO homework_submissions (school_id, homework_id, student_id, submission_text, status)
+     VALUES (?, ?, ?, ?, 'Submitted')
+     ON CONFLICT(homework_id, student_id)
+     DO UPDATE SET submission_text = excluded.submission_text, submitted_at = datetime('now')`
+  ).run(auth.schoolId, hwId, studentId, submissionText);
+  res.status(201).json({ submitted: true });
+});
+
+app.patch('/api/homework/submissions/:subId/grade', requireAuth, requirePermission('homework_assignments', 'edit'), (req: AuthedRequest, res) => {
+  const { score, feedback } = req.body;
+  db.prepare(
+    `UPDATE homework_submissions SET score = ?, feedback = ?, status = 'Graded' WHERE id = ? AND school_id = ?`
+  ).run(Number(score ?? 0), String(feedback || '').trim(), Number(req.params.subId), req.auth!.schoolId);
+  res.json({ graded: true });
+});
+
+// =======================
+// CAMPUS OPERATIONS: LIBRARY, TRANSPORT, HOSTEL, INVENTORY
+// =======================
+
+// Library
+app.get('/api/library/books', requireAuth, requirePermission('library', 'view'), (req: AuthedRequest, res) => {
+  res.json(db.prepare('SELECT * FROM library_books WHERE school_id = ? ORDER BY title ASC').all(req.auth!.schoolId));
+});
+
+app.post('/api/library/books', requireAuth, requirePermission('library', 'create'), (req: AuthedRequest, res) => {
+  const { isbn, title, author, category, total_copies, shelf_location } = req.body;
+  if (!title || !author) {
+    res.status(400).json({ error: 'Book title and author are required.' });
+    return;
+  }
+  const copies = Math.max(1, Number(total_copies || 1));
+  const info = db
+    .prepare(
+      `INSERT INTO library_books (school_id, isbn, title, author, category, total_copies, available_copies, shelf_location)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      req.auth!.schoolId,
+      String(isbn || `ISBN-${Date.now().toString().slice(-6)}`).trim(),
+      String(title).trim(),
+      String(author).trim(),
+      String(category || 'Textbook'),
+      copies,
+      copies,
+      String(shelf_location || 'Shelf A1').trim()
+    );
+  res.status(201).json(db.prepare('SELECT * FROM library_books WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.delete('/api/library/books/:id', requireAuth, requirePermission('library', 'delete'), (req: AuthedRequest, res) => {
+  db.prepare('DELETE FROM library_books WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+  res.json({ deleted: true });
+});
+
+app.get('/api/library/loans', requireAuth, requirePermission('library', 'view'), (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  let sql = `
+    SELECT l.*, b.title as book_title, b.isbn, s.student_code, s.first_name || ' ' || s.last_name as student_name
+    FROM library_loans l
+    JOIN library_books b ON b.id = l.book_id
+    JOIN students s ON s.id = l.student_id
+    WHERE l.school_id = ?
+  `;
+  const params: number[] = [auth.schoolId];
+  if (isStudentOrParent(auth)) {
+    if (auth.linkedStudentIds.length === 0) sql += ' AND 1=0';
+    else {
+      sql += ` AND l.student_id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+      params.push(...auth.linkedStudentIds);
+    }
+  }
+  sql += ' ORDER BY l.id DESC';
+  res.json(db.prepare(sql).all(...params));
+});
+
+app.post('/api/library/loans', requireAuth, requirePermission('library', 'create'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const { book_id, student_id, due_date } = req.body;
+  const book = db
+    .prepare('SELECT * FROM library_books WHERE id = ? AND school_id = ?')
+    .get(Number(book_id), schoolId) as { id: number; available_copies: number; title: string } | undefined;
+  if (!book || book.available_copies <= 0) {
+    res.status(400).json({ error: 'Selected book has no available copies to issue.' });
+    return;
+  }
+  const tx = db.transaction(() => {
+    db.prepare('UPDATE library_books SET available_copies = available_copies - 1 WHERE id = ?').run(book.id);
+    return db
+      .prepare(
+        `INSERT INTO library_loans (school_id, book_id, student_id, issued_date, due_date, status)
+         VALUES (?, ?, ?, ?, ?, 'Issued')`
+      )
+      .run(schoolId, book.id, Number(student_id), formatDateOffset(0), String(due_date || formatDateOffset(14)));
+  });
+  const info = tx();
+  writeAuditLog(schoolId, req.auth!, 'library', 'ISSUE_BOOK', 'LibraryLoan', Number(info.lastInsertRowid), `Issued "${book.title}" to student #${student_id}`);
+  res.status(201).json(db.prepare('SELECT * FROM library_loans WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.patch('/api/library/loans/:id/return', requireAuth, requirePermission('library', 'edit'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const loanId = Number(req.params.id);
+  const loan = db
+    .prepare("SELECT * FROM library_loans WHERE id = ? AND school_id = ? AND status != 'Returned'")
+    .get(loanId, schoolId) as { id: number; book_id: number } | undefined;
+  if (!loan) {
+    res.status(404).json({ error: 'Active book loan not found.' });
+    return;
+  }
+  db.transaction(() => {
+    db.prepare("UPDATE library_loans SET status = 'Returned', returned_date = ? WHERE id = ?").run(formatDateOffset(0), loan.id);
+    db.prepare('UPDATE library_books SET available_copies = available_copies + 1 WHERE id = ?').run(loan.book_id);
+  })();
+  res.json({ returned: true });
+});
+
+// Transport
+app.get('/api/transport/routes', requireAuth, requirePermission('transport', 'view'), (req: AuthedRequest, res) => {
+  res.json(
+    db
+      .prepare(
+        `SELECT r.*, (SELECT COUNT(*) FROM transport_assignments a WHERE a.route_id = r.id) as assigned_count
+         FROM transport_routes r WHERE r.school_id = ? ORDER BY r.route_name ASC`
+      )
+      .all(req.auth!.schoolId)
+  );
+});
+
+app.post('/api/transport/routes', requireAuth, requirePermission('transport', 'create'), (req: AuthedRequest, res) => {
+  const { route_name, vehicle_no, driver_name, driver_phone, stops, term_fee, capacity } = req.body;
+  if (!route_name || !vehicle_no || !driver_name) {
+    res.status(400).json({ error: 'Route name, vehicle number, and driver name are required.' });
+    return;
+  }
+  const info = db
+    .prepare(
+      `INSERT INTO transport_routes (school_id, route_name, vehicle_no, driver_name, driver_phone, stops, term_fee, capacity)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      req.auth!.schoolId,
+      String(route_name).trim(),
+      String(vehicle_no).trim().toUpperCase(),
+      String(driver_name).trim(),
+      String(driver_phone || '').trim(),
+      String(stops || '').trim(),
+      Number(term_fee || 350),
+      Number(capacity || 32)
+    );
+  res.status(201).json(db.prepare('SELECT * FROM transport_routes WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.delete('/api/transport/routes/:id', requireAuth, requirePermission('transport', 'delete'), (req: AuthedRequest, res) => {
+  db.prepare('DELETE FROM transport_routes WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+  res.json({ deleted: true });
+});
+
+app.get('/api/transport/assignments', requireAuth, requirePermission('transport', 'view'), (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  let sql = `
+    SELECT ta.*, r.route_name, r.vehicle_no, s.student_code, s.first_name || ' ' || s.last_name as student_name, s.grade_level
+    FROM transport_assignments ta
+    JOIN transport_routes r ON r.id = ta.route_id
+    JOIN students s ON s.id = ta.student_id
+    WHERE ta.school_id = ?
+  `;
+  const params: number[] = [auth.schoolId];
+  if (isStudentOrParent(auth)) {
+    if (auth.linkedStudentIds.length === 0) sql += ' AND 1=0';
+    else {
+      sql += ` AND ta.student_id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+      params.push(...auth.linkedStudentIds);
+    }
+  }
+  res.json(db.prepare(sql).all(...params));
+});
+
+app.post('/api/transport/assignments', requireAuth, requirePermission('transport', 'create'), (req: AuthedRequest, res) => {
+  const { route_id, student_id, pickup_stop } = req.body;
+  if (!route_id || !student_id) {
+    res.status(400).json({ error: 'Route and student are required.' });
+    return;
+  }
+  db.prepare(
+    `INSERT INTO transport_assignments (school_id, route_id, student_id, pickup_stop)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(school_id, student_id)
+     DO UPDATE SET route_id = excluded.route_id, pickup_stop = excluded.pickup_stop`
+  ).run(req.auth!.schoolId, Number(route_id), Number(student_id), String(pickup_stop || '').trim());
+  res.status(201).json({ assigned: true });
+});
+
+app.delete('/api/transport/assignments/:id', requireAuth, requirePermission('transport', 'delete'), (req: AuthedRequest, res) => {
+  db.prepare('DELETE FROM transport_assignments WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+  res.json({ deleted: true });
+});
+
+// Hostel
+app.get('/api/hostel/rooms', requireAuth, requirePermission('hostel', 'view'), (req: AuthedRequest, res) => {
+  res.json(
+    db
+      .prepare(
+        `SELECT hr.*, (SELECT COUNT(*) FROM hostel_allocations ha WHERE ha.room_id = hr.id) as occupied_count
+         FROM hostel_rooms hr WHERE hr.school_id = ? ORDER BY hr.hostel_name ASC, hr.room_no ASC`
+      )
+      .all(req.auth!.schoolId)
+  );
+});
+
+app.post('/api/hostel/rooms', requireAuth, requirePermission('hostel', 'create'), (req: AuthedRequest, res) => {
+  const { hostel_name, room_no, gender_group, capacity, term_fee, warden_name } = req.body;
+  if (!hostel_name || !room_no) {
+    res.status(400).json({ error: 'Hostel name and room number are required.' });
+    return;
+  }
+  const info = db
+    .prepare(
+      `INSERT INTO hostel_rooms (school_id, hostel_name, room_no, gender_group, capacity, term_fee, warden_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      req.auth!.schoolId,
+      String(hostel_name).trim(),
+      String(room_no).trim(),
+      String(gender_group || 'Girls'),
+      Number(capacity || 6),
+      Number(term_fee || 800),
+      String(warden_name || '').trim()
+    );
+  res.status(201).json(db.prepare('SELECT * FROM hostel_rooms WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.get('/api/hostel/allocations', requireAuth, requirePermission('hostel', 'view'), (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  let sql = `
+    SELECT ha.*, hr.hostel_name, hr.room_no, s.student_code, s.first_name || ' ' || s.last_name as student_name, s.grade_level
+    FROM hostel_allocations ha
+    JOIN hostel_rooms hr ON hr.id = ha.room_id
+    JOIN students s ON s.id = ha.student_id
+    WHERE ha.school_id = ?
+  `;
+  const params: number[] = [auth.schoolId];
+  if (isStudentOrParent(auth)) {
+    if (auth.linkedStudentIds.length === 0) sql += ' AND 1=0';
+    else {
+      sql += ` AND ha.student_id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+      params.push(...auth.linkedStudentIds);
+    }
+  }
+  res.json(db.prepare(sql).all(...params));
+});
+
+app.post('/api/hostel/allocations', requireAuth, requirePermission('hostel', 'create'), (req: AuthedRequest, res) => {
+  const { room_id, student_id, bed_no } = req.body;
+  if (!room_id || !student_id) {
+    res.status(400).json({ error: 'Hostel room and student are required.' });
+    return;
+  }
+  db.prepare(
+    `INSERT INTO hostel_allocations (school_id, room_id, student_id, bed_no)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(school_id, student_id)
+     DO UPDATE SET room_id = excluded.room_id, bed_no = excluded.bed_no`
+  ).run(req.auth!.schoolId, Number(room_id), Number(student_id), String(bed_no || 'Bed 1').trim());
+  res.status(201).json({ allocated: true });
+});
+
+app.delete('/api/hostel/allocations/:id', requireAuth, requirePermission('hostel', 'delete'), (req: AuthedRequest, res) => {
+  db.prepare('DELETE FROM hostel_allocations WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+  res.json({ deleted: true });
+});
+
+// Inventory
+app.get('/api/inventory', requireAuth, requirePermission('inventory', 'view'), (req: AuthedRequest, res) => {
+  res.json(db.prepare('SELECT * FROM inventory_items WHERE school_id = ? ORDER BY name ASC').all(req.auth!.schoolId));
+});
+
+app.post('/api/inventory', requireAuth, requirePermission('inventory', 'create'), (req: AuthedRequest, res) => {
+  const { item_code, name, category, quantity, unit, reorder_level, location, unit_cost } = req.body;
+  if (!name) {
+    res.status(400).json({ error: 'Item name is required.' });
+    return;
+  }
+  const cnt = (db.prepare('SELECT COUNT(*) as c FROM inventory_items WHERE school_id = ?').get(req.auth!.schoolId) as { c: number }).c;
+  const info = db
+    .prepare(
+      `INSERT INTO inventory_items (school_id, item_code, name, category, quantity, unit, reorder_level, location, unit_cost)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      req.auth!.schoolId,
+      String(item_code || `INV-${100 + cnt + 1}`).trim().toUpperCase(),
+      String(name).trim(),
+      String(category || 'Supplies'),
+      Number(quantity || 0),
+      String(unit || 'pcs'),
+      Number(reorder_level || 10),
+      String(location || 'Main Store'),
+      Number(unit_cost || 0)
+    );
+  res.status(201).json(db.prepare('SELECT * FROM inventory_items WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.patch('/api/inventory/:id', requireAuth, requirePermission('inventory', 'edit'), (req: AuthedRequest, res) => {
+  const { quantity } = req.body;
+  db.prepare('UPDATE inventory_items SET quantity = ? WHERE id = ? AND school_id = ?').run(
+    Math.max(0, Number(quantity || 0)),
+    Number(req.params.id),
+    req.auth!.schoolId
+  );
+  res.json(db.prepare('SELECT * FROM inventory_items WHERE id = ?').get(Number(req.params.id)));
+});
+
+app.delete('/api/inventory/:id', requireAuth, requirePermission('inventory', 'delete'), (req: AuthedRequest, res) => {
+  db.prepare('DELETE FROM inventory_items WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+  res.json({ deleted: true });
+});
+
+// =======================
+// COMMUNICATIONS, SMS/EMAIL LOGS, DOCUMENTS & ANALYTICS
+// =======================
+
+app.get(
+  '/api/announcements',
+  requireAuth,
+  requirePermission('communication_announcements', 'view'),
+  (req: AuthedRequest, res) => {
+    res.json(
+      db.prepare('SELECT * FROM announcements WHERE school_id = ? ORDER BY id DESC').all(req.auth!.schoolId)
+    );
+  }
+);
+
+app.post(
+  '/api/announcements',
+  requireAuth,
+  requirePermission('communication_announcements', 'create'),
+  async (req: AuthedRequest, res) => {
+    const auth = req.auth!;
+    const { title, audience, channel, body } = req.body;
+    if (!title || !body) {
+      res.status(400).json({ error: 'Announcement title and message body are required.' });
+      return;
+    }
+    const info = db
+      .prepare(
+        `INSERT INTO announcements (school_id, title, audience, channel, body, author_name)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        auth.schoolId,
+        String(title).trim(),
+        String(audience || 'All School'),
+        String(channel || 'All Channels'),
+        String(body).trim(),
+        auth.fullName
+      );
+
+    if (auth.enabledModules.sms_email_notifications && (channel === 'SMS' || channel === 'Email' || channel === 'All Channels')) {
+      const ch = channel === 'SMS' ? 'SMS' : 'Email';
+      const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(auth.schoolId) as Record<string, unknown>;
+      const schoolMeta = {
+        name: String(schoolRow?.name || 'School'),
+        district: String(schoolRow?.district || ''),
+        phone: String(schoolRow?.phone || ''),
+        email: String(schoolRow?.email || ''),
+        address: String(schoolRow?.address || ''),
+        motto: String(schoolRow?.motto || ''),
+        logo_url: String(schoolRow?.logo_url || ''),
+        primary_color: String(schoolRow?.primary_color || '#047857'),
+      };
+      let previewHtml = '';
+      let deliveryStatus = 'Sent';
+      if (ch === 'Email') {
+        const recipientsRows = db
+          .prepare('SELECT email FROM users WHERE school_id = ? AND status = ?')
+          .all(auth.schoolId, 'Active') as Array<{ email: string }>;
+        const recipientEmails = recipientsRows
+          .map((r) => r.email)
+          .filter((e) => Boolean(e && e.includes('@')))
+          .slice(0, 50);
+        const mailRes = await sendBrandedSchoolEmail({
+          to: recipientEmails.length > 0 ? recipientEmails : String(schoolRow?.email || ''),
+          school: schoolMeta,
+          badgeLabel: String(audience || 'School Notice'),
+          subject: String(title).trim(),
+          bodyText: String(body).trim(),
+        });
+        previewHtml = mailRes.previewHtml;
+        deliveryStatus = mailRes.delivered ? 'Sent (Gmail SMTP)' : 'Sent';
+      }
+      db.prepare(
+        `INSERT INTO notification_logs (school_id, recipient, channel, subject, message, status, preview_html)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).run(auth.schoolId, String(audience || 'All School'), ch, String(title).trim(), String(body).trim().slice(0, 180), deliveryStatus, previewHtml);
+    }
+
+    writeAuditLog(auth.schoolId, auth, 'communication_announcements', 'PUBLISH', 'Announcement', Number(info.lastInsertRowid), `Published notice: ${title}`);
+    res.status(201).json(db.prepare('SELECT * FROM announcements WHERE id = ?').get(info.lastInsertRowid));
+  }
+);
+
+app.delete(
+  '/api/announcements/:id',
+  requireAuth,
+  requirePermission('communication_announcements', 'delete'),
+  (req: AuthedRequest, res) => {
+    db.prepare('DELETE FROM announcements WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+    res.json({ deleted: true });
+  }
+);
+
+app.get(
+  '/api/notification-logs',
+  requireAuth,
+  requirePermission('sms_email_notifications', 'view'),
+  (req: AuthedRequest, res) => {
+    res.json(
+      db.prepare('SELECT * FROM notification_logs WHERE school_id = ? ORDER BY id DESC LIMIT 100').all(req.auth!.schoolId)
+    );
+  }
+);
+
+app.post(
+  '/api/notification-logs',
+  requireAuth,
+  requirePermission('sms_email_notifications', 'create'),
+  async (req: AuthedRequest, res) => {
+    const auth = req.auth!;
+    const { recipient, channel, subject, message, target_group } = req.body as {
+      recipient?: string;
+      channel?: 'SMS' | 'Email';
+      subject?: string;
+      message?: string;
+      target_group?: 'individual' | 'teaching_staff' | 'non_teaching_staff' | 'all_staff' | 'students' | 'parents';
+    };
+
+    const group = target_group || 'individual';
+    if (!subject || !message) {
+      res.status(400).json({ error: 'Subject and message are required.' });
+      return;
+    }
+    if (group === 'individual' && !recipient) {
+      res.status(400).json({ error: 'Recipient is required when targeting an individual.' });
+      return;
+    }
+
+    const schoolId = auth.schoolId;
+    const ch = channel === 'SMS' ? 'SMS' : 'Email';
+    let targetEmailsOrPhones: string[] = [];
+    let recipientLabel = String(recipient || '').trim();
+
+    if (group === 'individual') {
+      targetEmailsOrPhones = [recipientLabel];
+    } else if (group === 'teaching_staff') {
+      const rows = db
+        .prepare(`SELECT email, phone FROM teachers WHERE school_id = ? AND status = 'Active' AND staff_type = 'Teaching'`)
+        .all(schoolId) as Array<{ email: string; phone: string }>;
+      targetEmailsOrPhones = rows.map((r) => (ch === 'SMS' ? r.phone : r.email)).filter(Boolean);
+      recipientLabel = `All Teaching Staff (${targetEmailsOrPhones.length})`;
+    } else if (group === 'non_teaching_staff') {
+      const rows = db
+        .prepare(`SELECT email, phone FROM teachers WHERE school_id = ? AND status = 'Active' AND staff_type = 'Non-Teaching'`)
+        .all(schoolId) as Array<{ email: string; phone: string }>;
+      targetEmailsOrPhones = rows.map((r) => (ch === 'SMS' ? r.phone : r.email)).filter(Boolean);
+      recipientLabel = `All Non-Teaching Workers (${targetEmailsOrPhones.length})`;
+    } else if (group === 'all_staff') {
+      const rows = db
+        .prepare(`SELECT email, phone FROM teachers WHERE school_id = ? AND status = 'Active'`)
+        .all(schoolId) as Array<{ email: string; phone: string }>;
+      targetEmailsOrPhones = rows.map((r) => (ch === 'SMS' ? r.phone : r.email)).filter(Boolean);
+      recipientLabel = `All Staff & Workers (${targetEmailsOrPhones.length})`;
+    } else if (group === 'students') {
+      const rows = db
+        .prepare(`SELECT email, phone FROM students WHERE school_id = ? AND is_archived = 0 AND status = 'Active'`)
+        .all(schoolId) as Array<{ email: string; phone: string }>;
+      targetEmailsOrPhones = rows.map((r) => (ch === 'SMS' ? r.phone : r.email)).filter(Boolean);
+      recipientLabel = `All Active Students (${targetEmailsOrPhones.length})`;
+    } else if (group === 'parents') {
+      const rows = db
+        .prepare(`SELECT email FROM users WHERE school_id = ? AND role = 'parent' AND status = 'Active'`)
+        .all(schoolId) as Array<{ email: string }>;
+      const studentGuardians = db
+        .prepare(`SELECT guardian_phone FROM students WHERE school_id = ? AND is_archived = 0 AND status = 'Active'`)
+        .all(schoolId) as Array<{ guardian_phone: string }>;
+      targetEmailsOrPhones =
+        ch === 'SMS'
+          ? Array.from(new Set(studentGuardians.map((s) => s.guardian_phone).filter(Boolean)))
+          : Array.from(new Set(rows.map((r) => r.email).filter(Boolean)));
+      recipientLabel = `All Parents & Guardians (${targetEmailsOrPhones.length})`;
+    }
+
+    let previewHtml = '';
+    let statusLabel = 'Sent';
+
+    if (ch === 'Email') {
+      const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId) as Record<string, unknown>;
+      const validRecipients = targetEmailsOrPhones.filter((addr) => addr.includes('@')).slice(0, 100);
+      const mailRes = await sendBrandedSchoolEmail({
+        to: validRecipients.length > 0 ? validRecipients : [recipientLabel],
+        school: {
+          name: String(schoolRow?.name || 'School'),
+          district: String(schoolRow?.district || ''),
+          phone: String(schoolRow?.phone || ''),
+          email: String(schoolRow?.email || ''),
+          address: String(schoolRow?.address || ''),
+          motto: String(schoolRow?.motto || ''),
+          logo_url: String(schoolRow?.logo_url || ''),
+          primary_color: String(schoolRow?.primary_color || '#047857'),
+        },
+        badgeLabel: group === 'individual' ? 'Official Notice' : recipientLabel,
+        subject: String(subject).trim(),
+        bodyText: String(message).trim(),
+      });
+      previewHtml = mailRes.previewHtml;
+      statusLabel = mailRes.delivered ? 'Sent (Gmail SMTP)' : 'Branded Preview Ready';
+    }
+
+    const info = db
+      .prepare(
+        `INSERT INTO notification_logs (school_id, recipient, channel, subject, message, status, preview_html)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        schoolId,
+        recipientLabel,
+        ch,
+        String(subject).trim(),
+        String(message).trim(),
+        statusLabel,
+        previewHtml
+      );
+    writeAuditLog(
+      schoolId,
+      auth,
+      'sms_email_notifications',
+      'DISPATCH',
+      'NotificationLog',
+      Number(info.lastInsertRowid),
+      `Dispatched ${ch} notification to ${recipientLabel}: ${subject}`
+    );
+    res.status(201).json(db.prepare('SELECT * FROM notification_logs WHERE id = ?').get(info.lastInsertRowid));
+  }
+);
+
+// Safe Document Management
+const ALLOWED_MIME_TYPES = new Set([
+  'application/pdf',
+  'text/plain',
+  'text/csv',
+  'image/png',
+  'image/jpeg',
+]);
+const ALLOWED_EXTENSIONS = new Set(['.pdf', '.txt', '.csv', '.png', '.jpg', '.jpeg']);
+
+app.get('/api/documents', requireAuth, requirePermission('document_management', 'view'), (req: AuthedRequest, res) => {
+  res.json(
+    db
+      .prepare(
+        `SELECT id, school_id, title, category, target_role, file_name, mime_type, size_bytes, uploaded_by, created_at
+         FROM school_documents WHERE school_id = ? ORDER BY id DESC`
+      )
+      .all(req.auth!.schoolId)
+  );
+});
+
+app.post('/api/documents', requireAuth, requirePermission('document_management', 'create'), (req: AuthedRequest, res) => {
+  const { title, category, target_role, file_name, mime_type, content_base64 } = req.body as {
+    title?: string;
+    category?: string;
+    target_role?: string;
+    file_name?: string;
+    mime_type?: string;
+    content_base64?: string;
+  };
+  if (!title || !file_name || !content_base64) {
+    res.status(400).json({ error: 'Title, file name, and file content are required.' });
+    return;
+  }
+  const safeName = path.basename(String(file_name).trim()).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const ext = path.extname(safeName).toLowerCase();
+  const cleanMime = String(mime_type || 'text/plain').toLowerCase();
+  if (!ALLOWED_EXTENSIONS.has(ext) || !ALLOWED_MIME_TYPES.has(cleanMime)) {
+    res.status(400).json({
+      error: 'Unsupported file type. Allowed formats: PDF, PNG, JPG, TXT, and CSV.',
+    });
+    return;
+  }
+  const rawBuf = Buffer.from(content_base64, 'base64');
+  if (rawBuf.length > 1500 * 1024) {
+    res.status(400).json({ error: 'File size exceeds 1.5 MB limit.' });
+    return;
+  }
+
+  const info = db
+    .prepare(
+      `INSERT INTO school_documents (school_id, title, category, target_role, file_name, mime_type, size_bytes, content_base64, uploaded_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      req.auth!.schoolId,
+      String(title).trim(),
+      String(category || 'Circular'),
+      String(target_role || 'All'),
+      safeName,
+      cleanMime,
+      rawBuf.length,
+      rawBuf.toString('base64'),
+      req.auth!.fullName
+    );
+  writeAuditLog(req.auth!.schoolId, req.auth!, 'document_management', 'UPLOAD', 'Document', Number(info.lastInsertRowid), `Uploaded document ${safeName}`);
+  res.status(201).json(
+    db
+      .prepare('SELECT id, school_id, title, category, target_role, file_name, mime_type, size_bytes, uploaded_by, created_at FROM school_documents WHERE id = ?')
+      .get(info.lastInsertRowid)
+  );
+});
+
+app.get('/api/documents/:id/download', requireAuth, requirePermission('document_management', 'view'), (req: AuthedRequest, res) => {
+  const doc = db
+    .prepare('SELECT * FROM school_documents WHERE id = ? AND school_id = ?')
+    .get(Number(req.params.id), req.auth!.schoolId) as
+    | { file_name: string; mime_type: string; content_base64: string }
+    | undefined;
+  if (!doc) {
+    res.status(404).json({ error: 'Document not found' });
+    return;
+  }
+  const safeName = path.basename(doc.file_name).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const buf = Buffer.from(doc.content_base64, 'base64');
+  res.setHeader('Content-Type', doc.mime_type || 'application/octet-stream');
+  res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+  res.send(buf);
+});
+
+app.delete('/api/documents/:id', requireAuth, requirePermission('document_management', 'delete'), (req: AuthedRequest, res) => {
+  db.prepare('DELETE FROM school_documents WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+  res.json({ deleted: true });
+});
+
+// Reports & Analytics
+app.get('/api/analytics/summary', requireAuth, requirePermission('reports_analytics', 'view'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const studentsByLevel = db
+    .prepare('SELECT grade_level, COUNT(*) as count FROM students WHERE school_id = ? AND is_archived = 0 GROUP BY grade_level ORDER BY grade_level ASC')
+    .all(schoolId);
+
+  const attRows = db
+    .prepare('SELECT status, COUNT(*) as c FROM attendance WHERE school_id = ? GROUP BY status')
+    .all(schoolId) as Array<{ status: string; c: number }>;
+  const attendanceSummary = { present: 0, late: 0, absent: 0, excused: 0 };
+  for (const r of attRows) {
+    if (r.status === 'Present') attendanceSummary.present = r.c;
+    if (r.status === 'Late') attendanceSummary.late = r.c;
+    if (r.status === 'Absent') attendanceSummary.absent = r.c;
+    if (r.status === 'Excused') attendanceSummary.excused = r.c;
+  }
+
+  const invRows = db
+    .prepare('SELECT status, COUNT(*) as c FROM fee_invoices WHERE school_id = ? GROUP BY status')
+    .all(schoolId) as Array<{ status: string; c: number }>;
+  const invoiceStats = { paid: 0, pending: 0, overdue: 0, voided: 0 };
+  for (const r of invRows) {
+    if (r.status === 'Paid') invoiceStats.paid = r.c;
+    if (r.status === 'Pending') invoiceStats.pending = r.c;
+    if (r.status === 'Overdue') invoiceStats.overdue = r.c;
+    if (r.status === 'Voided') invoiceStats.voided = r.c;
+  }
+
+  const books = (db.prepare('SELECT COUNT(*) as c FROM library_books WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  const activeLoans = (db.prepare("SELECT COUNT(*) as c FROM library_loans WHERE school_id = ? AND status = 'Issued'").get(schoolId) as { c: number }).c;
+  const transportRiders = (db.prepare('SELECT COUNT(*) as c FROM transport_assignments WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  const hostelBoarders = (db.prepare('SELECT COUNT(*) as c FROM hostel_allocations WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  const inventoryAlerts = (db.prepare('SELECT COUNT(*) as c FROM inventory_items WHERE school_id = ? AND quantity <= reorder_level').get(schoolId) as { c: number }).c;
+  const homeworkCount = (db.prepare('SELECT COUNT(*) as c FROM homework WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  const announcementsCount = (db.prepare('SELECT COUNT(*) as c FROM announcements WHERE school_id = ?').get(schoolId) as { c: number }).c;
+
+  res.json({
+    studentsByLevel,
+    attendanceSummary,
+    invoiceStats,
+    moduleUsage: {
+      books,
+      activeLoans,
+      transportRiders,
+      hostelBoarders,
+      inventoryAlerts,
+      homeworkCount,
+      announcementsCount,
+    },
+  });
+});
+
+// =======================
+// GOVERNANCE: LEVELS, MODULES, ROLES, USERS, AUDIT LOGS & BACKUP
+// =======================
+
+app.get('/api/reports/session', requireAuth, requirePermission('reports_analytics', 'view'), (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Session report is restricted to staff.' });
+    return;
+  }
+  const schoolId = req.auth!.schoolId;
+  const schoolRow = db.prepare('SELECT academic_year, current_term FROM schools WHERE id = ?').get(schoolId) as {
+    academic_year: string;
+    current_term: string;
+  };
+  const term = String(req.query.term || schoolRow.current_term || 'Term 2');
+
+  const studentsAll = db.prepare('SELECT id, grade_level, status, is_archived FROM students WHERE school_id = ?').all(schoolId) as Array<{
+    id: number;
+    grade_level: string;
+    status: string;
+    is_archived: number;
+  }>;
+  const invoicesAll = db
+    .prepare("SELECT student_id, amount, status FROM fee_invoices WHERE school_id = ? AND is_archived = 0 AND status != 'Voided'")
+    .all(schoolId) as Array<{ student_id: number; amount: number; status: string }>;
+  const attendanceAll = db
+    .prepare('SELECT student_id, status FROM attendance WHERE school_id = ?')
+    .all(schoolId) as Array<{ student_id: number; status: string }>;
+
+  const studentClassMap = new Map<number, string>();
+  const classNamesSet = new Set<string>();
+  const activeClassRows = db
+    .prepare('SELECT name FROM school_classes WHERE school_id = ? AND is_active = 1 ORDER BY id ASC')
+    .all(schoolId) as Array<{ name: string }>;
+  activeClassRows.forEach((c) => classNamesSet.add(c.name));
+  studentsAll.forEach((s) => {
+    studentClassMap.set(s.id, s.grade_level);
+    classNamesSet.add(s.grade_level);
+  });
+
+  const classesSummary = Array.from(classNamesSet).map((cls) => {
+    const classStudents = studentsAll.filter((s) => s.grade_level === cls);
+    const active_students = classStudents.filter((s) => s.is_archived === 0 && s.status !== 'Graduated').length;
+    const graduated_students = classStudents.filter((s) => s.is_archived === 0 && s.status === 'Graduated').length;
+    const archived_students = classStudents.filter((s) => s.is_archived === 1).length;
+    const ids = new Set(classStudents.map((s) => s.id));
+    const clsInvoices = invoicesAll.filter((inv) => ids.has(inv.student_id));
+    const total_billed = clsInvoices.reduce((s, i) => s + i.amount, 0);
+    const total_collected = clsInvoices.filter((i) => i.status === 'Paid').reduce((s, i) => s + i.amount, 0);
+    const clsAtt = attendanceAll.filter((a) => ids.has(a.student_id));
+    const attended = clsAtt.filter((a) => a.status === 'Present' || a.status === 'Late').length;
+    const attendance_rate = clsAtt.length > 0 ? Math.round((attended / clsAtt.length) * 1000) / 10 : 100;
+
+    return {
+      class_name: cls,
+      active_students,
+      graduated_students,
+      archived_students,
+      total_billed,
+      total_collected,
+      outstanding_balance: total_billed - total_collected,
+      attendance_rate,
+    };
+  });
+
+  const totals = classesSummary.reduce(
+    (acc, c) => ({
+      active_students: acc.active_students + c.active_students,
+      passed_out_students: acc.passed_out_students + c.graduated_students,
+      archived_students: acc.archived_students + c.archived_students,
+      total_billed: acc.total_billed + c.total_billed,
+      total_collected: acc.total_collected + c.total_collected,
+      outstanding_balance: acc.outstanding_balance + c.outstanding_balance,
+    }),
+    {
+      active_students: 0,
+      passed_out_students: 0,
+      archived_students: 0,
+      total_billed: 0,
+      total_collected: 0,
+      outstanding_balance: 0,
+    }
+  );
+
+  res.json({
+    academic_year: schoolRow.academic_year,
+    term,
+    totals,
+    classes: classesSummary,
+  });
+});
+
+app.get('/api/school/settings', requireAuth, (req: AuthedRequest, res) => {
+  const row = db.prepare('SELECT * FROM schools WHERE id = ?').get(req.auth!.schoolId) as Record<string, unknown>;
+  res.json(serializeSchool(row));
+});
+
+app.put(
+  '/api/school/settings',
+  requireAuth,
+  requirePermission('school_settings', 'edit'),
+  (req: AuthedRequest, res) => {
+    const {
+      name,
+      district,
+      phone,
+      email,
+      address,
+      motto,
+      logo_url,
+      primary_color,
+      currency,
+      class_teacher_signature_url,
+      head_teacher_signature_url,
+      academic_year,
+      current_term,
+      reopening_date,
+    } = req.body;
+
+    const logoCheck = validateImageDataUrl(logo_url, 1.5 * 1024 * 1024);
+    if (logoCheck.ok === false) {
+      res.status(400).json({ error: `School logo: ${logoCheck.error}` });
+      return;
+    }
+    const ctSigCheck = validateImageDataUrl(class_teacher_signature_url, 1.5 * 1024 * 1024);
+    if (ctSigCheck.ok === false) {
+      res.status(400).json({ error: `Class teacher signature: ${ctSigCheck.error}` });
+      return;
+    }
+    const htSigCheck = validateImageDataUrl(head_teacher_signature_url, 1.5 * 1024 * 1024);
+    if (htSigCheck.ok === false) {
+      res.status(400).json({ error: `Head teacher signature: ${htSigCheck.error}` });
+      return;
+    }
+
+    const safeColor = /^#[0-9a-fA-F]{6}$/.test(String(primary_color || '')) ? String(primary_color) : '#047857';
+    const safeCurrency = ['GHS', 'USD'].includes(String(currency || '').toUpperCase())
+      ? String(currency).toUpperCase()
+      : 'GHS';
+
+    db.prepare(
+      `UPDATE schools
+       SET name = ?, district = ?, phone = ?, email = ?, address = ?, motto = ?,
+           logo_url = COALESCE(?, logo_url),
+           primary_color = ?, currency = ?,
+           class_teacher_signature_url = COALESCE(?, class_teacher_signature_url),
+           head_teacher_signature_url = COALESCE(?, head_teacher_signature_url),
+           academic_year = ?, current_term = ?, reopening_date = ?
+       WHERE id = ?`
+    ).run(
+      String(name).trim(),
+      String(district || '').trim(),
+      String(phone || '').trim(),
+      String(email || '').trim(),
+      String(address || '').trim(),
+      String(motto || 'Excellence Through Discipline & Knowledge').trim(),
+      logo_url !== undefined ? logoCheck.value : null,
+      safeColor,
+      safeCurrency,
+      class_teacher_signature_url !== undefined ? ctSigCheck.value : null,
+      head_teacher_signature_url !== undefined ? htSigCheck.value : null,
+      String(academic_year || '2025/2026').trim(),
+      String(current_term || 'Term 2').trim(),
+      String(reopening_date || '').trim(),
+      req.auth!.schoolId
+    );
+    writeAuditLog(req.auth!.schoolId, req.auth!, 'school_settings', 'UPDATE_PROFILE', 'School', req.auth!.schoolId, 'Updated school branding, signatures, and academic calendar');
+    const row = db.prepare('SELECT * FROM schools WHERE id = ?').get(req.auth!.schoolId) as Record<string, unknown>;
+    res.json(serializeSchool(row));
+  }
+);
+
+// Live Student & Staff ID Card Template Persistence
+app.put(
+  '/api/school/id-card-design',
+  requireAuth,
+  requirePermission('school_settings', 'edit'),
+  (req: AuthedRequest, res) => {
+    const schoolId = req.auth!.schoolId;
+    const schoolRow = db.prepare('SELECT primary_color FROM schools WHERE id = ?').get(schoolId) as
+      | { primary_color?: string }
+      | undefined;
+    const design = parseIdCardDesign(JSON.stringify(req.body || {}), schoolRow?.primary_color);
+    db.prepare('UPDATE schools SET id_card_design_json = ? WHERE id = ?').run(
+      JSON.stringify(design),
+      schoolId
+    );
+    writeAuditLog(
+      schoolId,
+      req.auth!,
+      'school_settings',
+      'UPDATE_ID_CARD_DESIGN',
+      'School',
+      schoolId,
+      `Customized ${design.layout} ID card template (${design.header_color})`
+    );
+    const updated = db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId) as Record<string, unknown>;
+    res.json(serializeSchool(updated));
+  }
+);
+
+// Cloud Integrations Status & School Preferences (PostgreSQL Neon + Cloudflare R2 + Gmail SMTP)
+app.get('/api/integrations/status', requireAuth, async (req: AuthedRequest, res) => {
+  const schoolRow = db
+    .prepare('SELECT r2_folder_prefix, email_sender_name, email_verified FROM schools WHERE id = ?')
+    .get(req.auth!.schoolId) as
+    | { r2_folder_prefix?: string; email_sender_name?: string; email_verified?: number }
+    | undefined;
+
+  const pgStatus = isPostgresConfigured()
+    ? await ensureAndVerifyPostgresRls()
+    : { connected: false, policiesApplied: 0, rlsTables: [] };
+
+  res.json({
+    postgres: {
+      configured: isPostgresConfigured(),
+      connected: pgStatus.connected,
+      policiesApplied: pgStatus.policiesApplied,
+      rlsTables: pgStatus.rlsTables,
+      error: pgStatus.error,
+    },
+    r2: getR2Status(),
+    email: getEmailProviderStatus(),
+    schoolPrefs: {
+      r2_folder_prefix: schoolRow?.r2_folder_prefix || 'sirbus-media',
+      email_sender_name: schoolRow?.email_sender_name || '',
+      email_verified: Boolean(schoolRow?.email_verified),
+    },
+  });
+});
+
+app.put(
+  '/api/integrations/config',
+  requireAuth,
+  requirePermission('school_settings', 'edit'),
+  (req: AuthedRequest, res) => {
+    const { r2_folder_prefix, email_sender_name } = req.body as {
+      r2_folder_prefix?: string;
+      email_sender_name?: string;
+    };
+    const cleanPrefix =
+      String(r2_folder_prefix || 'sirbus-media')
+        .replace(/[^a-zA-Z0-9/_-]/g, '')
+        .replace(/^\/+|\/+$/g, '')
+        .slice(0, 64) || 'sirbus-media';
+    const cleanSender = String(email_sender_name || '').trim().slice(0, 80);
+
+    db.prepare('UPDATE schools SET r2_folder_prefix = ?, email_sender_name = ? WHERE id = ?').run(
+      cleanPrefix,
+      cleanSender,
+      req.auth!.schoolId
+    );
+    writeAuditLog(
+      req.auth!.schoolId,
+      req.auth!,
+      'school_settings',
+      'UPDATE_INTEGRATIONS',
+      'School',
+      req.auth!.schoolId,
+      `Updated Cloudflare R2 prefix (${cleanPrefix}) and email sender preference`
+    );
+    const updated = db.prepare('SELECT * FROM schools WHERE id = ?').get(req.auth!.schoolId) as Record<string, unknown>;
+    res.json(serializeSchool(updated));
+  }
+);
+
+app.post(
+  '/api/integrations/test-email',
+  requireAuth,
+  requirePermission('school_settings', 'edit'),
+  async (req: AuthedRequest, res) => {
+    const to = String(req.body?.to || req.auth!.email || '').trim();
+    if (!to || !to.includes('@')) {
+      res.status(400).json({ error: 'Provide a valid recipient email address.' });
+      return;
+    }
+    const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(req.auth!.schoolId) as Record<string, unknown>;
+    const result = await sendBrandedSchoolEmail({
+      to,
+      school: {
+        name: String(schoolRow?.name || 'School'),
+        district: String(schoolRow?.district || ''),
+        phone: String(schoolRow?.phone || ''),
+        email: String(schoolRow?.email || ''),
+        address: String(schoolRow?.address || ''),
+        motto: String(schoolRow?.motto || ''),
+        logo_url: String(schoolRow?.logo_url || ''),
+        primary_color: String(schoolRow?.primary_color || '#047857'),
+      },
+      recipientName: req.auth!.fullName,
+      badgeLabel: 'Branded Test Dispatch',
+      subject: `Branded Communication Check — ${schoolRow?.name}`,
+      bodyText: `This is a live branded email test from ${schoolRow?.name}.\n\nAll school announcements, OTP verifications, and student/staff/parent communications automatically include your school crest, district header, and brand colors.`,
+    });
+
+    db.prepare(
+      `INSERT INTO notification_logs (school_id, recipient, channel, subject, message, status, preview_html)
+       VALUES (?, ?, 'Email', ?, ?, ?, ?)`
+    ).run(
+      req.auth!.schoolId,
+      to,
+      `Branded Test — ${schoolRow?.name}`,
+      'Verified branded email template with school crest & header.',
+      result.delivered ? 'Sent (Gmail SMTP)' : 'Branded Preview Ready',
+      result.previewHtml
+    );
+
+    res.json({
+      delivered: result.delivered,
+      provider: result.provider,
+      previewHtml: result.previewHtml,
+      error: result.error,
+    });
+  }
+);
+
+// Cloudflare R2 Media Upload & Tenant-Scoped Proxy Read
+app.post('/api/storage/upload', requireAuth, async (req: AuthedRequest, res) => {
+  const { data_url, category, file_name } = req.body as {
+    data_url?: string;
+    category?: 'students' | 'staff' | 'branding' | 'documents';
+    file_name?: string;
+  };
+  const check = validateImageDataUrl(data_url, 2.5 * 1024 * 1024);
+  if (check.ok === false || !check.value.startsWith('data:image/')) {
+    res.status(400).json({ error: check.ok === false ? check.error : 'Provide a valid PNG, JPG, or WEBP image.' });
+    return;
+  }
+
+  const match = check.value.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) {
+    res.status(400).json({ error: 'Invalid base64 image payload.' });
+    return;
+  }
+  const mimeType = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+  const ext = mimeType.split('/')[1] || 'png';
+  const buffer = Buffer.from(match[2], 'base64');
+  const safeCategory = (['students', 'staff', 'branding', 'documents'].includes(String(category))
+    ? category
+    : 'branding') as 'students' | 'staff' | 'branding' | 'documents';
+
+  const schoolRow = db
+    .prepare('SELECT r2_folder_prefix FROM schools WHERE id = ?')
+    .get(req.auth!.schoolId) as { r2_folder_prefix?: string } | undefined;
+
+  if (isR2Configured()) {
+    try {
+      const uploaded = await uploadObjectToR2({
+        schoolId: req.auth!.schoolId,
+        category: safeCategory,
+        fileName: file_name || `${safeCategory}.${ext}`,
+        mimeType,
+        buffer,
+        customPrefix: schoolRow?.r2_folder_prefix,
+      });
+      const signedUrl = uploaded.url.startsWith('/api/storage/object?key=')
+        ? `${uploaded.url}&sig=${hashOtpValue(`r2:${uploaded.key}`)}`
+        : uploaded.url;
+      res.json({
+        url: signedUrl,
+        key: uploaded.key,
+        storageProvider: 'cloudflare-r2',
+      });
+      return;
+    } catch (err: unknown) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Cloudflare R2 upload error.',
+      });
+      return;
+    }
+  }
+
+  // Preview fallback when Cloudflare R2 secrets aren't set yet
+  res.json({
+    url: check.value,
+    key: null,
+    storageProvider: 'inline-preview',
+  });
+});
+
+app.get('/api/storage/object', async (req, res) => {
+  const key = String(req.query.key || '').trim();
+  const sig = String(req.query.sig || '').trim();
+  if (!key || key.includes('..') || !/^[a-zA-Z0-9/._-]+$/.test(key)) {
+    res.status(403).json({ error: 'Invalid media key.' });
+    return;
+  }
+  const expectedSig = hashOtpValue(`r2:${key}`);
+  const validSig =
+    sig.length === expectedSig.length &&
+    crypto.timingSafeEqual(Buffer.from(sig, 'hex'), Buffer.from(expectedSig, 'hex'));
+
+  if (!validSig) {
+    const token = req.headers.authorization?.replace(/^Bearer\s+/i, '');
+    const decoded = token ? verifyToken(token) : null;
+    if (!decoded || !key.includes(`school-${decoded.schoolId}/`)) {
+      res.status(403).json({ error: 'Access denied to requested media key.' });
+      return;
+    }
+  }
+
+  try {
+    const obj = await fetchObjectFromR2(key);
+    res.setHeader('Content-Type', obj.contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.send(obj.buffer);
+  } catch (err: unknown) {
+    res.status(404).json({ error: err instanceof Error ? err.message : 'Media not found' });
+  }
+});
+
+app.get('/api/school/grading-scale', requireAuth, (req: AuthedRequest, res) => {
+  res.json(getSchoolGradingScale(req.auth!.schoolId));
+});
+
+app.put(
+  '/api/school/grading-scale',
+  requireAuth,
+  requirePermission('school_settings', 'edit'),
+  (req: AuthedRequest, res) => {
+    const schoolId = req.auth!.schoolId;
+    const validation = validateGradingScaleBands(req.body?.bands);
+    if (validation.ok === false) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+    const validBands = validation.bands;
+    db.transaction(() => {
+      db.prepare('DELETE FROM grading_scales WHERE school_id = ?').run(schoolId);
+      const stmt = db.prepare(
+        `INSERT INTO grading_scales (school_id, grade, min_score, max_score, remark, description, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const b of validBands) {
+        stmt.run(schoolId, b.grade, b.min_score, b.max_score, b.remark, b.description, b.sort_order);
+      }
+    })();
+    writeAuditLog(schoolId, req.auth!, 'school_settings', 'UPDATE_GRADING_SCALE', 'GradingScale', schoolId, `Updated ${validBands.length} configurable grading bands`);
+    res.json(getSchoolGradingScale(schoolId));
+  }
+);
+
+app.put(
+  '/api/school/levels',
+  requireAuth,
+  requirePermission('school_settings', 'edit'),
+  (req: AuthedRequest, res) => {
+    const schoolId = req.auth!.schoolId;
+    const { educational_levels } = req.body as { educational_levels?: EducationLevelKey[] };
+    const validSet = new Set<string>(GHANA_EDUCATION_LEVELS.map((l) => l.key));
+    const cleaned = Array.isArray(educational_levels)
+      ? educational_levels.filter((k): k is EducationLevelKey => validSet.has(k))
+      : [];
+    if (cleaned.length === 0) {
+      res.status(400).json({ error: 'School must operate at least one educational level.' });
+      return;
+    }
+
+    db.transaction(() => {
+      db.prepare('UPDATE schools SET educational_levels_json = ? WHERE id = ?').run(JSON.stringify(cleaned), schoolId);
+      // Provision classes and starter subjects for newly enabled levels while preserving all student/financial data!
+      provisionLevelsForSchool(schoolId, cleaned, true);
+    })();
+
+    writeAuditLog(
+      schoolId,
+      req.auth!,
+      'school_settings',
+      'UPDATE_LEVELS',
+      'School',
+      schoolId,
+      `Updated Ghana educational levels to: ${cleaned.join(', ')} (existing student & financial records preserved).`,
+      { educational_levels: cleaned }
+    );
+    const row = db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId) as Record<string, unknown>;
+    res.json(serializeSchool(row));
+  }
+);
+
+app.put(
+  '/api/school/modules',
+  requireAuth,
+  requirePermission('school_settings', 'edit'),
+  (req: AuthedRequest, res) => {
+    const schoolId = req.auth!.schoolId;
+    const { module_key, enabled, enabled_modules } = req.body as {
+      module_key?: ModuleKey;
+      enabled?: boolean;
+      enabled_modules?: Record<ModuleKey, boolean>;
+    };
+
+    const currentSchool = db.prepare('SELECT enabled_modules_json FROM schools WHERE id = ?').get(schoolId) as {
+      enabled_modules_json: string;
+    };
+    const currentMap = parseEnabledModules(currentSchool.enabled_modules_json);
+
+    if (module_key && typeof enabled === 'boolean') {
+      const check = checkModuleDependencies(currentMap, module_key, enabled);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error, blockers: check.blockers });
+        return;
+      }
+      currentMap[module_key] = enabled;
+      db.prepare('UPDATE schools SET enabled_modules_json = ? WHERE id = ?').run(JSON.stringify(currentMap), schoolId);
+      writeAuditLog(
+        schoolId,
+        req.auth!,
+        'school_settings',
+        enabled ? 'ENABLE_MODULE' : 'DISABLE_MODULE',
+        'Module',
+        module_key,
+        `${enabled ? 'Enabled' : 'Disabled'} module "${module_key}" (historical data preserved).`
+      );
+    } else if (enabled_modules) {
+      const nextMap = { ...currentMap, ...enabled_modules, school_settings: true };
+      // Validate dependencies for all enabled modules
+      for (const mod of SYSTEM_MODULES) {
+        if (nextMap[mod.key]) {
+          const missing = mod.dependsOn.filter((d) => !nextMap[d]);
+          if (missing.length > 0) {
+            res.status(400).json({
+              error: `Cannot save module configuration: ${mod.label} requires ${missing.join(', ')}.`,
+            });
+            return;
+          }
+        }
+      }
+      db.prepare('UPDATE schools SET enabled_modules_json = ? WHERE id = ?').run(JSON.stringify(nextMap), schoolId);
+      writeAuditLog(schoolId, req.auth!, 'school_settings', 'UPDATE_MODULES', 'School', schoolId, 'Updated active modules configuration');
+    } else {
+      res.status(400).json({ error: 'Provide module_key + enabled or enabled_modules map.' });
+      return;
+    }
+
+    const row = db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId) as Record<string, unknown>;
+    res.json(serializeSchool(row));
+  }
+);
+
+// Roles & Granular Permissions Matrix
+app.get('/api/school/roles', requireAuth, requirePermission('school_settings', 'view'), (req: AuthedRequest, res) => {
+  const rows = db
+    .prepare('SELECT * FROM roles WHERE school_id = ? ORDER BY is_system DESC, id ASC')
+    .all(req.auth!.schoolId) as Array<Record<string, unknown>>;
+
+  res.json(
+    rows.map((r) => ({
+      ...r,
+      permissions: {
+        ...createEmptyPermissions(),
+        ...safeJsonParse<PermissionMatrix>(r.permissions_json as string, createEmptyPermissions()),
+      },
+    }))
+  );
+});
+
+app.post('/api/school/roles', requireAuth, requirePermission('school_settings', 'create'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const { name, base_type, staff_type, description, permissions } = req.body as {
+    name?: string;
+    base_type?: UserRole;
+    staff_type?: string;
+    description?: string;
+    permissions?: PermissionMatrix;
+  };
+  if (!name || !name.trim()) {
+    res.status(400).json({ error: 'Role name is required.' });
+    return;
+  }
+  const slugBase = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '') || 'custom_role';
+  const slug = `${slugBase}_${crypto.randomBytes(2).toString('hex')}`;
+  const validBase: UserRole =
+    base_type && ['admin', 'staff', 'student', 'parent'].includes(base_type) ? base_type : 'staff';
+
+  const info = db
+    .prepare(
+      `INSERT INTO roles (school_id, slug, base_type, staff_type, name, description, is_system, permissions_json)
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?)`
+    )
+    .run(
+      schoolId,
+      slug,
+      validBase,
+      String(staff_type || (validBase === 'admin' ? 'Administration' : 'Non-Teaching')),
+      name.trim(),
+      String(description || '').trim(),
+      JSON.stringify(permissions || createEmptyPermissions())
+    );
+
+  writeAuditLog(schoolId, req.auth!, 'school_settings', 'CREATE_ROLE', 'Role', Number(info.lastInsertRowid), `Created custom role "${name.trim()}"`);
+  const created = db.prepare('SELECT * FROM roles WHERE id = ?').get(info.lastInsertRowid) as Record<string, unknown>;
+  res.status(201).json({
+    ...created,
+    permissions: safeJsonParse(created.permissions_json as string, createEmptyPermissions()),
+  });
+});
+
+app.put('/api/school/roles/:id', requireAuth, requirePermission('school_settings', 'edit'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM roles WHERE id = ? AND school_id = ?').get(id, schoolId) as
+    | { id: number; slug: string; name: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Role not found' });
+    return;
+  }
+  const { name, description, permissions } = req.body;
+  // Prevent accidentally removing School Settings access from built-in School Administrator
+  if (existing.slug === 'admin' && permissions?.school_settings) {
+    permissions.school_settings.view = true;
+    permissions.school_settings.edit = true;
+  }
+
+  db.prepare('UPDATE roles SET name = ?, description = ?, permissions_json = ? WHERE id = ? AND school_id = ?').run(
+    String(name || existing.name).trim(),
+    String(description || '').trim(),
+    JSON.stringify(permissions || createEmptyPermissions()),
+    id,
+    schoolId
+  );
+
+  writeAuditLog(schoolId, req.auth!, 'school_settings', 'UPDATE_ROLE_PERMS', 'Role', id, `Updated permissions matrix for role "${name || existing.name}"`);
+  const updated = db.prepare('SELECT * FROM roles WHERE id = ?').get(id) as Record<string, unknown>;
+  res.json({
+    ...updated,
+    permissions: safeJsonParse(updated.permissions_json as string, createEmptyPermissions()),
+  });
+});
+
+app.delete('/api/school/roles/:id', requireAuth, requirePermission('school_settings', 'delete'), (req: AuthedRequest, res) => {
+  const roleRow = db.prepare('SELECT id, is_system, name FROM roles WHERE id = ? AND school_id = ?').get(Number(req.params.id), req.auth!.schoolId) as
+    | { id: number; is_system: number; name: string }
+    | undefined;
+  if (!roleRow) {
+    res.status(404).json({ error: 'Role not found' });
+    return;
+  }
+  if (roleRow.is_system === 1) {
+    res.status(400).json({ error: 'Built-in system roles cannot be deleted; edit their permissions instead.' });
+    return;
+  }
+  db.prepare('DELETE FROM roles WHERE id = ? AND school_id = ?').run(roleRow.id, req.auth!.schoolId);
+  writeAuditLog(req.auth!.schoolId, req.auth!, 'school_settings', 'DELETE_ROLE', 'Role', roleRow.id, `Deleted custom role "${roleRow.name}"`);
+  res.json({ deleted: true });
+});
+
+// Portal Users, Account Status, Overrides & Multi-Child Linking
+app.get('/api/school/users', requireAuth, requirePermission('school_settings', 'view'), (req: AuthedRequest, res) => {
+  const rows = db
+    .prepare(
+      `SELECT u.id, u.school_id, u.email, u.role, u.role_slug, u.custom_role_id, u.staff_type,
+              u.full_name, u.identifier_code, u.linked_student_id, u.linked_student_ids_json,
+              u.permission_overrides_json, u.status, u.failed_attempts, u.locked_until, u.created_at,
+              COALESCE(r.name, u.role) as role_name
+       FROM users u
+       LEFT JOIN roles r ON r.school_id = u.school_id AND (r.id = u.custom_role_id OR r.slug = u.role_slug)
+       WHERE u.school_id = ?
+       GROUP BY u.id
+       ORDER BY u.id ASC`
+    )
+    .all(req.auth!.schoolId) as Array<Record<string, unknown>>;
+
+  res.json(
+    rows.map((u) => ({
+      ...u,
+      linked_student_ids: getLinkedStudentIdsFromRow({
+        linked_student_id: u.linked_student_id as number | null,
+        linked_student_ids_json: u.linked_student_ids_json as string,
+      }),
+      permission_overrides: safeJsonParse(u.permission_overrides_json as string, {}),
+    }))
+  );
+});
+
+app.post('/api/school/users', requireAuth, requirePermission('school_settings', 'create'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const {
+    email,
+    password,
+    role,
+    role_slug,
+    custom_role_id,
+    staff_type,
+    full_name,
+    identifier_code,
+    linked_student_id,
+    linked_student_ids,
+  } = req.body as {
+    email?: string;
+    password?: string;
+    role?: UserRole;
+    role_slug?: string;
+    custom_role_id?: number | null;
+    staff_type?: string;
+    full_name?: string;
+    identifier_code?: string;
+    linked_student_id?: number | null;
+    linked_student_ids?: number[];
+  };
+
+  if (!email || !password || !full_name) {
+    res.status(400).json({ error: 'Email, password, and full name are required.' });
+    return;
+  }
+  if (String(password).length < 6) {
+    res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    return;
+  }
+
+  let resolvedBaseRole: UserRole = role || 'staff';
+  let resolvedSlug = role_slug || '';
+  let resolvedStaffType = staff_type || 'Teaching';
+
+  if (custom_role_id) {
+    const r = db.prepare('SELECT * FROM roles WHERE id = ? AND school_id = ?').get(Number(custom_role_id), schoolId) as
+      | { slug: string; base_type: UserRole; staff_type: string }
+      | undefined;
+    if (r) {
+      resolvedBaseRole = r.base_type;
+      resolvedSlug = r.slug;
+      resolvedStaffType = r.staff_type;
+    }
+  } else if (role_slug) {
+    const r = db.prepare('SELECT * FROM roles WHERE slug = ? AND school_id = ?').get(role_slug, schoolId) as
+      | { slug: string; base_type: UserRole; staff_type: string }
+      | undefined;
+    if (r) {
+      resolvedBaseRole = r.base_type;
+      resolvedSlug = r.slug;
+      resolvedStaffType = r.staff_type;
+    }
+  }
+
+  const childIds = Array.isArray(linked_student_ids)
+    ? linked_student_ids.map(Number).filter(Boolean)
+    : linked_student_id
+    ? [Number(linked_student_id)]
+    : [];
+
+  try {
+    const info = db
+      .prepare(
+        `INSERT INTO users (
+          school_id, email, password_hash, role, role_slug, custom_role_id, staff_type,
+          full_name, identifier_code, linked_student_id, linked_student_ids_json, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active')`
+      )
+      .run(
+        schoolId,
+        String(email).trim().toLowerCase(),
+        hashPassword(String(password)),
+        resolvedBaseRole,
+        resolvedSlug || resolvedBaseRole,
+        custom_role_id ? Number(custom_role_id) : null,
+        resolvedStaffType,
+        String(full_name).trim(),
+        String(identifier_code || '').trim(),
+        childIds[0] ?? null,
+        JSON.stringify(childIds)
+      );
+    writeAuditLog(schoolId, req.auth!, 'school_settings', 'CREATE_USER', 'User', Number(info.lastInsertRowid), `Provisioned portal user ${full_name} (${resolvedSlug || resolvedBaseRole})`);
+    res.status(201).json({ id: Number(info.lastInsertRowid), created: true });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create user account' });
+  }
+});
+
+app.patch('/api/school/users/:id', requireAuth, requirePermission('school_settings', 'edit'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const id = Number(req.params.id);
+  const { status, role_slug, custom_role_id, permission_overrides, linked_student_ids, unlock } = req.body as {
+    status?: string;
+    role_slug?: string;
+    custom_role_id?: number | null;
+    permission_overrides?: Record<string, unknown>;
+    linked_student_ids?: number[];
+    unlock?: boolean;
+  };
+
+  if (id === req.auth!.userId && status && status !== 'Active') {
+    res.status(400).json({ error: 'You cannot suspend or deactivate your own active administrator account.' });
+    return;
+  }
+
+  const existing = db.prepare('SELECT * FROM users WHERE id = ? AND school_id = ?').get(id, schoolId) as
+    | {
+        id: number;
+        full_name: string;
+        role: UserRole;
+        role_slug: string;
+        custom_role_id: number | null;
+        staff_type: string;
+        status: string;
+        permission_overrides_json: string;
+        linked_student_id: number | null;
+        linked_student_ids_json: string;
+      }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'User not found' });
+    return;
+  }
+
+  let nextRole = existing.role;
+  let nextSlug = existing.role_slug;
+  let nextCustomId = existing.custom_role_id;
+  let nextStaffType = existing.staff_type;
+
+  if (custom_role_id) {
+    const r = db.prepare('SELECT * FROM roles WHERE id = ? AND school_id = ?').get(Number(custom_role_id), schoolId) as
+      | { id: number; slug: string; base_type: UserRole; staff_type: string }
+      | undefined;
+    if (r) {
+      nextRole = r.base_type;
+      nextSlug = r.slug;
+      nextCustomId = r.id;
+      nextStaffType = r.staff_type;
+    }
+  } else if (role_slug) {
+    const r = db.prepare('SELECT * FROM roles WHERE slug = ? AND school_id = ?').get(role_slug, schoolId) as
+      | { id: number; slug: string; base_type: UserRole; staff_type: string }
+      | undefined;
+    if (r) {
+      nextRole = r.base_type;
+      nextSlug = r.slug;
+      nextCustomId = r.id;
+      nextStaffType = r.staff_type;
+    }
+  }
+
+  const nextStatus =
+    status && ['Active', 'Suspended', 'Deactivated'].includes(status) ? status : existing.status;
+  const nextOverrides =
+    permission_overrides !== undefined ? JSON.stringify(permission_overrides) : existing.permission_overrides_json;
+  const nextChildrenArr =
+    linked_student_ids !== undefined
+      ? linked_student_ids.map(Number).filter(Boolean)
+      : getLinkedStudentIdsFromRow(existing);
+
+  db.prepare(
+    `UPDATE users
+     SET status = ?, role = ?, role_slug = ?, custom_role_id = ?, staff_type = ?,
+         permission_overrides_json = ?, linked_student_id = ?, linked_student_ids_json = ?,
+         failed_attempts = CASE WHEN ? = 1 THEN 0 ELSE failed_attempts END,
+         locked_until = CASE WHEN ? = 1 THEN NULL ELSE locked_until END
+     WHERE id = ? AND school_id = ?`
+  ).run(
+    nextStatus,
+    nextRole,
+    nextSlug,
+    nextCustomId,
+    nextStaffType,
+    nextOverrides,
+    nextChildrenArr[0] ?? null,
+    JSON.stringify(nextChildrenArr),
+    unlock ? 1 : 0,
+    unlock ? 1 : 0,
+    id,
+    schoolId
+  );
+
+  writeAuditLog(
+    schoolId,
+    req.auth!,
+    'school_settings',
+    'UPDATE_USER',
+    'User',
+    id,
+    `Updated user ${existing.full_name} (status=${nextStatus}, role=${nextSlug}${unlock ? ', unlocked' : ''})`
+  );
+  res.json({ updated: true });
+});
+
+app.delete('/api/school/users/:id', requireAuth, requirePermission('school_settings', 'delete'), (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  if (id === req.auth!.userId) {
+    res.status(400).json({ error: 'You cannot delete your own active administrator account.' });
+    return;
+  }
+  db.prepare('DELETE FROM users WHERE id = ? AND school_id = ?').run(id, req.auth!.schoolId);
+  writeAuditLog(req.auth!.schoolId, req.auth!, 'school_settings', 'DELETE_USER', 'User', id, 'Deleted portal user account');
+  res.json({ deleted: true });
+});
+
+// Audit Logs (immutable review)
+app.get('/api/audit-logs', requireAuth, requirePermission('school_settings', 'view'), (req: AuthedRequest, res) => {
+  const moduleFilter = String(req.query.module_key || '').trim();
+  const q = String(req.query.q || '').trim().toLowerCase();
+  let sql = 'SELECT * FROM audit_logs WHERE school_id = ?';
+  const params: Array<string | number> = [req.auth!.schoolId];
+  if (moduleFilter && moduleFilter !== 'All') {
+    sql += ' AND module_key = ?';
+    params.push(moduleFilter);
+  }
+  if (q) {
+    sql += ' AND (LOWER(actor_name) LIKE ? OR LOWER(action) LIKE ? OR LOWER(summary) LIKE ?)';
+    params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+  }
+  sql += ' ORDER BY id DESC LIMIT 200';
+  res.json(db.prepare(sql).all(...params));
+});
+
+// Scoped School Backup & Recovery
+app.get('/api/admin/backup', requireAuth, requirePermission('school_settings', 'export'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId) as Record<string, unknown>;
+  const snapshot = {
+    exported_at: new Date().toISOString(),
+    version: 'ghana-sms-2.0',
+    school: serializeSchool(schoolRow),
+    school_classes: db.prepare('SELECT * FROM school_classes WHERE school_id = ?').all(schoolId),
+    roles: db.prepare('SELECT * FROM roles WHERE school_id = ?').all(schoolId),
+    teachers: db.prepare('SELECT * FROM teachers WHERE school_id = ?').all(schoolId),
+    students: db.prepare('SELECT * FROM students WHERE school_id = ?').all(schoolId),
+    courses: db.prepare('SELECT * FROM courses WHERE school_id = ?').all(schoolId),
+    enrollments: db.prepare('SELECT * FROM enrollments WHERE school_id = ?').all(schoolId),
+    attendance: db.prepare('SELECT * FROM attendance WHERE school_id = ?').all(schoolId),
+    grades: db.prepare('SELECT * FROM grades WHERE school_id = ?').all(schoolId),
+    fee_structures: db.prepare('SELECT * FROM fee_structures WHERE school_id = ?').all(schoolId),
+    fee_invoices: db.prepare('SELECT * FROM fee_invoices WHERE school_id = ?').all(schoolId),
+    expenses: db.prepare('SELECT * FROM expenses WHERE school_id = ?').all(schoolId),
+    payroll_records: db.prepare('SELECT * FROM payroll_records WHERE school_id = ?').all(schoolId),
+    timetables: db.prepare('SELECT * FROM timetables WHERE school_id = ?').all(schoolId),
+    homework: db.prepare('SELECT * FROM homework WHERE school_id = ?').all(schoolId),
+    library_books: db.prepare('SELECT * FROM library_books WHERE school_id = ?').all(schoolId),
+    transport_routes: db.prepare('SELECT * FROM transport_routes WHERE school_id = ?').all(schoolId),
+    hostel_rooms: db.prepare('SELECT * FROM hostel_rooms WHERE school_id = ?').all(schoolId),
+    inventory_items: db.prepare('SELECT * FROM inventory_items WHERE school_id = ?').all(schoolId),
+    announcements: db.prepare('SELECT * FROM announcements WHERE school_id = ?').all(schoolId),
+  };
+
+  writeAuditLog(
+    schoolId,
+    req.auth!,
+    'school_settings',
+    'EXPORT_BACKUP',
+    'School',
+    schoolId,
+    'Exported tenant-scoped JSON database backup'
+  );
+  res.json(snapshot);
+});
+
+app.post('/api/admin/restore', requireAuth, requirePermission('school_settings', 'approve'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const payload = req.body as {
+    version?: string;
+    school?: { id?: number; educational_levels?: EducationLevelKey[]; enabled_modules?: Record<ModuleKey, boolean> };
+  };
+  if (!payload || payload.version !== 'ghana-sms-2.0') {
+    res.status(400).json({ error: 'Invalid backup archive format.' });
+    return;
+  }
+  if (payload.school?.id && Number(payload.school.id) !== schoolId) {
+    res.status(403).json({ error: 'Cross-tenant backup restore blocked: archive belongs to another school.' });
+    return;
+  }
+  if (payload.school?.educational_levels && Array.isArray(payload.school.educational_levels)) {
+    db.prepare('UPDATE schools SET educational_levels_json = ? WHERE id = ?').run(
+      JSON.stringify(payload.school.educational_levels),
+      schoolId
+    );
+    provisionLevelsForSchool(schoolId, payload.school.educational_levels, false);
+  }
+  if (payload.school?.enabled_modules) {
+    db.prepare('UPDATE schools SET enabled_modules_json = ? WHERE id = ?').run(
+      JSON.stringify({ ...payload.school.enabled_modules, school_settings: true }),
+      schoolId
+    );
+  }
+  writeAuditLog(schoolId, req.auth!, 'school_settings', 'RESTORE_CONFIG', 'School', schoolId, 'Verified & restored school configuration from backup');
+  const row = db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId) as Record<string, unknown>;
+  res.json({ restored: true, school: serializeSchool(row) });
+});
+
+async function startServer() {
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.join(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      const indexFile = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build output not found.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Ghana Multi-School Management System running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer();

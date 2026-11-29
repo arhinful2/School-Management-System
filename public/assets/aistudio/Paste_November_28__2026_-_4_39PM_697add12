@@ -1,0 +1,1480 @@
+# MASTER PROJECT INSTRUCTION: PROFESSIONAL MULTI-SCHOOL MANAGEMENT SYSTEM (SCHOOL ERP) FOR GHANA
+
+## 1. PROJECT VISION AND OBJECTIVE
+
+Build a comprehensive, modern, secure, highly scalable and fully functional Multi-School Management System (School ERP) designed primarily for educational institutions in Ghana.
+
+This must be a professional commercial-grade application capable of serving different schools, regardless of their educational levels, sizes, administrative structures or operational requirements.
+
+The platform must support schools ranging from small daycare and creche centres to large educational institutions operating from creche through nursery, kindergarten, primary school and Junior High School (JHS).
+
+The system must be configurable, modular, responsive, reliable, accessible and easy to use.
+
+It must not assume that all schools operate the same way.
+
+Every registered school must have its own independent administrative environment, branding, educational structure, users, students, financial records, academic information and configurations.
+
+IMPORTANT: Build an actual working application, not just attractive UI screens or a frontend prototype. All features must be implemented, connected to the backend and database, and tested.
+
+---
+
+# 2. REQUIRED TECHNOLOGY STACK
+
+Use the following technologies:
+
+### Frontend
+- React
+- TypeScript
+- TSX
+- Modern CSS
+- Tailwind CSS or an appropriate consistent styling system.
+- Reusable and maintainable React components.
+- Responsive frontend architecture.
+
+### Backend
+- Python
+- Django
+- Django REST Framework (DRF).
+- Secure REST API architecture.
+
+### Database
+- PostgreSQL for production.
+- Properly structured relational database models.
+- Database migrations and constraints.
+
+### Supporting technologies
+- JWT or secure session-based authentication, implemented appropriately.
+- PDF generation using a reliable server-side PDF generation library.
+- Email notification integration.
+- SMS integration through configurable providers.
+- Secure cloud or local file storage.
+- Image processing for school logos and uploaded documents.
+- Background task processing where appropriate.
+
+Do not replace Django/Python with Node.js or another backend framework.
+
+React and TypeScript must communicate with Django through properly structured and authenticated APIs.
+
+Keep business logic on the backend rather than placing important business rules exclusively in the frontend.
+
+---
+
+# 3. MULTI-SCHOOL REGISTRATION AND ONBOARDING
+
+Implement a complete school registration and onboarding process.
+
+When a school registers, the system must collect:
+
+### A. School identity
+- Official school name.
+- School registration number, where applicable.
+- School identification number, where applicable.
+- School logo.
+- School motto.
+- School ownership type.
+- School category.
+- School description.
+
+### B. Contact information
+- Official phone number.
+- Alternative phone number.
+- WhatsApp contact.
+- Official email address.
+- Website.
+- Postal address.
+- Digital address, where applicable.
+
+### C. Location
+- Country.
+- Region.
+- District or municipality.
+- Town or city.
+- Community.
+- Physical address.
+- GPS coordinates, where appropriate.
+
+### D. School leadership
+- Headteacher or principal.
+- School administrator.
+- Proprietor or proprietor's representative.
+- Authorized contact person.
+
+### E. Educational levels
+
+The administrator MUST select all educational levels operated by the school.
+
+Support:
+
+1. Creche.
+2. Daycare.
+3. Nursery.
+4. Kindergarten (KG 1 and KG 2).
+5. Primary School (Basic 1–Basic 6).
+6. Junior High School (JHS 1–JHS 3).
+
+Allow multiple selections.
+
+Examples:
+- Creche and Daycare only.
+- Nursery and KG only.
+- Primary only.
+- Primary and JHS.
+- Creche through JHS.
+
+Generate the relevant educational structure based on the selections.
+
+Allow schools to configure class names, streams, sections, and age groups.
+
+Do not force schools to use educational levels they do not operate.
+
+Allow authorized administrators to update school information and educational levels later, with proper validation and safeguards.
+
+### F. Academic configuration
+During onboarding, allow configuration of:
+
+- Academic year.
+- Academic term.
+- Number of terms.
+- Term opening and closing dates.
+- School working days.
+- Class structure.
+- Grading system.
+- Assessment structure.
+- School calendar.
+
+Make academic configurations adjustable because different schools may have different operational arrangements.
+
+---
+
+# 4. MULTI-TENANT ARCHITECTURE
+
+This is a critical requirement.
+
+Build the application as a genuine multi-tenant system.
+
+Every registered school must operate independently.
+
+Each school must have its own:
+
+- Students.
+- Parents and guardians.
+- Teachers.
+- Staff.
+- Classes.
+- Subjects.
+- Attendance.
+- Academic records.
+- Examination results.
+- Financial records.
+- Fee structures.
+- Admissions.
+- Timetables.
+- School documents.
+- Roles and permissions.
+- Configurations.
+
+Implement strict tenant isolation.
+
+Every school-owned database record must be associated with the appropriate school.
+
+Never allow one school's administrator, teacher, parent or student to access another school's private records.
+
+Enforce isolation in backend querysets, API permissions, service layers and file access.
+
+Do not rely on frontend filtering for tenant security.
+
+Platform administrators and school administrators must have separate administrative environments.
+
+---
+
+# 5. COMPREHENSIVE SCHOOL MANAGEMENT MODULES
+
+Implement the following modules as independent but properly interconnected components.
+
+## 5.1 Student Management
+
+Provide complete student management functionality.
+
+Features:
+- Student registration.
+- Student profile.
+- Unique student identification numbers.
+- Student photographs.
+- Personal information.
+- Date of birth.
+- Gender.
+- Residential address.
+- Parent and guardian information.
+- Emergency contacts.
+- Medical and care information with restricted access.
+- Educational history.
+- Previous school.
+- Admission information.
+- Current class.
+- Academic history.
+- Attendance history.
+- Financial history.
+- Uploaded documents.
+- Student status.
+
+Support:
+- Active students.
+- Graduated students.
+- Transferred students.
+- Withdrawn students.
+- Suspended students.
+- Archived students.
+
+Provide student search, filtering, pagination, bulk registration, import and export.
+
+Prevent accidental duplicate student registration.
+
+## 5.2 Admissions Management
+
+Build a complete admissions workflow.
+
+Features:
+- Online admission applications.
+- Manual admission registration.
+- Application forms.
+- Application tracking.
+- Document uploads.
+- Admission assessment where applicable.
+- Application review.
+- Approval and rejection.
+- Admission letters.
+- Admission numbers.
+- Class placement.
+- Registration fee management.
+- Admission history.
+
+Allow parents to apply for admission through a dedicated portal.
+
+Generate professional admission letters in PDF format.
+
+## 5.3 Parent and Guardian Management
+
+Implement a dedicated parent portal.
+
+Parents must be able to:
+
+- View their registered children.
+- View attendance.
+- View examination results.
+- View report cards.
+- View outstanding fees.
+- View payment history.
+- Download receipts.
+- Receive announcements.
+- Receive school notifications.
+- View academic calendars.
+- Communicate with authorized school personnel.
+
+Support multiple children under one parent account.
+
+Ensure parents can only access children properly linked to their accounts.
+
+## 5.4 Staff and Human Resource Management
+
+Include:
+- Staff registration.
+- Staff profiles.
+- Staff photographs.
+- Employment information.
+- Qualifications.
+- Job titles.
+- Departments.
+- Employment dates.
+- Staff identification.
+- Contracts and documents.
+- Staff attendance.
+- Leave management.
+- Performance records.
+- Staff status.
+- Staff history.
+
+Support teaching and non-teaching staff.
+
+## 5.5 Teacher Management
+
+Provide:
+- Teacher profiles.
+- Subject assignments.
+- Class assignments.
+- Timetable access.
+- Attendance management.
+- Examination management.
+- Student assessment.
+- Result submission.
+- Assignment management.
+- Class performance reports.
+
+Teachers must only access classes and academic information authorized by their school administrator.
+
+## 5.6 Class and Academic Structure Management
+
+Allow administrators to create and manage:
+
+- Educational levels.
+- Classes.
+- Streams.
+- Sections.
+- Academic years.
+- Terms.
+- Subjects.
+- Departments.
+- Class teachers.
+- Subject teachers.
+- Student class placements.
+
+Support configurable naming conventions.
+
+Do not hardcode one class structure for all schools.
+
+## 5.7 Attendance Management
+
+Implement attendance management for:
+
+- Students.
+- Teachers.
+- Non-teaching staff.
+
+Support:
+- Manual attendance.
+- Daily attendance.
+- Class attendance.
+- Individual attendance.
+- Bulk attendance.
+- Attendance correction with authorization.
+- Late arrivals.
+- Absence records.
+- Attendance reports.
+- Parent notifications for absences where enabled.
+
+Provide attendance dashboards with charts and summaries.
+
+## 5.8 Academic Management
+
+Implement a complete academic management system.
+
+Features:
+- Subject management.
+- Curriculum configuration.
+- Academic calendars.
+- Class assignments.
+- Teacher assignments.
+- Lesson schedules.
+- Assignments.
+- Homework.
+- Continuous assessment.
+- Examination records.
+- Grading systems.
+- Result calculations.
+- Class rankings where enabled.
+- Academic performance analysis.
+
+Allow different assessment structures for different educational levels.
+
+Do not force creche and daycare centres to use examination features intended for older students.
+
+Support configurable Ghanaian basic education grading arrangements and school-specific assessment policies.
+
+## 5.9 Examination and Results Management
+
+Include:
+- Examination creation.
+- Examination schedules.
+- Subject examination records.
+- Continuous assessment.
+- Examination scores.
+- Grade calculation.
+- Configurable grading scales.
+- Teacher result submission.
+- Administrative approval.
+- Result correction history.
+- Class performance analysis.
+- Student performance analysis.
+- Result publication controls.
+
+Generate professional report cards.
+
+Report cards must support school branding, student details, subjects, scores, grades, remarks, attendance and authorized signatures.
+
+Allow schools to configure which sections appear on report cards.
+
+## 5.10 Fees and Financial Management
+
+Build a complete school financial management module.
+
+Features:
+- Fee category creation.
+- Tuition fees.
+- Admission fees.
+- Examination fees.
+- Transportation fees.
+- Feeding fees.
+- Uniform fees.
+- Books and learning materials.
+- Other configurable charges.
+- Class-specific fee structures.
+- Student-specific charges.
+- Discounts.
+- Scholarships.
+- Waivers.
+- Payment plans.
+- Outstanding balances.
+- Payment history.
+- Receipts.
+- Refund records.
+- Financial statements.
+- Daily collections.
+- Monthly financial reports.
+- Termly reports.
+- Annual reports.
+
+Support:
+- Cash payments.
+- Bank transfers.
+- Mobile Money payments.
+- Configurable payment gateway integration.
+
+For Ghana, use Ghana cedis (GH₵) as the default currency, while allowing authorized configuration of other currencies.
+
+Use proper financial transaction records and database transactions.
+
+Never silently overwrite financial transactions.
+
+Maintain audit trails for payment creation, correction, reversal and refund.
+
+## 5.11 Payroll Management
+
+Include:
+- Staff salary records.
+- Salary structures.
+- Allowances.
+- Deductions.
+- Payroll periods.
+- Payroll calculations.
+- Payslips.
+- Payroll reports.
+
+Restrict payroll access to authorized personnel.
+
+## 5.12 Timetable Management
+
+Include:
+- Class timetables.
+- Teacher timetables.
+- Subject schedules.
+- Break periods.
+- School activities.
+- Examination schedules.
+
+Prevent conflicting teacher and classroom assignments where applicable.
+
+## 5.13 Library Management
+
+Include:
+- Book registration.
+- Book categories.
+- ISBN.
+- Book availability.
+- Book borrowing.
+- Returns.
+- Due dates.
+- Overdue records.
+- Library users.
+- Borrowing history.
+- Library reports.
+
+## 5.14 Transport Management
+
+Include:
+- Vehicle registration.
+- Driver management.
+- Route management.
+- Transport fees.
+- Student transport assignments.
+- Vehicle capacity.
+- Transport records.
+- Emergency contacts.
+
+## 5.15 Hostel Management
+
+Include:
+- Hostel registration.
+- Buildings.
+- Rooms.
+- Bed allocation.
+- Student accommodation.
+- Hostel fees.
+- Occupancy reports.
+- Hostel attendance where applicable.
+
+## 5.16 Inventory and Asset Management
+
+Include:
+- School assets.
+- Equipment.
+- Stationery.
+- Books.
+- Supplies.
+- Stock management.
+- Purchases.
+- Suppliers.
+- Stock movement.
+- Low-stock alerts.
+- Inventory reports.
+
+## 5.17 Communication and Notifications
+
+Include:
+- School announcements.
+- Parent notifications.
+- Student notifications.
+- Staff notifications.
+- Email notifications.
+- SMS notifications.
+- In-app notifications.
+- Academic reminders.
+- Payment reminders.
+- Attendance notifications.
+- Emergency announcements.
+
+Allow administrators to enable or disable notification channels.
+
+Use configurable API credentials and secure provider integrations.
+
+---
+
+# 6. ADVANCED ROLE-BASED ACCESS CONTROL
+
+Implement comprehensive RBAC with granular permissions.
+
+Default roles should include:
+
+- Platform Super Administrator.
+- School Owner/Proprietor.
+- School Administrator.
+- Headteacher/Principal.
+- Deputy Headteacher.
+- Academic Coordinator.
+- Teacher.
+- Accountant.
+- Bursar.
+- Secretary.
+- Librarian.
+- Receptionist.
+- Transport Manager.
+- Hostel Manager.
+- Other teaching staff.
+- Non-teaching staff.
+- Parent.
+- Student.
+
+Allow administrators to create custom roles.
+
+For every module, support:
+
+- View.
+- Create.
+- Edit.
+- Delete.
+- Approve.
+- Export.
+- Print.
+
+Allow permissions to be configured per role and individual user.
+
+Provide a clear permission management interface.
+
+Allow the administrator to enable or disable specific modules for selected roles or users.
+
+Implement permission dependencies and prevent privilege escalation.
+
+School administrators must not be able to grant permissions beyond their own authorized administrative scope.
+
+---
+
+# 7. MODULE ACTIVATION AND DEACTIVATION
+
+Provide a dedicated module management page.
+
+The administrator should be able to:
+
+- View all available modules.
+- Activate modules.
+- Deactivate modules.
+- Configure module access by role.
+- Configure individual user access.
+- Review module dependencies.
+
+When a module is disabled:
+
+- Hide its navigation items from unauthorized users.
+- Block its frontend routes.
+- Block its backend APIs.
+- Preserve all existing database records.
+- Preserve historical reports and transactions.
+- Prevent accidental data deletion.
+
+Disabling a module must never mean deleting its data.
+
+---
+
+# 8. PROFESSIONAL SCHOOL DOCUMENT AND PDF GENERATION SYSTEM
+
+THIS IS A MAJOR REQUIREMENT.
+
+Build a centralized, reusable document generation engine.
+
+Every official PDF generated by the system must be professional, modern, clean, readable, properly formatted and suitable for printing and electronic distribution.
+
+The PDF system must not produce plain, poorly formatted or generic documents.
+
+## 8.1 Automatic School Branding
+
+Every official school document must automatically retrieve the correct school's information from the database.
+
+Where applicable, display:
+
+- School logo.
+- Official school name.
+- School motto.
+- School address.
+- Region and district.
+- Digital address.
+- Telephone numbers.
+- WhatsApp contact.
+- Email address.
+- Website.
+- School registration information.
+- Document title.
+- Document reference number.
+- Issue date.
+
+Use the school's uploaded logo and configured branding.
+
+Do not use another school's logo or information.
+
+Do not require users to manually enter school information each time they generate a document.
+
+## 8.2 Documents to Support
+
+Generate PDFs for the following:
+
+### Admissions
+- Admission application forms.
+- Admission letters.
+- Admission confirmation letters.
+- Student registration forms.
+- Student admission records.
+
+### Students
+- Student biodata forms.
+- Student profiles.
+- Student identification cards.
+- Student transfer letters.
+- Student clearance forms.
+- Student certificates.
+- Student academic histories.
+
+### Academic
+- Report cards.
+- Examination results.
+- Academic transcripts.
+- Class performance reports.
+- Student performance summaries.
+- Examination schedules.
+- Timetables.
+- Assignment sheets.
+- Academic calendars.
+
+### Finance
+- Payment receipts.
+- Fee invoices.
+- Fee statements.
+- Outstanding fee statements.
+- Payment confirmation documents.
+- Financial summaries.
+- Refund receipts.
+- Scholarship and discount statements.
+
+### Staff
+- Staff identification cards.
+- Appointment letters.
+- Employment confirmation letters.
+- Staff biodata forms.
+- Payslips.
+- Leave approval letters.
+- Staff attendance reports.
+
+### Administration
+- School announcements.
+- Official letters.
+- Meeting notices.
+- Meeting minutes.
+- Student lists.
+- Class registers.
+- Attendance registers.
+- Inventory reports.
+- Library reports.
+- Transport reports.
+- Hostel reports.
+- Administrative summaries.
+
+### Other documents
+Allow the administrator to configure additional document templates.
+
+## 8.3 PDF Design Requirements
+
+Use a consistent professional design system.
+
+Document layouts must support:
+
+- A4 portrait.
+- A4 landscape.
+- Other suitable paper sizes when needed.
+- Professional typography.
+- Proper margins.
+- Consistent spacing.
+- Structured tables.
+- Professional headings.
+- Subheadings.
+- Document reference numbers.
+- Page numbering.
+- Headers and footers.
+- School branding.
+- Authorized signature sections.
+- Stamp areas where applicable.
+- Print-friendly formatting.
+
+Use school brand colours appropriately without compromising readability.
+
+Use a professional layout for each document category rather than forcing all documents into one template.
+
+## 8.4 Dynamic Document Information
+
+Documents must retrieve the appropriate data automatically.
+
+For example, a payment receipt must contain:
+
+- School identity.
+- Receipt number.
+- Student name.
+- Student identification number.
+- Class.
+- Parent or guardian where applicable.
+- Payment date.
+- Fee category.
+- Amount paid.
+- Payment method.
+- Outstanding balance where applicable.
+- Authorized issuer information.
+
+A report card must contain:
+
+- School identity and logo.
+- Student details.
+- Academic year.
+- Term.
+- Class.
+- Subjects.
+- Assessment scores.
+- Grades.
+- Remarks.
+- Attendance.
+- Teacher comments.
+- Headteacher comments.
+- Authorized signatures.
+
+An admission letter must contain:
+
+- School identity.
+- Applicant's details.
+- Admission reference.
+- Programme or class.
+- Admission status.
+- Reporting date.
+- Admission instructions.
+- Authorized signature.
+
+## 8.5 Document Management
+
+Every generated document should be:
+
+- Previewable before downloading.
+- Downloadable as PDF.
+- Printable.
+- Shareable through authorized means.
+- Stored or reproducible according to document retention settings.
+- Linked to the appropriate student, parent, staff member or transaction.
+
+Implement document versioning where necessary.
+
+Sensitive documents must require proper authorization.
+
+Do not expose private student or financial documents through publicly accessible URLs.
+
+Provide bulk PDF generation for authorized operations, such as class report cards, fee statements and student lists.
+
+Ensure generated PDFs use the correct school identity even when the application serves thousands of schools.
+
+---
+
+# 9. SCHOOL BRANDING AND CUSTOMIZATION
+
+Each school must have a dedicated branding and configuration page.
+
+Allow authorized administrators to configure:
+
+- School logo.
+- Primary brand colour.
+- Secondary brand colour.
+- School motto.
+- School contact information.
+- School address.
+- Document branding.
+- Report card layout.
+- Receipt layout.
+- Letterhead.
+- Official signature information.
+
+Apply the school's branding consistently across:
+
+- Dashboard.
+- Login and school portals where appropriate.
+- PDF documents.
+- Receipts.
+- Report cards.
+- Admission letters.
+- Official reports.
+
+Use sensible default templates for schools that have not customized their branding.
+
+---
+
+# 10. DASHBOARDS AND ANALYTICS
+
+Build separate dashboards for different user categories.
+
+## Platform administrator dashboard
+
+Display:
+- Total registered schools.
+- Active schools.
+- Suspended schools.
+- Total users.
+- Total students.
+- Platform activity.
+- Subscription information where implemented.
+- System health information.
+- Platform-wide analytics.
+
+## School administrator dashboard
+
+Display:
+- Total students.
+- Total teaching staff.
+- Total non-teaching staff.
+- Active classes.
+- Student attendance.
+- Staff attendance.
+- Outstanding fees.
+- Payments collected.
+- Admissions.
+- Academic performance.
+- Recent activities.
+- Important alerts.
+
+## Teacher dashboard
+
+Display:
+- Assigned classes.
+- Assigned subjects.
+- Student attendance.
+- Upcoming examinations.
+- Assignments.
+- Pending results.
+- Timetable.
+
+## Parent dashboard
+
+Display:
+- Registered children.
+- Attendance summaries.
+- Academic results.
+- Outstanding fees.
+- Payment history.
+- Notifications.
+
+## Student dashboard
+
+Display:
+- Personal profile.
+- Class information.
+- Attendance.
+- Timetable.
+- Assignments.
+- Results.
+- Announcements.
+
+Provide interactive charts and useful filters.
+
+Do not expose information beyond the user's permissions.
+
+---
+
+# 11. PROFESSIONAL USER INTERFACE AND EXPERIENCE
+
+The system must have a modern, polished and professional UI/UX.
+
+Avoid outdated administrative interfaces and cluttered layouts.
+
+Use:
+- Consistent typography.
+- Modern navigation.
+- Clear page hierarchy.
+- Professional dashboard cards.
+- Well-designed tables.
+- Consistent buttons.
+- Search and filtering.
+- Clean forms.
+- Useful empty states.
+- Loading indicators.
+- Error notifications.
+- Confirmation dialogs.
+- Accessible colour contrast.
+
+The interface should feel like a premium commercial School ERP product.
+
+Provide:
+- Light mode.
+- Dark mode.
+- Consistent design tokens.
+- Customizable school branding.
+- Clear navigation for different user roles.
+
+Do not overcrowd dashboards.
+
+Use reusable components and consistent design patterns throughout the application.
+
+---
+
+# 12. FULL RESPONSIVE DESIGN AND DEVICE COMPATIBILITY
+
+THIS IS A NON-NEGOTIABLE REQUIREMENT.
+
+The entire application must be fully responsive and usable across different electronic devices.
+
+Support:
+
+### Mobile devices
+- Android smartphones.
+- iPhones.
+- Small-screen smartphones.
+- Large-screen smartphones.
+
+### Tablets
+- Android tablets.
+- iPads.
+- Other tablet devices.
+- Portrait and landscape orientations.
+
+### Computers
+- Windows laptops.
+- Windows desktops.
+- macOS computers.
+- Linux computers.
+- Chromebook devices.
+
+### Browsers
+Support modern versions of:
+- Google Chrome.
+- Microsoft Edge.
+- Mozilla Firefox.
+- Safari.
+
+The system must automatically adapt to different screen sizes.
+
+On mobile devices:
+- Navigation should use a suitable mobile menu.
+- Tables should remain usable without breaking the layout.
+- Forms must be comfortable to complete.
+- Buttons must have touch-friendly sizes.
+- Dialogs must fit the screen.
+- PDF previews must be usable.
+- Dashboards must rearrange properly.
+- No unnecessary horizontal scrolling.
+- Text must remain readable.
+
+On tablets:
+- Use layouts optimized for touch and available screen space.
+
+On desktops:
+- Use the available screen width effectively.
+- Maintain professional spacing and hierarchy.
+- Provide efficient administrative workflows.
+
+Test the application at multiple viewport widths, including 320px, 375px, 390px, 430px, 768px, 1024px, 1280px, 1440px and larger screens.
+
+Do not merely make the homepage responsive. Every page, module, form, table, dashboard, dialog and document preview must be responsive.
+
+## Progressive Web App
+
+Where appropriate, implement PWA capabilities:
+
+- Installable application.
+- Application manifest.
+- Suitable application icons.
+- Mobile-friendly experience.
+- Secure service worker.
+- Safe caching of non-sensitive application assets.
+
+Do not cache sensitive student, financial or authentication data insecurely.
+
+Only implement offline data entry where synchronization and conflict handling can be performed reliably.
+
+---
+
+# 13. SECURITY, PRIVACY AND DATA PROTECTION
+
+Security is a core requirement.
+
+Implement:
+
+1. Secure authentication.
+2. Strong password hashing.
+3. Appropriate password policies.
+4. Secure session management.
+5. Multi-factor authentication support where appropriate.
+6. Role-based authorization.
+7. Strict school-level data isolation.
+8. CSRF protection.
+9. XSS prevention.
+10. SQL injection prevention.
+11. Secure API authentication.
+12. Rate limiting.
+13. Secure password recovery.
+14. Secure file storage.
+15. Restricted document access.
+16. Audit logs.
+17. Database backups.
+18. Recovery procedures.
+19. Secure environment variable management.
+20. Protection against unauthorized privilege escalation.
+
+Protect children's personal information, parent information, staff records and financial data.
+
+Use data minimization and appropriate retention policies.
+
+Design the system with Ghana's Data Protection Act, 2012 (Act 843) in mind.
+
+Do not claim legal compliance without the necessary operational, organizational and legal assessments.
+
+Implement proper access logging and security monitoring.
+
+Never expose passwords, secret keys, database credentials or sensitive personal information in frontend code or public API responses.
+
+---
+
+# 14. AUDIT LOGGING AND ADMINISTRATIVE ACCOUNTABILITY
+
+Record important activities, including:
+
+- User login and logout events.
+- Failed login attempts.
+- Student registration.
+- Student profile modifications.
+- Fee creation.
+- Payment transactions.
+- Payment reversals.
+- Examination result changes.
+- Permission changes.
+- Module activation and deactivation.
+- Document generation.
+- Important administrative changes.
+
+Each audit record should include:
+
+- User.
+- School.
+- Action.
+- Affected record.
+- Timestamp.
+- Relevant change details.
+- Appropriate request metadata.
+
+Audit logs must be protected against unauthorized modification and deletion.
+
+Provide searchable audit logs for authorized administrators.
+
+---
+
+# 15. REPORTING, EXPORT AND PRINTING
+
+Provide a comprehensive reporting engine.
+
+Support:
+- PDF.
+- Excel.
+- CSV.
+- Printing.
+
+Reports should include:
+
+- Student registers.
+- Class lists.
+- Attendance reports.
+- Examination reports.
+- Academic performance reports.
+- Fee collection reports.
+- Outstanding fee reports.
+- Payment reports.
+- Staff reports.
+- Payroll reports.
+- Admission reports.
+- Inventory reports.
+- Library reports.
+- Transport reports.
+- Hostel reports.
+
+Allow filtering by:
+
+- Academic year.
+- Term.
+- Class.
+- Educational level.
+- Student.
+- Staff member.
+- Date range.
+- Payment category.
+- Other relevant parameters.
+
+All exports must enforce the same authorization and school isolation rules as normal application access.
+
+---
+
+# 16. SEARCH AND DATA MANAGEMENT
+
+Implement a centralized search experience.
+
+Allow authorized users to search for:
+
+- Students.
+- Parents.
+- Teachers.
+- Staff.
+- Classes.
+- Subjects.
+- Transactions.
+- Documents.
+- Admissions.
+
+Implement:
+- Pagination.
+- Filtering.
+- Sorting.
+- Search suggestions where appropriate.
+- Bulk actions with safeguards.
+- Import and export.
+- Duplicate detection.
+- Data validation.
+
+For imports, provide templates, validation reports and error feedback before committing records.
+
+---
+
+# 17. NOTIFICATIONS AND INTEGRATIONS
+
+Support configurable integrations for:
+
+- SMS.
+- Email.
+- Mobile Money.
+- Payment gateways.
+- File storage.
+- Other approved external services.
+
+Administrators should be able to configure provider credentials securely.
+
+Do not hardcode API keys.
+
+Implement integration error handling and logging.
+
+For payment integrations, verify transactions using trusted server-side provider verification or signed callbacks. Never assume a payment succeeded simply because the frontend reports success.
+
+Support configurable notifications for:
+
+- Admissions.
+- Fee reminders.
+- Payment confirmations.
+- Attendance.
+- Examination results.
+- School announcements.
+- Academic calendar events.
+
+---
+
+# 18. BACKUP, RECOVERY AND SYSTEM RELIABILITY
+
+Build reliable data management mechanisms.
+
+Include:
+- Scheduled database backups.
+- Backup status monitoring.
+- Backup retention policies.
+- Recovery procedures.
+- Database transaction management.
+- Error logging.
+- Application health checks.
+- API monitoring.
+- Proper exception handling.
+
+Test backup restoration, not just backup creation.
+
+The system must not lose important school information due to ordinary application errors.
+
+Implement safe migration procedures when modifying existing database structures.
+
+---
+
+# 19. SUBSCRIPTION AND COMMERCIAL MANAGEMENT
+
+Prepare the platform for commercial deployment to multiple schools.
+
+Provide a platform-level subscription management architecture.
+
+Support configurable plans such as:
+
+- Basic.
+- Standard.
+- Premium.
+- Enterprise.
+
+Allow the platform administrator to configure:
+
+- Subscription price.
+- Billing period.
+- Available modules.
+- User limits.
+- Student limits.
+- Storage limits.
+- Subscription expiry.
+- Trial periods.
+- School activation.
+- School suspension.
+- Subscription renewal.
+
+Do not hardcode pricing.
+
+Subscription restrictions must be enforced by the backend.
+
+Suspending a subscription must not delete the school's data.
+
+Keep subscription management separate from the school's academic and financial records.
+
+---
+
+# 20. ACCESSIBILITY AND USABILITY
+
+Make the application accessible and easy to use.
+
+Implement:
+- Semantic HTML.
+- Proper form labels.
+- Keyboard navigation.
+- Visible focus states.
+- Accessible modal dialogs.
+- Appropriate colour contrast.
+- Screen-reader-friendly controls.
+- Meaningful error messages.
+- Accessible charts and tables.
+
+Do not rely on colour alone to communicate important information.
+
+Make common tasks straightforward for school administrators, teachers and parents who may not be technically experienced.
+
+---
+
+# 21. DATABASE AND ARCHITECTURE QUALITY
+
+Use a clean and modular Django architecture.
+
+Separate application responsibilities into appropriate Django apps.
+
+Use:
+- Well-designed database models.
+- Proper foreign-key relationships.
+- Appropriate unique constraints.
+- Database indexes.
+- Database transactions.
+- Model validation.
+- Service layers where useful.
+- Reusable API serializers.
+- Appropriate viewsets and permissions.
+- Structured API responses.
+- Automated migrations.
+
+Use UUIDs or appropriately designed identifiers where beneficial.
+
+Do not create one enormous Django model for the entire application.
+
+Keep school-specific data relationships explicit and consistent.
+
+Implement a consistent API error-handling strategy.
+
+Document the API endpoints and major system modules.
+
+---
+
+# 22. TESTING AND QUALITY ASSURANCE
+
+Do not consider the system complete merely because pages render.
+
+Implement automated and manual testing.
+
+Test:
+
+### Authentication
+- Registration.
+- Login.
+- Logout.
+- Password recovery.
+- Unauthorized access.
+
+### Multi-school isolation
+- School A cannot access School B's records.
+- School B cannot access School A's records.
+- Parent access is restricted to linked children.
+- Teacher access is restricted to assigned responsibilities.
+
+### CRUD
+- Create.
+- Read.
+- Update.
+- Delete.
+- Validation.
+- Error handling.
+
+### Permissions
+- Every role has the correct access.
+- Disabled modules cannot be accessed through direct API requests.
+- Unauthorized operations are rejected.
+
+### Financial management
+- Payment creation.
+- Payment verification.
+- Receipts.
+- Reversals.
+- Refunds.
+- Balance calculations.
+
+### Documents
+- PDF generation.
+- Correct school logo.
+- Correct school details.
+- Correct student information.
+- Correct financial information.
+- Page numbering.
+- Printing layout.
+- Multi-page documents.
+
+### Responsiveness
+- Mobile phones.
+- Tablets.
+- Laptops.
+- Desktops.
+- Different orientations.
+
+### Reliability
+- Database migrations.
+- Backup restoration.
+- Error handling.
+- API failures.
+- Large data sets.
+
+Fix identified errors before considering the relevant feature complete.
+
+---
+
+# 23. IMPLEMENTATION AND DEVELOPMENT RULES
+
+Before making major changes:
+
+1. Inspect the existing project.
+2. Identify its frontend and backend architecture.
+3. Inspect existing database models.
+4. Inspect authentication and permissions.
+5. Inspect API endpoints.
+6. Identify implemented and incomplete modules.
+7. Identify existing bugs and architectural limitations.
+
+Preserve functional existing work wherever possible.
+
+Do not unnecessarily delete or replace working components.
+
+Do not create duplicate modules when an existing module can be properly extended.
+
+Implement changes incrementally.
+
+Keep frontend and backend integration consistent.
+
+Every feature must have real backend functionality.
+
+Do not use fake data as a substitute for production functionality.
+
+Do not leave important functions as TODO comments or placeholders.
+
+Do not claim a feature is complete until it has been implemented and tested.
+
+When external credentials are required, create a proper configuration interface and explain which credentials the administrator must supply.
+
+Provide appropriate database migrations whenever models change.
+
+Maintain readable, documented and maintainable code.
+
+---
+
+# 24. FINAL ACCEPTANCE CRITERIA
+
+The completed School ERP must satisfy all the following conditions:
+
+1. Different categories of Ghanaian schools can register.
+2. Schools can select multiple educational levels.
+3. The system adapts to the selected school structure.
+4. Each school operates independently.
+5. Each school can configure its own modules.
+6. Administrators can control individual staff, student and parent permissions.
+7. Every applicable module has functional CRUD operations.
+8. Backend authorization is properly enforced.
+9. School data is securely isolated.
+10. PDF documents use the correct school branding and information.
+11. Admission letters, report cards, receipts and other official documents look professional.
+12. The application works on Android, iOS, tablets, laptops and desktop computers.
+13. Every page and module is responsive.
+14. The financial system maintains reliable transaction records.
+15. Important administrative activities are audited.
+16. Data backup and recovery mechanisms work.
+17. Reports and exports are functional.
+18. All important workflows are tested.
+19. The system can support future expansion.
+20. No critical module is merely a visual placeholder.
+
+# FINAL INSTRUCTION
+
+Build this as a complete, professional, secure, modern and commercially deployable Multi-School Management System for Ghana.
+
+Prioritize functionality, security, reliability, maintainability, user experience and proper database architecture.
+
+Do not sacrifice backend correctness for frontend appearance.
+
+Do not sacrifice security for convenience.
+
+Do not sacrifice mobile responsiveness for desktop design.
+
+Do not assume all schools have the same educational structure.
+
+The final application should be sufficiently flexible to serve a small creche, a nursery, a primary school, a JHS institution or a complete basic school operating from creche through JHS.
+
+Implement the complete system in a structured manner, verify each major module and ensure that all components work together as one integrated School ERP platform.

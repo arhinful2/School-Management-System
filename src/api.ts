@@ -1,0 +1,716 @@
+import type {
+  AdmissionEnquiry,
+  AnalyticsSummary,
+  AnnouncementItem,
+  AttendanceRecord,
+  AttendanceReportRow,
+  AttendanceStatus,
+  AuditLogEntry,
+  AuthUser,
+  ClassResultsResponse,
+  ClassSubjectMappingItem,
+  Course,
+  EducationLevelKey,
+  ExamScheduleItem,
+  ExpenseRecord,
+  FeeDeletionLog,
+  FeeInvoice,
+  FeeStructure,
+  FinanceSummary,
+  GlobalSearchResults,
+  GradeRecord,
+  GradingScaleBand,
+  HostelAllocation,
+  HostelRoom,
+  HomeworkItem,
+  HomeworkSubmission,
+  IdCardDesign,
+  IntegrationsStatus,
+  InventoryItem,
+  LibraryBook,
+  LibraryLoan,
+  ModuleKey,
+  NotificationLogItem,
+  OverviewData,
+  PayrollRecord,
+  PermissionMatrix,
+  PortalUserRecord,
+  QrScanResult,
+  School,
+  SchoolClass,
+  SchoolDocument,
+  SchoolRole,
+  SecurityStatus,
+  SessionReportResponse,
+  Student,
+  StudentDossier,
+  Teacher,
+  TeacherProfile,
+  TerminalReportData,
+  TimetableEntry,
+  TransportAssignment,
+  TransportRoute,
+  UserAccountStatus,
+  UserRole,
+} from './types';
+import {
+  clearCachedEncryptionKey,
+  encryptSensitivePayload,
+  isWebCryptoAvailable,
+} from './utils/crypto';
+
+// In-memory session token only (never persisted to localStorage/sessionStorage)
+let authToken: string | null = null;
+
+export function setAuthToken(token: string | null) {
+  authToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return authToken;
+}
+
+async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (authToken) {
+    headers['Authorization'] = `Bearer ${authToken}`;
+  }
+  const res = await fetch(url, {
+    ...options,
+    headers: {
+      ...headers,
+      ...(options?.headers as Record<string, string> | undefined),
+    },
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+async function encryptedRequest<T>(
+  url: string,
+  method: 'POST' | 'PUT' | 'PATCH',
+  payload: unknown
+): Promise<T> {
+  if (!isWebCryptoAvailable()) {
+    return request<T>(url, {
+      method,
+      body: JSON.stringify(payload ?? {}),
+    });
+  }
+  const sendEncrypted = async () => {
+    const envelope = await encryptSensitivePayload(payload ?? {}, method, url);
+    return request<T>(url, {
+      method,
+      headers: {
+        'X-Payload-Encrypted': '1',
+      },
+      body: JSON.stringify(envelope),
+    });
+  };
+  try {
+    return await sendEncrypted();
+  } catch (err) {
+    // Retry once with refreshed server ECDH public key if server restarted/rotated keys
+    if (err instanceof Error && err.message.toLowerCase().includes('decrypt')) {
+      clearCachedEncryptionKey();
+      return await sendEncrypted();
+    }
+    throw err;
+  }
+}
+
+export const api = {
+  // Auth, School Registration & Password Recovery
+  sendSignupOtp: (payload: { email: string; school_name?: string }) =>
+    request<{
+      sent: boolean;
+      email: string;
+      expiresInMinutes: number;
+      provider: string;
+      delivered: boolean;
+      message: string;
+      demo_otp_code?: string;
+    }>('/api/auth/send-signup-otp', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  verifySignupOtp: (payload: { email: string; otp_code: string }) =>
+    request<{ verified: boolean; email: string; verification_token: string }>('/api/auth/verify-signup-otp', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  registerSchool: (payload: {
+    school_name: string;
+    district: string;
+    phone: string;
+    email: string;
+    password: string;
+    full_name: string;
+    plan: string;
+    educational_levels: EducationLevelKey[];
+    enabled_modules?: Partial<Record<ModuleKey, boolean>>;
+    otp_verification_token?: string;
+  }) =>
+    request<{ token: string; user: AuthUser; school: School }>('/api/auth/register-school', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  login: (payload: { role: UserRole; identifier: string; password: string; school_slug?: string }) =>
+    request<{ token: string; user: AuthUser; school: School }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  demoLogin: (role: UserRole, staff_type?: string, role_slug?: string) =>
+    request<{ token: string; user: AuthUser; school: School }>('/api/auth/demo-session', {
+      method: 'POST',
+      body: JSON.stringify({ role, staff_type, role_slug }),
+    }),
+
+  requestPasswordReset: (payload: { email: string; school_slug?: string }) =>
+    request<{ requested: boolean; message: string; demo_reset_code?: string }>('/api/auth/request-reset', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  resetPassword: (payload: { email: string; reset_code: string; new_password: string }) =>
+    request<{ reset: boolean }>('/api/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getMe: () => request<{ user: AuthUser; school: School }>('/api/auth/me'),
+  getSecurityStatus: () => request<SecurityStatus>('/api/security/status'),
+  changePassword: (payload: { current_password: string; new_password: string }) =>
+    encryptedRequest<{ changed: boolean }>('/api/auth/change-password', 'POST', payload),
+
+  // Overview & Notifications
+  getOverview: () => request<OverviewData>('/api/overview'),
+  dismissNotification: (key: string) =>
+    request<{ dismissed: boolean; key: string }>('/api/notifications/dismiss', {
+      method: 'POST',
+      body: JSON.stringify({ key }),
+    }),
+  restoreNotifications: () =>
+    request<{ restored: boolean }>('/api/notifications/restore', { method: 'POST' }),
+  createDeadline: (payload: { title: string; due_date: string; description: string }) =>
+    request<{ id: number; title: string; due_date: string; description: string }>('/api/deadlines', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  globalSearch: (q: string) =>
+    request<GlobalSearchResults>(`/api/search?q=${encodeURIComponent(q)}`),
+
+  // Ghana Educational Levels & Active Classes
+  getClasses: (includeInactive = false) =>
+    request<SchoolClass[]>(`/api/classes${includeInactive ? '?all=1' : ''}`),
+  createClass: (payload: {
+    level_key: EducationLevelKey;
+    name: string;
+    section?: string;
+    capacity?: number;
+    class_teacher_id?: number | null;
+  }) => request<SchoolClass>('/api/classes', { method: 'POST', body: JSON.stringify(payload) }),
+  updateClass: (
+    id: number,
+    payload: {
+      name: string;
+      section?: string;
+      capacity?: number;
+      class_teacher_id?: number | null;
+      is_active?: number;
+    }
+  ) => request<SchoolClass>(`/api/classes/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+
+  // Students, Admissions & Promotion (with controlled Archive & Restore)
+  getStudents: (params?: { q?: string; grade?: string; status?: string; archived?: boolean }) => {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set('q', params.q);
+    if (params?.grade) sp.set('grade', params.grade);
+    if (params?.status) sp.set('status', params.status);
+    if (params?.archived) sp.set('archived', '1');
+    const qs = sp.toString();
+    return request<Student[]>(`/api/students${qs ? `?${qs}` : ''}`);
+  },
+  getStudentDossier: (id: number) => request<StudentDossier>(`/api/students/${id}/dossier`),
+  createStudent: (payload: Partial<Student> & { portal_password?: string }) =>
+    encryptedRequest<Student>('/api/students', 'POST', payload),
+  updateStudent: (id: number, payload: Partial<Student>) =>
+    encryptedRequest<Student>(`/api/students/${id}`, 'PUT', payload),
+  deleteStudent: (id: number) =>
+    request<{ deleted: boolean; archived?: boolean }>(`/api/students/${id}`, { method: 'DELETE' }),
+  restoreStudent: (id: number) =>
+    request<{ restored: boolean }>(`/api/students/${id}/restore`, { method: 'POST' }),
+  promoteStudents: (payload: { student_ids: number[]; target_grade: string; target_section?: string }) =>
+    encryptedRequest<{ promoted: number }>('/api/students/promote', 'POST', payload),
+
+  // Enquiries
+  getEnquiries: () => request<AdmissionEnquiry[]>('/api/enquiries'),
+  lookupEnquiry: (enquiryNo: string) =>
+    request<AdmissionEnquiry>(`/api/enquiries/lookup?enquiry_no=${encodeURIComponent(enquiryNo)}`),
+  createEnquiry: (payload: Partial<AdmissionEnquiry>) =>
+    request<AdmissionEnquiry>('/api/enquiries', { method: 'POST', body: JSON.stringify(payload) }),
+  updateEnquiryStatus: (id: number, status: string) =>
+    request<AdmissionEnquiry>(`/api/enquiries/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+
+  // Teachers / Staff & Payroll
+  getTeachers: (params?: { q?: string; department?: string; staff_type?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set('q', params.q);
+    if (params?.department) sp.set('department', params.department);
+    if (params?.staff_type) sp.set('staff_type', params.staff_type);
+    const qs = sp.toString();
+    return request<Teacher[]>(`/api/teachers${qs ? `?${qs}` : ''}`);
+  },
+  getTeacherProfile: (id: number) => request<TeacherProfile>(`/api/teachers/${id}/profile`),
+  createTeacher: (payload: Partial<Teacher>) =>
+    encryptedRequest<Teacher>('/api/teachers', 'POST', payload),
+  updateTeacher: (id: number, payload: Partial<Teacher>) =>
+    encryptedRequest<Teacher>(`/api/teachers/${id}`, 'PUT', payload),
+  deleteTeacher: (id: number) =>
+    request<{ deleted: boolean }>(`/api/teachers/${id}`, { method: 'DELETE' }),
+
+  getPayroll: (month: string) => request<PayrollRecord[]>(`/api/payroll?month=${encodeURIComponent(month)}`),
+  generatePayroll: (pay_month: string) =>
+    encryptedRequest<{ generated: number; month: string }>('/api/payroll/generate', 'POST', { pay_month }),
+  paySalary: (id: number) =>
+    encryptedRequest<PayrollRecord>(`/api/payroll/${id}/pay`, 'PATCH', {}),
+
+  // Courses
+  getCourses: () => request<Course[]>('/api/courses'),
+  createCourse: (payload: Partial<Course>) =>
+    request<Course>('/api/courses', { method: 'POST', body: JSON.stringify(payload) }),
+  updateCourse: (id: number, payload: Partial<Course>) =>
+    request<Course>(`/api/courses/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteCourse: (id: number) =>
+    request<{ deleted: boolean }>(`/api/courses/${id}`, { method: 'DELETE' }),
+
+  getCourseEnrollments: (courseId: number) =>
+    request<Student[]>(`/api/courses/${courseId}/enrollments`),
+  enrollStudentInCourse: (courseId: number, studentId: number) =>
+    request<{ enrolled: boolean }>(`/api/courses/${courseId}/enrollments`, {
+      method: 'POST',
+      body: JSON.stringify({ student_id: studentId }),
+    }),
+  unenrollStudentFromCourse: (courseId: number, studentId: number) =>
+    request<{ removed: boolean }>(`/api/courses/${courseId}/enrollments/${studentId}`, {
+      method: 'DELETE',
+    }),
+
+  // Attendance & QR Scan
+  getAttendance: (courseId: number, date: string) =>
+    request<AttendanceRecord[]>(`/api/attendance?course_id=${courseId}&date=${encodeURIComponent(date)}`),
+  saveAttendanceBulk: (
+    courseId: number,
+    date: string,
+    records: Array<{ student_id: number; status: AttendanceStatus; remarks?: string }>
+  ) =>
+    request<{ saved: number }>('/api/attendance/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ course_id: courseId, date, records }),
+    }),
+  scanAttendanceQr: (courseId: number, date: string, qrPayload: string, enrollIfMissing = false) =>
+    request<QrScanResult>('/api/attendance/scan', {
+      method: 'POST',
+      body: JSON.stringify({
+        course_id: courseId,
+        date,
+        qr_payload: qrPayload,
+        enroll_if_missing: enrollIfMissing,
+      }),
+    }),
+
+  // Marks & Terminal Report Sheet
+  getGrades: (params?: { course_id?: number; term?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.course_id) sp.set('course_id', String(params.course_id));
+    if (params?.term) sp.set('term', params.term);
+    const qs = sp.toString();
+    return request<GradeRecord[]>(`/api/grades${qs ? `?${qs}` : ''}`);
+  },
+  createGrade: (payload: {
+    student_id: number;
+    course_id: number;
+    assessment_name: string;
+    term: string;
+    class_score?: number;
+    exam_score?: number;
+    score?: number;
+    max_score?: number;
+  }) => request<GradeRecord>('/api/grades', { method: 'POST', body: JSON.stringify(payload) }),
+  updateGrade: (
+    id: number,
+    payload: {
+      assessment_name: string;
+      term: string;
+      class_score?: number;
+      exam_score?: number;
+      score?: number;
+      max_score?: number;
+    }
+  ) => request<GradeRecord>(`/api/grades/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteGrade: (id: number) =>
+    request<{ deleted: boolean; archived?: boolean }>(`/api/grades/${id}`, { method: 'DELETE' }),
+
+  getTerminalReport: (studentId: number, term: string) =>
+    request<TerminalReportData>(
+      `/api/terminal-report?student_id=${studentId}&term=${encodeURIComponent(term)}`
+    ),
+  getBulkTerminalReports: (gradeLevel: string, term: string) =>
+    request<{
+      school: School;
+      grade_level: string;
+      term: string;
+      gradingScale: GradingScaleBand[];
+      reports: TerminalReportData[];
+    }>(
+      `/api/terminal-report/bulk?grade_level=${encodeURIComponent(gradeLevel)}&term=${encodeURIComponent(term)}`
+    ),
+  updateTerminalReportMeta: (payload: {
+    student_id: number;
+    term: string;
+    conduct: string;
+    attitude: string;
+    interest: string;
+    teacher_remarks: string;
+    promoted_to: string;
+  }) =>
+    request<{ saved: boolean }>('/api/terminal-report/meta', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  // Attendance Report, Class Results, Exam Schedules, Class-Subject Mapping & Session Report
+  getAttendanceReport: (params?: { from?: string; to?: string; grade_level?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.from) sp.set('from', params.from);
+    if (params?.to) sp.set('to', params.to);
+    if (params?.grade_level && params.grade_level !== 'All') sp.set('grade_level', params.grade_level);
+    const qs = sp.toString();
+    return request<AttendanceReportRow[]>(`/api/attendance/report${qs ? `?${qs}` : ''}`);
+  },
+  getClassResults: (gradeLevel: string, term: string) =>
+    request<ClassResultsResponse>(
+      `/api/class-results?grade_level=${encodeURIComponent(gradeLevel)}&term=${encodeURIComponent(term)}`
+    ),
+  getExamSchedules: (params?: { term?: string; class_name?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.term) sp.set('term', params.term);
+    if (params?.class_name && params.class_name !== 'All') sp.set('class_name', params.class_name);
+    const qs = sp.toString();
+    return request<ExamScheduleItem[]>(`/api/exam-schedules${qs ? `?${qs}` : ''}`);
+  },
+  createExamSchedule: (payload: Partial<ExamScheduleItem>) =>
+    request<ExamScheduleItem>('/api/exam-schedules', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteExamSchedule: (id: number) =>
+    request<{ deleted: boolean }>(`/api/exam-schedules/${id}`, { method: 'DELETE' }),
+  getClassSubjectMaps: (className?: string) => {
+    const qs = className && className !== 'All' ? `?class_name=${encodeURIComponent(className)}` : '';
+    return request<ClassSubjectMappingItem[]>(`/api/class-subject-maps${qs}`);
+  },
+  saveClassSubjectMap: (payload: {
+    class_name: string;
+    course_id: number;
+    teacher_id?: number | null;
+    is_mandatory?: boolean;
+  }) => request<ClassSubjectMappingItem>('/api/class-subject-maps', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteClassSubjectMap: (id: number) =>
+    request<{ deleted: boolean }>(`/api/class-subject-maps/${id}`, { method: 'DELETE' }),
+  getSessionReport: (term?: string) => {
+    const qs = term ? `?term=${encodeURIComponent(term)}` : '';
+    return request<SessionReportResponse>(`/api/reports/session${qs}`);
+  },
+
+  // Fees, Fee Structures, Deletion Audit Logs, WhatsApp Reminders & Expenses
+  getFeeStructures: () => request<FeeStructure[]>('/api/fee-structures'),
+  createFeeStructure: (payload: Partial<FeeStructure>) =>
+    request<FeeStructure>('/api/fee-structures', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteFeeStructure: (id: number) =>
+    request<{ deleted: boolean }>(`/api/fee-structures/${id}`, { method: 'DELETE' }),
+
+  getInvoices: (status?: string) => {
+    const qs = status && status !== 'All' ? `?status=${encodeURIComponent(status)}` : '';
+    return request<FeeInvoice[]>(`/api/invoices${qs}`);
+  },
+  createInvoice: (payload: {
+    student_id: number;
+    description: string;
+    amount: number;
+    due_date: string;
+    status: string;
+  }) => request<FeeInvoice>('/api/invoices', { method: 'POST', body: JSON.stringify(payload) }),
+  payInvoice: (id: number) =>
+    request<FeeInvoice>(`/api/invoices/${id}/pay`, { method: 'PATCH' }),
+  deleteInvoice: (id: number, reason = 'Administrative void') =>
+    request<{ deleted: boolean; voided?: boolean }>(`/api/invoices/${id}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ reason }),
+    }),
+  getFeeDeletionLogs: () => request<FeeDeletionLog[]>('/api/fee-deletion-logs'),
+  sendWhatsAppFeeReminder: (payload: { invoice_id: number; custom_message?: string }) =>
+    request<{ logged: boolean; whatsapp_url: string; message_preview: string; log: NotificationLogItem }>(
+      '/api/invoices/whatsapp-reminder',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  getExpenses: () => request<ExpenseRecord[]>('/api/expenses'),
+  createExpense: (payload: Partial<ExpenseRecord>) =>
+    request<ExpenseRecord>('/api/expenses', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteExpense: (id: number) =>
+    request<{ deleted: boolean; archived?: boolean }>(`/api/expenses/${id}`, { method: 'DELETE' }),
+  getFinanceSummary: () => request<FinanceSummary>('/api/finance/summary'),
+
+  // Timetable & Homework
+  getTimetables: (className?: string) => {
+    const qs = className && className !== 'All' ? `?class_name=${encodeURIComponent(className)}` : '';
+    return request<TimetableEntry[]>(`/api/timetables${qs}`);
+  },
+  createTimetable: (payload: {
+    day_of_week: string;
+    period_label: string;
+    start_time: string;
+    end_time: string;
+    class_name: string;
+    course_id?: number | null;
+    teacher_id?: number | null;
+    room?: string;
+  }) => request<TimetableEntry>('/api/timetables', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteTimetable: (id: number) =>
+    request<{ deleted: boolean }>(`/api/timetables/${id}`, { method: 'DELETE' }),
+
+  getHomework: () => request<HomeworkItem[]>('/api/homework'),
+  createHomework: (payload: {
+    title: string;
+    description?: string;
+    class_name: string;
+    course_id?: number | null;
+    teacher_id?: number | null;
+    due_date: string;
+    max_points?: number;
+  }) => request<HomeworkItem>('/api/homework', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteHomework: (id: number) =>
+    request<{ deleted: boolean }>(`/api/homework/${id}`, { method: 'DELETE' }),
+  getHomeworkSubmissions: (homeworkId: number) =>
+    request<HomeworkSubmission[]>(`/api/homework/${homeworkId}/submissions`),
+  submitHomework: (homeworkId: number, payload: { student_id?: number; submission_text: string }) =>
+    request<{ submitted: boolean }>(`/api/homework/${homeworkId}/submissions`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  gradeHomeworkSubmission: (submissionId: number, payload: { score: number; feedback: string }) =>
+    request<{ graded: boolean }>(`/api/homework/submissions/${submissionId}/grade`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  // Campus Operations: Library, Transport, Hostel, Inventory
+  getLibraryBooks: () => request<LibraryBook[]>('/api/library/books'),
+  createLibraryBook: (payload: Partial<LibraryBook>) =>
+    request<LibraryBook>('/api/library/books', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteLibraryBook: (id: number) =>
+    request<{ deleted: boolean }>(`/api/library/books/${id}`, { method: 'DELETE' }),
+  getLibraryLoans: () => request<LibraryLoan[]>('/api/library/loans'),
+  issueLibraryLoan: (payload: { book_id: number; student_id: number; due_date: string }) =>
+    request<LibraryLoan>('/api/library/loans', { method: 'POST', body: JSON.stringify(payload) }),
+  returnLibraryLoan: (id: number) =>
+    request<{ returned: boolean }>(`/api/library/loans/${id}/return`, { method: 'PATCH' }),
+
+  getTransportRoutes: () => request<TransportRoute[]>('/api/transport/routes'),
+  createTransportRoute: (payload: Partial<TransportRoute>) =>
+    request<TransportRoute>('/api/transport/routes', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteTransportRoute: (id: number) =>
+    request<{ deleted: boolean }>(`/api/transport/routes/${id}`, { method: 'DELETE' }),
+  getTransportAssignments: () => request<TransportAssignment[]>('/api/transport/assignments'),
+  assignTransport: (payload: { route_id: number; student_id: number; pickup_stop: string }) =>
+    request<{ assigned: boolean }>('/api/transport/assignments', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteTransportAssignment: (id: number) =>
+    request<{ deleted: boolean }>(`/api/transport/assignments/${id}`, { method: 'DELETE' }),
+
+  getHostelRooms: () => request<HostelRoom[]>('/api/hostel/rooms'),
+  createHostelRoom: (payload: Partial<HostelRoom>) =>
+    request<HostelRoom>('/api/hostel/rooms', { method: 'POST', body: JSON.stringify(payload) }),
+  getHostelAllocations: () => request<HostelAllocation[]>('/api/hostel/allocations'),
+  allocateHostel: (payload: { room_id: number; student_id: number; bed_no: string }) =>
+    request<{ allocated: boolean }>('/api/hostel/allocations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteHostelAllocation: (id: number) =>
+    request<{ deleted: boolean }>(`/api/hostel/allocations/${id}`, { method: 'DELETE' }),
+
+  getInventoryItems: () => request<InventoryItem[]>('/api/inventory'),
+  createInventoryItem: (payload: Partial<InventoryItem>) =>
+    request<InventoryItem>('/api/inventory', { method: 'POST', body: JSON.stringify(payload) }),
+  updateInventoryQuantity: (id: number, quantity: number) =>
+    request<InventoryItem>(`/api/inventory/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ quantity }),
+    }),
+  deleteInventoryItem: (id: number) =>
+    request<{ deleted: boolean }>(`/api/inventory/${id}`, { method: 'DELETE' }),
+
+  // Communications, Notification Logs, Documents & Analytics
+  getAnnouncements: () => request<AnnouncementItem[]>('/api/announcements'),
+  createAnnouncement: (payload: { title: string; audience: string; channel: string; body: string }) =>
+    request<AnnouncementItem>('/api/announcements', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteAnnouncement: (id: number) =>
+    request<{ deleted: boolean }>(`/api/announcements/${id}`, { method: 'DELETE' }),
+
+  getNotificationLogs: () => request<NotificationLogItem[]>('/api/notification-logs'),
+  sendNotificationLog: (payload: {
+    recipient?: string;
+    channel: 'SMS' | 'Email';
+    subject: string;
+    message: string;
+    target_group?: 'individual' | 'teaching_staff' | 'non_teaching_staff' | 'all_staff' | 'students' | 'parents';
+  }) =>
+    request<NotificationLogItem>('/api/notification-logs', { method: 'POST', body: JSON.stringify(payload) }),
+
+  getDocuments: () => request<SchoolDocument[]>('/api/documents'),
+  uploadDocument: (payload: {
+    title: string;
+    category: string;
+    target_role: string;
+    file_name: string;
+    mime_type: string;
+    content_base64: string;
+  }) => request<SchoolDocument>('/api/documents', { method: 'POST', body: JSON.stringify(payload) }),
+  downloadDocument: async (id: number, fileName: string) => {
+    const headers: Record<string, string> = {};
+    if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+    const res = await fetch(`/api/documents/${id}/download`, { headers });
+    if (!res.ok) {
+      let msg = `Download failed (${res.status})`;
+      try {
+        const err = await res.json();
+        if (err?.error) msg = err.error;
+      } catch {
+        // fallback message
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+  deleteDocument: (id: number) =>
+    request<{ deleted: boolean }>(`/api/documents/${id}`, { method: 'DELETE' }),
+
+  getAnalyticsSummary: () => request<AnalyticsSummary>('/api/analytics/summary'),
+
+  // Governance: School Settings, ID Card Design, Cloud Integrations, Grading Scale, Levels, Modules, Roles, Users, Audit Logs & Backup
+  getSchoolSettings: () => request<School>('/api/school/settings'),
+  updateSchoolSettings: (payload: Partial<School>) =>
+    request<School>('/api/school/settings', { method: 'PUT', body: JSON.stringify(payload) }),
+  updateIdCardDesign: (payload: IdCardDesign) =>
+    request<School>('/api/school/id-card-design', { method: 'PUT', body: JSON.stringify(payload) }),
+  getIntegrationsStatus: () => request<IntegrationsStatus>('/api/integrations/status'),
+  updateIntegrationsConfig: (payload: { r2_folder_prefix: string; email_sender_name: string }) =>
+    request<School>('/api/integrations/config', { method: 'PUT', body: JSON.stringify(payload) }),
+  sendTestBrandedEmail: (to: string) =>
+    request<{
+      delivered: boolean;
+      provider: string;
+      previewHtml: string;
+      error?: string;
+    }>('/api/integrations/test-email', { method: 'POST', body: JSON.stringify({ to }) }),
+  uploadStorageAsset: (payload: {
+    data_url: string;
+    category: 'students' | 'staff' | 'branding' | 'documents';
+    file_name?: string;
+  }) =>
+    request<{ url: string; key: string | null; storageProvider: 'cloudflare-r2' | 'inline-preview' }>(
+      '/api/storage/upload',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  getGradingScale: () => request<GradingScaleBand[]>('/api/school/grading-scale'),
+  updateGradingScale: (bands: GradingScaleBand[]) =>
+    request<GradingScaleBand[]>('/api/school/grading-scale', {
+      method: 'PUT',
+      body: JSON.stringify({ bands }),
+    }),
+  updateSchoolLevels: (educational_levels: EducationLevelKey[]) =>
+    request<School>('/api/school/levels', {
+      method: 'PUT',
+      body: JSON.stringify({ educational_levels }),
+    }),
+  updateSchoolModule: (module_key: ModuleKey, enabled: boolean) =>
+    request<School>('/api/school/modules', {
+      method: 'PUT',
+      body: JSON.stringify({ module_key, enabled }),
+    }),
+
+  getRoles: () => request<SchoolRole[]>('/api/school/roles'),
+  createRole: (payload: {
+    name: string;
+    base_type: UserRole;
+    staff_type: string;
+    description: string;
+    permissions: PermissionMatrix;
+  }) => request<SchoolRole>('/api/school/roles', { method: 'POST', body: JSON.stringify(payload) }),
+  updateRole: (
+    id: number,
+    payload: { name: string; description: string; permissions: PermissionMatrix }
+  ) => request<SchoolRole>(`/api/school/roles/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteRole: (id: number) =>
+    request<{ deleted: boolean }>(`/api/school/roles/${id}`, { method: 'DELETE' }),
+
+  getPortalUsers: () => request<PortalUserRecord[]>('/api/school/users'),
+  createPortalUser: (payload: {
+    email: string;
+    password: string;
+    role: UserRole;
+    role_slug?: string;
+    custom_role_id?: number | null;
+    staff_type: string;
+    full_name: string;
+    identifier_code: string;
+    linked_student_id?: number | null;
+    linked_student_ids?: number[];
+  }) => encryptedRequest<{ id: number; created: boolean }>('/api/school/users', 'POST', payload),
+  updatePortalUser: (
+    id: number,
+    payload: {
+      status?: UserAccountStatus;
+      role_slug?: string;
+      custom_role_id?: number | null;
+      permission_overrides?: PortalUserRecord['permission_overrides'];
+      linked_student_ids?: number[];
+      unlock?: boolean;
+    }
+  ) => encryptedRequest<{ updated: boolean }>(`/api/school/users/${id}`, 'PATCH', payload),
+  deletePortalUser: (id: number) =>
+    request<{ deleted: boolean }>(`/api/school/users/${id}`, { method: 'DELETE' }),
+
+  getAuditLogs: (params?: { module_key?: string; q?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.module_key && params.module_key !== 'All') sp.set('module_key', params.module_key);
+    if (params?.q) sp.set('q', params.q);
+    const qs = sp.toString();
+    return request<AuditLogEntry[]>(`/api/audit-logs${qs ? `?${qs}` : ''}`);
+  },
+  exportBackup: () => request<Record<string, unknown>>('/api/admin/backup'),
+  restoreBackup: (payload: Record<string, unknown>) =>
+    request<{ restored: boolean; school: School }>('/api/admin/restore', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+};

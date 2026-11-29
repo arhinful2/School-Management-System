@@ -1,0 +1,6 @@
+{
+  "name": "Northbridge Academy — School Management System",
+  "description": "Full-stack school management system for student enrollment, faculty directory, course scheduling, daily attendance, gradebook, and tuition ledger, paired with a complete Python Django backend.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
