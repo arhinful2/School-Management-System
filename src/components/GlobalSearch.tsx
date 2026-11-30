@@ -3,6 +3,7 @@ import { BookOpen, GraduationCap, Search, Users, X } from 'lucide-react';
 import { api } from '../api';
 import type { GlobalSearchResults } from '../types';
 import { Avatar } from './Avatar';
+import { useTranslation } from '../i18n';
 
 export type SearchSelection =
   | { type: 'student'; id: number; label: string }
@@ -14,6 +15,7 @@ interface GlobalSearchProps {
 }
 
 export function GlobalSearch({ onSelectResult }: GlobalSearchProps) {
+  const { t } = useTranslation();
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -171,7 +173,7 @@ export function GlobalSearch({ onSelectResult }: GlobalSearchProps) {
             setOpen(true);
           }}
           onKeyDown={handleKeyDown}
-          placeholder="Search students, faculty, or courses by name or ID..."
+          placeholder={t('ui.searchPlaceholder')}
           aria-label="Global search for students, faculty, or courses"
           aria-expanded={showDropdown}
           aria-autocomplete="list"

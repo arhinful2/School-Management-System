@@ -34,6 +34,7 @@ import type { NotificationCategory, NotificationItem, OverviewData } from '../ty
 import { formatCurrency as formatGhsCurrency } from '../utils/format';
 import type { NavSection } from './Sidebar';
 import { Modal } from './Modal';
+import { useTranslation } from '../i18n';
 
 interface OverviewViewProps {
   data: OverviewData | null;
@@ -65,6 +66,7 @@ export function OverviewView({
   canCreateDeadline,
   allowedSections,
 }: OverviewViewProps) {
+  const { t } = useTranslation();
   const allowDeadline = canCreateDeadline ?? !readOnly;
   const canOpenSection = (s: NavSection) => !allowedSections || allowedSections.has(s);
   const [alertFilter, setAlertFilter] = useState<'all' | NotificationCategory>('all');
@@ -297,7 +299,7 @@ export function OverviewView({
       {/* Primary 4-column metric grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 bg-white border border-slate-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
         <div className="p-5">
-          <p className="text-xs font-medium text-slate-500">Enrolled Students</p>
+          <p className="text-xs font-medium text-slate-500">{t('overview.totalStudents')}</p>
           <p className="mt-2 text-2xl font-display font-semibold text-slate-900 tabular-nums">
             {metrics.activeStudents}
             <span className="ml-1.5 text-xs font-normal text-slate-500">
@@ -310,7 +312,7 @@ export function OverviewView({
         </div>
 
         <div className="p-5">
-          <p className="text-xs font-medium text-slate-500">Today&apos;s Attendance</p>
+          <p className="text-xs font-medium text-slate-500">{t('overview.todayAttendance')}</p>
           <p className="mt-2 text-2xl font-display font-semibold text-[#047857] tabular-nums">
             {metrics.todayAttendanceRate.toFixed(1)}%
           </p>
@@ -320,7 +322,7 @@ export function OverviewView({
         </div>
 
         <div className="p-5">
-          <p className="text-xs font-medium text-slate-500">Academic Average</p>
+          <p className="text-xs font-medium text-slate-500">{t('overview.honorRoll')}</p>
           <p className="mt-2 text-2xl font-display font-semibold text-slate-900 tabular-nums">
             {gradeSummary.averagePercent.toFixed(1)}%
           </p>
@@ -330,7 +332,7 @@ export function OverviewView({
         </div>
 
         <div className="p-5">
-          <p className="text-xs font-medium text-slate-500">Fee Collection</p>
+          <p className="text-xs font-medium text-slate-500">{t('overview.feeCollection')}</p>
           <p className="mt-2 text-2xl font-display font-semibold text-slate-900 tabular-nums">
             {metrics.feeCollectionRate.toFixed(1)}%
           </p>

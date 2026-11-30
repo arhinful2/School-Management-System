@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import {
   ALL_MODULE_KEYS,
   BUILT_IN_ROLES,
@@ -60,6 +61,7 @@ interface ResolvedAuthContext {
   staffType: string;
   fullName: string;
   email: string;
+  avatar_url: string;
   linkedStudentId: number | null;
   linkedStudentIds: number[];
   permissions: PermissionMatrix;
@@ -69,6 +71,105 @@ interface ResolvedAuthContext {
 
 interface AuthedRequest extends Request {
   auth?: ResolvedAuthContext;
+}
+
+const SESSION_COOKIE_NAME = 'sirbus_session';
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+
+function isSecureRequest(req: Request): boolean {
+  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return req.secure || proto.includes('https');
+}
+
+function setSessionCookie(req: Request, res: Response, token: string) {
+  const secure = isSecureRequest(req);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'HttpOnly',
+    'Path=/',
+    `Max-Age=${60 * 60 * 24 * 7}`,
+    secure ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax',
+  ];
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response) {
+  const secure = isSecureRequest(req);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'HttpOnly',
+    'Path=/',
+    'Max-Age=0',
+    secure ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax',
+  ];
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function isValidAvatarInput(url: string): boolean {
+  if (!url) return true;
+  if (url.length > 2_500_000) return false;
+  if (url.startsWith('/api/') || url.startsWith('https://') || url.startsWith('http://')) {
+    return true;
+  }
+  return /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(url);
+}
+
+function resolveUserAvatar(userRow: {
+  school_id: number;
+  role: UserRole;
+  email: string;
+  identifier_code?: string;
+  linked_student_id?: number | null;
+  avatar_url?: string;
+}): string {
+  if (userRow.avatar_url && userRow.avatar_url.trim()) {
+    return userRow.avatar_url.trim();
+  }
+  if (userRow.role === 'staff') {
+    const teacher = db
+      .prepare(
+        `SELECT photo_url FROM teachers
+         WHERE school_id = ? AND (LOWER(email) = LOWER(?) OR LOWER(employee_code) = LOWER(?))
+         LIMIT 1`
+      )
+      .get(userRow.school_id, userRow.email || '', userRow.identifier_code || '') as
+      | { photo_url?: string }
+      | undefined;
+    if (teacher?.photo_url) return teacher.photo_url;
+  }
+  if (userRow.role === 'student' || userRow.linked_student_id) {
+    const student = db
+      .prepare(
+        `SELECT photo_url FROM students
+         WHERE school_id = ? AND (id = ? OR LOWER(email) = LOWER(?) OR LOWER(student_code) = LOWER(?))
+         LIMIT 1`
+      )
+      .get(
+        userRow.school_id,
+        userRow.linked_student_id || -1,
+        userRow.email || '',
+        userRow.identifier_code || ''
+      ) as { photo_url?: string } | undefined;
+    if (student?.photo_url) return student.photo_url;
+  }
+  return '';
 }
 
 function hashPassword(password: string): string {
@@ -300,11 +401,38 @@ function getLinkedStudentIdsFromRow(userRow: {
 
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   const authHeader = String(req.headers.authorization || '');
-  if (!authHeader.startsWith('Bearer ')) {
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME] || '';
+  const usedCookieOnly = !authHeader.startsWith('Bearer ') && Boolean(cookieToken);
+
+  const token = authHeader.startsWith('Bearer ')
+    ? authHeader.slice(7).trim()
+    : cookieToken.trim();
+
+  if (!token) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
   }
-  const token = authHeader.slice(7).trim();
+
+  // Enforce custom-header or same-origin check on cookie-authenticated state-changing requests
+  if (usedCookieOnly && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())) {
+    const xrw = String(req.headers['x-requested-with'] || '');
+    const originHeader = String(req.headers.origin || '');
+    const hostHeader = String(req.headers.host || '');
+    let sameOrigin = false;
+    if (originHeader && hostHeader) {
+      try {
+        sameOrigin = new URL(originHeader).host === hostHeader;
+      } catch {
+        sameOrigin = false;
+      }
+    }
+    if (xrw !== 'XMLHttpRequest' && !sameOrigin) {
+      res.status(403).json({ error: 'CSRF protection check failed.' });
+      return;
+    }
+  }
+
   const payload = verifyToken(token);
   if (!payload) {
     res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
@@ -323,6 +451,8 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
         custom_role_id: number | null;
         staff_type: string;
         full_name: string;
+        identifier_code: string;
+        avatar_url?: string;
         linked_student_id: number | null;
         linked_student_ids_json: string;
         permission_overrides_json: string;
@@ -370,6 +500,7 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
     staffType: userRow.staff_type,
     fullName: userRow.full_name,
     email: userRow.email,
+    avatar_url: resolveUserAvatar(userRow),
     linkedStudentId: linkedIds[0] ?? null,
     linkedStudentIds: linkedIds,
     permissions: resolvedRole.permissions,
@@ -1224,6 +1355,110 @@ function initializeDatabase() {
       verified_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS user_preferences (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      theme TEXT NOT NULL CHECK(theme IN ('default', 'light', 'dark')) DEFAULT 'default',
+      home_layout TEXT NOT NULL CHECK(home_layout IN ('standard', 'spacious', 'compact')) DEFAULT 'standard',
+      pinned_actions_json TEXT NOT NULL DEFAULT '["status_checker","check_results","bill_payments","uhs_ehealth"]',
+      language TEXT NOT NULL CHECK(language IN ('en', 'tw', 'gaa', 'ee')) DEFAULT 'en',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS health_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      student_name TEXT NOT NULL,
+      grade_level TEXT NOT NULL DEFAULT '',
+      visit_type TEXT NOT NULL CHECK(visit_type IN ('Appointment', 'Clinic Visit', 'Allergy Flag', 'Health Screening')) DEFAULT 'Appointment',
+      symptoms TEXT NOT NULL,
+      treatment TEXT NOT NULL DEFAULT '',
+      nurse_name TEXT NOT NULL DEFAULT 'Nurse Akosua',
+      status TEXT NOT NULL CHECK(status IN ('Scheduled', 'Treated', 'Referred', 'Active Flag')) DEFAULT 'Scheduled',
+      visit_date TEXT NOT NULL,
+      created_by INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS transcript_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL,
+      requester_name TEXT NOT NULL,
+      student_code TEXT NOT NULL DEFAULT '',
+      document_type TEXT NOT NULL CHECK(document_type IN ('Official Transcript', 'Enrollment Attestation', 'Transfer Certificate', 'Fee Clearance Letter')) DEFAULT 'Official Transcript',
+      destination TEXT NOT NULL DEFAULT '',
+      delivery_method TEXT NOT NULL CHECK(delivery_method IN ('PDF Download', 'Sealed Hardcopy', 'Email Dispatch')) DEFAULT 'PDF Download',
+      status TEXT NOT NULL CHECK(status IN ('Pending', 'Processing', 'Ready', 'Issued')) DEFAULT 'Pending',
+      notes TEXT NOT NULL DEFAULT '',
+      requested_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS staff_evaluations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      teacher_id INTEGER REFERENCES teachers(id) ON DELETE SET NULL,
+      teacher_name TEXT NOT NULL,
+      subject_or_department TEXT NOT NULL DEFAULT '',
+      clarity_rating INTEGER NOT NULL CHECK(clarity_rating BETWEEN 1 AND 5),
+      punctuality_rating INTEGER NOT NULL CHECK(punctuality_rating BETWEEN 1 AND 5),
+      mastery_rating INTEGER NOT NULL CHECK(mastery_rating BETWEEN 1 AND 5),
+      overall_rating REAL NOT NULL,
+      comments TEXT NOT NULL DEFAULT '',
+      submitted_by_user_id INTEGER NOT NULL,
+      submitted_by_role TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS scheduled_reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      module_key TEXT NOT NULL,
+      frequency TEXT NOT NULL CHECK(frequency IN ('Daily', 'Weekly', 'Monthly', 'End of Term')) DEFAULT 'Weekly',
+      format TEXT NOT NULL CHECK(format IN ('PDF', 'CSV')) DEFAULT 'PDF',
+      recipient_email TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      last_run_at TEXT,
+      next_run_at TEXT NOT NULL,
+      created_by INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS matriculation_oaths (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL,
+      signer_name TEXT NOT NULL,
+      role_label TEXT NOT NULL,
+      oath_statement TEXT NOT NULL,
+      signed_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(school_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS ai_chat_sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL,
+      title TEXT NOT NULL DEFAULT 'Campus Assistant Chat',
+      persona TEXT NOT NULL DEFAULT 'campus_copilot',
+      model TEXT NOT NULL DEFAULT 'gemini-4-hydrogen',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS ai_chat_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id INTEGER NOT NULL REFERENCES ai_chat_sessions(id) ON DELETE CASCADE,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('user', 'model')),
+      model_used TEXT NOT NULL DEFAULT '',
+      mode TEXT NOT NULL DEFAULT 'general',
+      content TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
 
   // Migrate notification_logs CHECK constraint if an existing DB only permits ('SMS', 'Email')
@@ -1268,6 +1503,7 @@ function initializeDatabase() {
 
   ensureColumn('users', 'role_slug', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn('users', 'custom_role_id', `INTEGER`);
+  ensureColumn('users', 'avatar_url', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn('users', 'linked_student_ids_json', `TEXT NOT NULL DEFAULT '[]'`);
   ensureColumn('users', 'permission_overrides_json', `TEXT NOT NULL DEFAULT '{}'`);
   ensureColumn('users', 'failed_attempts', `INTEGER NOT NULL DEFAULT 0`);
@@ -1291,14 +1527,16 @@ function initializeDatabase() {
   ensureColumn('expenses', 'archived_at', `TEXT`);
 
   ensureColumn('payroll_records', 'is_archived', `INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn('user_preferences', 'language', `TEXT NOT NULL DEFAULT 'en'`);
 
   const schoolCount = (db.prepare('SELECT COUNT(*) as c FROM schools').get() as { c: number }).c;
   if (schoolCount === 0) {
     seedDemoSchool();
   } else {
     // Ensure existing schools have built-in roles, grading scale & classes provisioned
-    const allSchools = db.prepare('SELECT id, educational_levels_json, enabled_modules_json FROM schools').all() as Array<{
+    const allSchools = db.prepare('SELECT id, is_demo, educational_levels_json, enabled_modules_json FROM schools').all() as Array<{
       id: number;
+      is_demo: number;
       educational_levels_json: string;
       enabled_modules_json: string;
     }>;
@@ -1326,6 +1564,49 @@ function initializeDatabase() {
         END
         WHERE school_id = ? AND (role_slug IS NULL OR role_slug = '')
       `).run(s.id);
+
+      // Backfill Campus Portal Service seed rows for existing demo schools
+      if (s.is_demo === 1) {
+        const healthCnt = (db.prepare('SELECT COUNT(*) as c FROM health_records WHERE school_id = ?').get(s.id) as { c: number }).c;
+        if (healthCnt === 0) {
+          db.prepare(`
+            INSERT INTO health_records (school_id, student_name, grade_level, visit_type, symptoms, treatment, nurse_name, status, visit_date)
+            VALUES (?, 'Abena Serwaa', 'Basic 4', 'Clinic Visit', 'Mild fever and headache', 'Paracetamol 250mg & hydration rest', 'Nurse Akosua', 'Treated', date('now', '-2 days'))
+          `).run(s.id);
+          db.prepare(`
+            INSERT INTO health_records (school_id, student_name, grade_level, visit_type, symptoms, treatment, nurse_name, status, visit_date)
+            VALUES (?, 'Kofi Mensah', 'Basic 4', 'Allergy Flag', 'Peanut sensitivity — avoid cafeteria nut oil', 'EpiPen standby in Infirmary Cabinet A', 'Nurse Akosua', 'Active Flag', date('now', '-14 days'))
+          `).run(s.id);
+        }
+        const schedCnt = (db.prepare('SELECT COUNT(*) as c FROM scheduled_reports WHERE school_id = ?').get(s.id) as { c: number }).c;
+        if (schedCnt === 0) {
+          db.prepare(`
+            INSERT INTO scheduled_reports (school_id, title, module_key, frequency, format, recipient_email, is_active, next_run_at)
+            VALUES (?, 'Weekly Student Census & Gender Parity Audit', 'student_management', 'Weekly', 'PDF', 'admin@northbridge.edu', 1, date('now', '+7 days'))
+          `).run(s.id);
+          db.prepare(`
+            INSERT INTO scheduled_reports (school_id, title, module_key, frequency, format, recipient_email, is_active, next_run_at)
+            VALUES (?, 'Monthly Fee Collection Summary', 'fees_financial', 'Monthly', 'CSV', 'bursar@northbridge.edu', 1, date('now', '+15 days'))
+          `).run(s.id);
+        }
+        const evalCnt = (db.prepare('SELECT COUNT(*) as c FROM staff_evaluations WHERE school_id = ?').get(s.id) as { c: number }).c;
+        if (evalCnt === 0) {
+          const firstTeacher = db
+            .prepare("SELECT id, (first_name || ' ' || last_name) as full_name FROM teachers WHERE school_id = ? LIMIT 1")
+            .get(s.id) as { id: number; full_name: string } | undefined;
+          db.prepare(`
+            INSERT INTO staff_evaluations (school_id, teacher_id, teacher_name, subject_or_department, clarity_rating, punctuality_rating, mastery_rating, overall_rating, comments, submitted_by_user_id, submitted_by_role)
+            VALUES (?, ?, ?, 'Mathematics & Science', 5, 5, 5, 5.0, 'Clear explanations during 30/70 SBA practical sessions.', 1, 'Parent')
+          `).run(s.id, firstTeacher?.id || null, firstTeacher?.full_name || 'Dr. Elena Rostova');
+        }
+        const transCnt = (db.prepare('SELECT COUNT(*) as c FROM transcript_requests WHERE school_id = ?').get(s.id) as { c: number }).c;
+        if (transCnt === 0) {
+          db.prepare(`
+            INSERT INTO transcript_requests (school_id, user_id, requester_name, student_code, document_type, destination, delivery_method, status, notes)
+            VALUES (?, 1, 'Kwame Owusu (Parent)', 'STU-2026-001', 'Official Transcript', 'Ghana Education Service Transfer Office', 'PDF Download', 'Ready', 'Approved by Academic Dean')
+          `).run(s.id);
+        }
+      }
     }
   }
 }
@@ -1705,6 +1986,35 @@ function seedDemoSchool() {
   insertExam.run(schoolId, 'End of Term 2 Examination', courseIds[0], formatDateOffset(5), '08:30', '10:30', 'Assembly Hall A', 'Dr. Elena Rostova');
   insertExam.run(schoolId, 'End of Term 2 Examination', courseIds[1], formatDateOffset(6), '08:30', '10:30', 'Assembly Hall A', 'Clara Whitmore');
   insertExam.run(schoolId, 'End of Term 2 Examination', courseIds[2], formatDateOffset(7), '09:00', '11:00', 'Science Lab 1', 'Marcus Vance');
+
+  // Seed Campus Portal Services (Health, Transcripts, Evaluations, Report Schedules)
+  db.prepare(`
+    INSERT INTO health_records (school_id, student_name, grade_level, visit_type, symptoms, treatment, nurse_name, status, visit_date)
+    VALUES (?, 'Abena Serwaa', 'Basic 4', 'Clinic Visit', 'Mild fever and headache', 'Paracetamol 250mg & hydration rest', 'Nurse Akosua', 'Treated', ?)
+  `).run(schoolId, formatDateOffset(-2));
+  db.prepare(`
+    INSERT INTO health_records (school_id, student_name, grade_level, visit_type, symptoms, treatment, nurse_name, status, visit_date)
+    VALUES (?, 'Kofi Mensah', 'Basic 4', 'Allergy Flag', 'Peanut sensitivity — avoid cafeteria nut oil', 'EpiPen standby in Infirmary Cabinet A', 'Nurse Akosua', 'Active Flag', ?)
+  `).run(schoolId, formatDateOffset(-14));
+
+  db.prepare(`
+    INSERT INTO transcript_requests (school_id, user_id, requester_name, student_code, document_type, destination, delivery_method, status, notes)
+    VALUES (?, 1, 'Kwame Owusu (Parent)', 'STU-2026-001', 'Official Transcript', 'Ghana Education Service Transfer Office', 'PDF Download', 'Ready', 'Approved by Academic Dean')
+  `).run(schoolId);
+
+  db.prepare(`
+    INSERT INTO staff_evaluations (school_id, teacher_id, teacher_name, subject_or_department, clarity_rating, punctuality_rating, mastery_rating, overall_rating, comments, submitted_by_user_id, submitted_by_role)
+    VALUES (?, ?, 'Dr. Elena Rostova', 'Mathematics & Science', 5, 5, 5, 5.0, 'Clear explanations during 30/70 SBA practical sessions.', 1, 'Parent')
+  `).run(schoolId, teacherIds[0] || null);
+
+  db.prepare(`
+    INSERT INTO scheduled_reports (school_id, title, module_key, frequency, format, recipient_email, is_active, next_run_at)
+    VALUES (?, 'Weekly Student Census & Gender Parity Audit', 'student_management', 'Weekly', 'PDF', 'admin@northbridge.edu', 1, ?)
+  `).run(schoolId, formatDateOffset(7));
+  db.prepare(`
+    INSERT INTO scheduled_reports (school_id, title, module_key, frequency, format, recipient_email, is_active, next_run_at)
+    VALUES (?, 'Monthly Fee Collection Summary', 'fees_financial', 'Monthly', 'CSV', 'bursar@northbridge.edu', 1, ?)
+  `).run(schoolId, formatDateOffset(15));
 
   writeAuditLog(
     schoolId,
@@ -2141,6 +2451,8 @@ app.post('/api/auth/register-school', authLimiter, async (req, res) => {
     custom_role_id: number | null;
     staff_type: string;
     full_name: string;
+    identifier_code: string;
+    avatar_url?: string;
     linked_student_id: number | null;
     linked_student_ids_json: string;
     permission_overrides_json: string;
@@ -2155,6 +2467,7 @@ app.post('/api/auth/register-school', authLimiter, async (req, res) => {
     staffType: 'Administration',
     fullName: full_name.trim(),
     email: cleanEmail,
+    avatar_url: resolveUserAvatar(userRow),
     linkedStudentId: null,
     linkedStudentIds: [],
     permissions: resolvedRole.permissions,
@@ -2162,6 +2475,7 @@ app.post('/api/auth/register-school', authLimiter, async (req, res) => {
     enabledModules: moduleConfig,
   };
   const token = signToken({ userId, schoolId, role: 'admin' });
+  setSessionCookie(req, res, token);
   res.status(201).json({ token, user: authUser, school: serializedSchool });
 });
 
@@ -2203,6 +2517,8 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
         custom_role_id: number | null;
         staff_type: string;
         full_name: string;
+        identifier_code: string;
+        avatar_url?: string;
         linked_student_id: number | null;
         linked_student_ids_json: string;
         permission_overrides_json: string;
@@ -2277,6 +2593,7 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
     staffType: user.staff_type,
     fullName: user.full_name,
     email: user.email,
+    avatar_url: resolveUserAvatar(user),
     linkedStudentId: linkedIds[0] ?? null,
     linkedStudentIds: linkedIds,
     permissions: resolvedRole.permissions,
@@ -2297,6 +2614,7 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
   );
 
   const token = signToken({ userId: user.id, schoolId: user.school_id, role: user.role });
+  setSessionCookie(req, res, token);
   res.json({ token, user: authUser, school: serializeSchool(schoolRow) });
 });
 
@@ -2325,6 +2643,8 @@ app.post('/api/auth/demo-session', authLimiter, (req, res) => {
         custom_role_id: number | null;
         staff_type: string;
         full_name: string;
+        identifier_code: string;
+        avatar_url?: string;
         linked_student_id: number | null;
         linked_student_ids_json: string;
         permission_overrides_json: string;
@@ -2366,6 +2686,7 @@ app.post('/api/auth/demo-session', authLimiter, (req, res) => {
     staffType: user.staff_type,
     fullName: user.full_name,
     email: user.email,
+    avatar_url: resolveUserAvatar(user),
     linkedStudentId: linkedIds[0] ?? null,
     linkedStudentIds: linkedIds,
     permissions: resolvedRole.permissions,
@@ -2373,6 +2694,7 @@ app.post('/api/auth/demo-session', authLimiter, (req, res) => {
     enabledModules: parseEnabledModules(demoSchool.enabled_modules_json as string | undefined),
   };
   const token = signToken({ userId: user.id, schoolId: user.school_id, role: user.role });
+  setSessionCookie(req, res, token);
   res.json({ token, user: authUser, school: serializeSchool(demoSchool) });
 });
 
@@ -2523,6 +2845,83 @@ app.post('/api/auth/reset-password', resetLimiter, (req, res) => {
 app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
   const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(req.auth!.schoolId) as Record<string, unknown>;
   res.json({ user: req.auth, school: serializeSchool(schoolRow) });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  clearSessionCookie(req, res);
+  res.json({ loggedOut: true });
+});
+
+app.put('/api/auth/profile', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const { full_name, avatar_url } = req.body as {
+    full_name?: string;
+    avatar_url?: string;
+  };
+  const cleanName = typeof full_name === 'string' && full_name.trim() ? full_name.trim().slice(0, 120) : auth.fullName;
+  const cleanAvatar = typeof avatar_url === 'string' ? avatar_url.trim() : auth.avatar_url;
+
+  if (!isValidAvatarInput(cleanAvatar)) {
+    res.status(400).json({ error: 'Invalid profile image format. Upload PNG, JPG, GIF, or WEBP under 2 MB.' });
+    return;
+  }
+
+  db.prepare('UPDATE users SET full_name = ?, avatar_url = ? WHERE id = ? AND school_id = ?').run(
+    cleanName,
+    cleanAvatar,
+    auth.userId,
+    auth.schoolId
+  );
+
+  writeAuditLog(
+    auth.schoolId,
+    auth,
+    'school_settings',
+    'UPDATE_PROFILE',
+    'User',
+    auth.userId,
+    'Updated personal profile details',
+    { avatarUpdated: cleanAvatar !== auth.avatar_url },
+    req.ip || '127.0.0.1'
+  );
+
+  const updatedRow = db.prepare('SELECT * FROM users WHERE id = ? AND school_id = ?').get(auth.userId, auth.schoolId) as {
+    id: number;
+    school_id: number;
+    email: string;
+    role: UserRole;
+    role_slug: string;
+    custom_role_id: number | null;
+    staff_type: string;
+    full_name: string;
+    identifier_code: string;
+    avatar_url?: string;
+    linked_student_id: number | null;
+    linked_student_ids_json: string;
+    permission_overrides_json: string;
+  };
+  const resolvedRole = resolveUserPermissions(auth.schoolId, updatedRow);
+  const linkedIds = getLinkedStudentIdsFromRow(updatedRow);
+  const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(auth.schoolId) as Record<string, unknown>;
+
+  const updatedAuth: ResolvedAuthContext = {
+    userId: updatedRow.id,
+    schoolId: updatedRow.school_id,
+    role: updatedRow.role,
+    roleSlug: resolvedRole.roleSlug,
+    roleName: resolvedRole.roleName,
+    staffType: updatedRow.staff_type,
+    fullName: updatedRow.full_name,
+    email: updatedRow.email,
+    avatar_url: resolveUserAvatar(updatedRow),
+    linkedStudentId: linkedIds[0] ?? null,
+    linkedStudentIds: linkedIds,
+    permissions: resolvedRole.permissions,
+    educationalLevels: parseLevels(schoolRow.educational_levels_json as string | undefined),
+    enabledModules: parseEnabledModules(schoolRow.enabled_modules_json as string | undefined),
+  };
+
+  res.json({ user: updatedAuth, school: serializeSchool(schoolRow) });
 });
 
 app.post('/api/auth/change-password', requireAuth, (req: AuthedRequest, res) => {
@@ -6029,6 +6428,1294 @@ app.get('/api/analytics/summary', requireAuth, requirePermission('reports_analyt
       announcementsCount,
     },
   });
+});
+
+// Live Student Gender & Class-by-Class Census Analytics
+app.get('/api/analytics/student-census', requireAuth, requirePermission('reports_analytics', 'view'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+
+  const activeStudents = db
+    .prepare('SELECT id, grade_level, gender, status FROM students WHERE school_id = ? AND is_archived = 0')
+    .all(schoolId) as Array<{ id: number; grade_level: string; gender: string; status: string }>;
+
+  const configuredClasses = db
+    .prepare(
+      `SELECT sc.name, sc.level_key, sc.capacity, COALESCE(NULLIF(TRIM(t.first_name || ' ' || t.last_name), ''), 'Unassigned') as class_teacher
+       FROM school_classes sc
+       LEFT JOIN teachers t ON t.id = sc.class_teacher_id AND t.school_id = sc.school_id
+       WHERE sc.school_id = ? AND sc.is_active = 1`
+    )
+    .all(schoolId) as Array<{ name: string; level_key: string; capacity: number; class_teacher: string }>;
+
+  const isBoy = (g: string) => {
+    const clean = (g || '').trim().toLowerCase();
+    return clean === 'male' || clean === 'm' || clean === 'boy' || clean === 'boys';
+  };
+  const isGirl = (g: string) => {
+    const clean = (g || '').trim().toLowerCase();
+    return clean === 'female' || clean === 'f' || clean === 'girl' || clean === 'girls';
+  };
+
+  let totalBoys = 0;
+  let totalGirls = 0;
+  const classBucketMap = new Map<
+    string,
+    {
+      className: string;
+      levelKey: string;
+      capacity: number;
+      classTeacher: string;
+      totalStudents: number;
+      boys: number;
+      girls: number;
+    }
+  >();
+
+  for (const cls of configuredClasses) {
+    classBucketMap.set(cls.name, {
+      className: cls.name,
+      levelKey: cls.level_key || 'other',
+      capacity: cls.capacity || 35,
+      classTeacher: cls.class_teacher || 'Unassigned',
+      totalStudents: 0,
+      boys: 0,
+      girls: 0,
+    });
+  }
+
+  for (const st of activeStudents) {
+    const boy = isBoy(st.gender);
+    const girl = isGirl(st.gender);
+    if (boy) totalBoys += 1;
+    else if (girl) totalGirls += 1;
+
+    const gradeName = (st.grade_level || 'Unassigned').trim();
+    const existing = classBucketMap.get(gradeName) || {
+      className: gradeName,
+      levelKey: gradeName.toLowerCase().includes('jhs')
+        ? 'jhs'
+        : gradeName.toLowerCase().includes('basic') || gradeName.toLowerCase().includes('primary')
+        ? 'primary'
+        : gradeName.toLowerCase().includes('kg') || gradeName.toLowerCase().includes('kindergarten')
+        ? 'kindergarten'
+        : 'other',
+      capacity: 35,
+      classTeacher: 'Unassigned',
+      totalStudents: 0,
+      boys: 0,
+      girls: 0,
+    };
+    existing.totalStudents += 1;
+    if (boy) existing.boys += 1;
+    else if (girl) existing.girls += 1;
+    classBucketMap.set(gradeName, existing);
+  }
+
+  const totalStudents = activeStudents.length;
+  const boysPercent = totalStudents > 0 ? Math.round((totalBoys / totalStudents) * 1000) / 10 : 0;
+  const girlsPercent = totalStudents > 0 ? Math.round((totalGirls / totalStudents) * 1000) / 10 : 0;
+  const genderRatio =
+    totalBoys > 0 && totalGirls > 0
+      ? `${(totalBoys / totalGirls).toFixed(2)} : 1`
+      : totalBoys > 0
+      ? `${totalBoys} : 0`
+      : totalGirls > 0
+      ? `0 : ${totalGirls}`
+      : '0 : 0';
+
+  const levelOrder = ['creche', 'daycare', 'nursery', 'kindergarten', 'primary', 'jhs', 'other'];
+  const classes = Array.from(classBucketMap.values())
+    .sort((a, b) => {
+      const idxA = levelOrder.indexOf(a.levelKey);
+      const idxB = levelOrder.indexOf(b.levelKey);
+      if (idxA !== idxB) return idxA - idxB;
+      return a.className.localeCompare(b.className, undefined, { numeric: true });
+    })
+    .map((row) => ({
+      ...row,
+      occupancyPercent: row.capacity > 0 ? Math.min(100, Math.round((row.totalStudents / row.capacity) * 1000) / 10) : 0,
+    }));
+
+  const enquiriesTotal = (db.prepare('SELECT COUNT(*) as c FROM admission_enquiries WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  const enquiriesPending = (db.prepare("SELECT COUNT(*) as c FROM admission_enquiries WHERE school_id = ? AND status IN ('New', 'Contacted', 'Assessment Scheduled')").get(schoolId) as { c: number }).c;
+  const enquiriesAdmitted = (db.prepare("SELECT COUNT(*) as c FROM admission_enquiries WHERE school_id = ? AND status = 'Admitted'").get(schoolId) as { c: number }).c;
+  const attendancePresent = (db.prepare("SELECT COUNT(*) as c FROM attendance WHERE school_id = ? AND status = 'Present'").get(schoolId) as { c: number }).c;
+  const attendanceLate = (db.prepare("SELECT COUNT(*) as c FROM attendance WHERE school_id = ? AND status = 'Late'").get(schoolId) as { c: number }).c;
+  const attendanceAbsent = (db.prepare("SELECT COUNT(*) as c FROM attendance WHERE school_id = ? AND status = 'Absent'").get(schoolId) as { c: number }).c;
+  const invoicesBilled = (db.prepare("SELECT COALESCE(SUM(amount), 0) as s FROM fee_invoices WHERE school_id = ? AND is_archived = 0 AND status != 'Voided'").get(schoolId) as { s: number }).s;
+  const invoicesCollected = (db.prepare("SELECT COALESCE(SUM(amount), 0) as s FROM fee_invoices WHERE school_id = ? AND is_archived = 0 AND status = 'Paid'").get(schoolId) as { s: number }).s;
+  const payrollTotal = (db.prepare('SELECT COALESCE(SUM(net_pay), 0) as s FROM payroll_records WHERE school_id = ? AND is_archived = 0').get(schoolId) as { s: number }).s;
+  const staffCount = (db.prepare('SELECT COUNT(*) as c FROM teachers WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  const booksCount = (db.prepare('SELECT COALESCE(SUM(total_copies), 0) as c FROM library_books WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  const activeLoans = (db.prepare("SELECT COUNT(*) as c FROM library_loans WHERE school_id = ? AND status = 'Issued'").get(schoolId) as { c: number }).c;
+  const transportRiders = (db.prepare('SELECT COUNT(*) as c FROM transport_assignments WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  const hostelBoarders = (db.prepare('SELECT COUNT(*) as c FROM hostel_allocations WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  const inventoryItems = (db.prepare('SELECT COUNT(*) as c FROM inventory_items WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  const announcementsCount = (db.prepare('SELECT COUNT(*) as c FROM announcements WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  const documentsCount = (db.prepare('SELECT COUNT(*) as c FROM school_documents WHERE school_id = ?').get(schoolId) as { c: number }).c;
+
+  res.json({
+    totals: {
+      totalStudents,
+      totalBoys,
+      totalGirls,
+      boysPercent,
+      girlsPercent,
+      genderRatio,
+      totalClasses: classes.length,
+    },
+    classes,
+    liveCounts: {
+      enquiriesTotal,
+      enquiriesPending,
+      enquiriesAdmitted,
+      attendancePresent,
+      attendanceLate,
+      attendanceAbsent,
+      invoicesBilled,
+      invoicesCollected,
+      payrollTotal,
+      staffCount,
+      booksCount,
+      activeLoans,
+      transportRiders,
+      hostelBoarders,
+      inventoryItems,
+      announcementsCount,
+      documentsCount,
+    },
+  });
+});
+
+// Global Granular Performance Metrics Export (Admin / Export Permission Required)
+app.get('/api/analytics/global-export', requireAuth, requirePermission('reports_analytics', 'export'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+
+  const school = db
+    .prepare('SELECT name, academic_year, current_term, district FROM schools WHERE id = ?')
+    .get(schoolId) as { name: string; academic_year: string; current_term: string; district: string } | undefined;
+
+  const students = db
+    .prepare(
+      `SELECT id, student_code, first_name, last_name, grade_level, section, gender, status
+       FROM students
+       WHERE school_id = ? AND is_archived = 0
+       ORDER BY grade_level ASC, section ASC, last_name ASC, first_name ASC`
+    )
+    .all(schoolId) as Array<{
+    id: number;
+    student_code: string;
+    first_name: string;
+    last_name: string;
+    grade_level: string;
+    section: string;
+    gender: string;
+    status: string;
+  }>;
+
+  const configuredClasses = db
+    .prepare(
+      `SELECT sc.name, sc.level_key, sc.capacity, COALESCE(NULLIF(TRIM(t.first_name || ' ' || t.last_name), ''), 'Unassigned') as class_teacher
+       FROM school_classes sc
+       LEFT JOIN teachers t ON t.id = sc.class_teacher_id AND t.school_id = sc.school_id
+       WHERE sc.school_id = ? AND sc.is_active = 1`
+    )
+    .all(schoolId) as Array<{ name: string; level_key: string; capacity: number; class_teacher: string }>;
+
+  const attendanceRows = db
+    .prepare('SELECT student_id, status FROM attendance WHERE school_id = ?')
+    .all(schoolId) as Array<{ student_id: number; status: string }>;
+
+  const gradeRows = db
+    .prepare(
+      `SELECT g.student_id, g.course_id, g.class_score, g.exam_score, g.score, g.max_score
+       FROM grades g
+       WHERE g.school_id = ? AND g.is_archived = 0`
+    )
+    .all(schoolId) as Array<{
+    student_id: number;
+    course_id: number;
+    class_score: number;
+    exam_score: number;
+    score: number;
+    max_score: number;
+  }>;
+
+  const feeRows = db
+    .prepare(
+      `SELECT student_id, amount, status
+       FROM fee_invoices
+       WHERE school_id = ? AND is_archived = 0 AND status != 'Voided'`
+    )
+    .all(schoolId) as Array<{ student_id: number; amount: number; status: string }>;
+
+  const courses = db
+    .prepare(
+      `SELECT c.id, c.course_code, c.title, c.department, c.grade_level,
+              COALESCE(NULLIF(TRIM(t.first_name || ' ' || t.last_name), ''), 'Unassigned') as teacher_name
+       FROM courses c
+       LEFT JOIN teachers t ON t.id = c.teacher_id AND t.school_id = c.school_id
+       WHERE c.school_id = ?
+       ORDER BY c.grade_level ASC, c.title ASC`
+    )
+    .all(schoolId) as Array<{
+    id: number;
+    course_code: string;
+    title: string;
+    department: string;
+    grade_level: string;
+    teacher_name: string;
+  }>;
+
+  const activeStaff = (db.prepare('SELECT COUNT(*) as c FROM teachers WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  const totalOperatingExpenses = (db.prepare('SELECT COALESCE(SUM(amount), 0) as s FROM expenses WHERE school_id = ? AND is_archived = 0').get(schoolId) as { s: number }).s;
+  const totalPayrollNet = (db.prepare('SELECT COALESCE(SUM(net_pay), 0) as s FROM payroll_records WHERE school_id = ? AND is_archived = 0').get(schoolId) as { s: number }).s;
+
+  const isBoy = (g: string) => ['male', 'm', 'boy', 'boys'].includes((g || '').trim().toLowerCase());
+  const isGirl = (g: string) => ['female', 'f', 'girl', 'girls'].includes((g || '').trim().toLowerCase());
+
+  const attByStudent = new Map<number, { total: number; presentOrLate: number }>();
+  for (const r of attendanceRows) {
+    const entry = attByStudent.get(r.student_id) || { total: 0, presentOrLate: 0 };
+    entry.total += 1;
+    if (r.status === 'Present' || r.status === 'Late') entry.presentOrLate += 1;
+    attByStudent.set(r.student_id, entry);
+  }
+
+  const gradesByStudent = new Map<number, { count: number; pctSum: number }>();
+  const gradesByCourse = new Map<
+    number,
+    { count: number; classSum: number; examSum: number; pctSum: number; passed: number; honor: number }
+  >();
+  let globalGradePctSum = 0;
+  let honorRollMarks = 0;
+
+  for (const g of gradeRows) {
+    const maxScore = g.max_score > 0 ? g.max_score : 100;
+    const pct = (g.score / maxScore) * 100;
+    globalGradePctSum += pct;
+    if (pct >= 80) honorRollMarks += 1;
+
+    const stEntry = gradesByStudent.get(g.student_id) || { count: 0, pctSum: 0 };
+    stEntry.count += 1;
+    stEntry.pctSum += pct;
+    gradesByStudent.set(g.student_id, stEntry);
+
+    const cEntry = gradesByCourse.get(g.course_id) || {
+      count: 0,
+      classSum: 0,
+      examSum: 0,
+      pctSum: 0,
+      passed: 0,
+      honor: 0,
+    };
+    cEntry.count += 1;
+    cEntry.classSum += Number(g.class_score || 0);
+    cEntry.examSum += Number(g.exam_score || 0);
+    cEntry.pctSum += pct;
+    if (pct >= 50) cEntry.passed += 1;
+    if (pct >= 80) cEntry.honor += 1;
+    gradesByCourse.set(g.course_id, cEntry);
+  }
+
+  const feesByStudent = new Map<number, { billed: number; paid: number }>();
+  let totalFeesBilled = 0;
+  let totalFeesCollected = 0;
+  for (const f of feeRows) {
+    const amt = Number(f.amount || 0);
+    totalFeesBilled += amt;
+    if (f.status === 'Paid') totalFeesCollected += amt;
+    const entry = feesByStudent.get(f.student_id) || { billed: 0, paid: 0 };
+    entry.billed += amt;
+    if (f.status === 'Paid') entry.paid += amt;
+    feesByStudent.set(f.student_id, entry);
+  }
+
+  let totalBoys = 0;
+  let totalGirls = 0;
+
+  const classAgg = new Map<
+    string,
+    {
+      className: string;
+      levelKey: string;
+      classTeacher: string;
+      capacity: number;
+      totalStudents: number;
+      boys: number;
+      girls: number;
+      attTotal: number;
+      attPresent: number;
+      gradeCount: number;
+      gradePctSum: number;
+      feesBilled: number;
+      feesCollected: number;
+    }
+  >();
+
+  for (const cls of configuredClasses) {
+    classAgg.set(cls.name, {
+      className: cls.name,
+      levelKey: cls.level_key || 'other',
+      classTeacher: cls.class_teacher || 'Unassigned',
+      capacity: cls.capacity || 35,
+      totalStudents: 0,
+      boys: 0,
+      girls: 0,
+      attTotal: 0,
+      attPresent: 0,
+      gradeCount: 0,
+      gradePctSum: 0,
+      feesBilled: 0,
+      feesCollected: 0,
+    });
+  }
+
+  const studentMetrics = students.map((st) => {
+    const boy = isBoy(st.gender);
+    const girl = isGirl(st.gender);
+    if (boy) totalBoys += 1;
+    else if (girl) totalGirls += 1;
+
+    const att = attByStudent.get(st.id) || { total: 0, presentOrLate: 0 };
+    const gr = gradesByStudent.get(st.id) || { count: 0, pctSum: 0 };
+    const fe = feesByStudent.get(st.id) || { billed: 0, paid: 0 };
+
+    const gradeName = (st.grade_level || 'Unassigned').trim();
+    const bucket = classAgg.get(gradeName) || {
+      className: gradeName,
+      levelKey: 'other',
+      classTeacher: 'Unassigned',
+      capacity: 35,
+      totalStudents: 0,
+      boys: 0,
+      girls: 0,
+      attTotal: 0,
+      attPresent: 0,
+      gradeCount: 0,
+      gradePctSum: 0,
+      feesBilled: 0,
+      feesCollected: 0,
+    };
+    bucket.totalStudents += 1;
+    if (boy) bucket.boys += 1;
+    else if (girl) bucket.girls += 1;
+    bucket.attTotal += att.total;
+    bucket.attPresent += att.presentOrLate;
+    bucket.gradeCount += gr.count;
+    bucket.gradePctSum += gr.pctSum;
+    bucket.feesBilled += fe.billed;
+    bucket.feesCollected += fe.paid;
+    classAgg.set(gradeName, bucket);
+
+    return {
+      studentCode: st.student_code,
+      fullName: `${st.first_name} ${st.last_name}`.trim(),
+      gradeLevel: st.grade_level,
+      section: st.section,
+      gender: st.gender,
+      status: st.status,
+      attendancePresent: att.presentOrLate,
+      attendanceTotal: att.total,
+      attendanceRatePct: att.total > 0 ? Math.round((att.presentOrLate / att.total) * 1000) / 10 : 0,
+      gradedSubjects: gr.count,
+      averageScorePct: gr.count > 0 ? Math.round((gr.pctSum / gr.count) * 10) / 10 : 0,
+      feesBilled: Math.round(fe.billed * 100) / 100,
+      feesPaid: Math.round(fe.paid * 100) / 100,
+      feesBalance: Math.round(Math.max(0, fe.billed - fe.paid) * 100) / 100,
+    };
+  });
+
+  const classPerformance = Array.from(classAgg.values()).map((c) => ({
+    className: c.className,
+    levelKey: c.levelKey,
+    classTeacher: c.classTeacher,
+    totalStudents: c.totalStudents,
+    boys: c.boys,
+    girls: c.girls,
+    capacity: c.capacity,
+    occupancyPct: c.capacity > 0 ? Math.min(100, Math.round((c.totalStudents / c.capacity) * 1000) / 10) : 0,
+    attendanceMarked: c.attTotal,
+    attendancePresent: c.attPresent,
+    attendanceRatePct: c.attTotal > 0 ? Math.round((c.attPresent / c.attTotal) * 1000) / 10 : 0,
+    averageGradePct: c.gradeCount > 0 ? Math.round((c.gradePctSum / c.gradeCount) * 10) / 10 : 0,
+    feesBilled: Math.round(c.feesBilled * 100) / 100,
+    feesCollected: Math.round(c.feesCollected * 100) / 100,
+  }));
+
+  const subjectPerformance = courses.map((course) => {
+    const cg = gradesByCourse.get(course.id) || {
+      count: 0,
+      classSum: 0,
+      examSum: 0,
+      pctSum: 0,
+      passed: 0,
+      honor: 0,
+    };
+    return {
+      courseCode: course.course_code,
+      title: course.title,
+      department: course.department,
+      gradeLevel: course.grade_level,
+      teacherName: course.teacher_name,
+      gradedCount: cg.count,
+      avgClassScore30: cg.count > 0 ? Math.round((cg.classSum / cg.count) * 10) / 10 : 0,
+      avgExamScore70: cg.count > 0 ? Math.round((cg.examSum / cg.count) * 10) / 10 : 0,
+      avgTotalPct: cg.count > 0 ? Math.round((cg.pctSum / cg.count) * 10) / 10 : 0,
+      passRatePct: cg.count > 0 ? Math.round((cg.passed / cg.count) * 1000) / 10 : 0,
+      honorCount: cg.honor,
+    };
+  });
+
+  const totalAttRecords = attendanceRows.length;
+  const totalAttPresent = attendanceRows.filter((r) => r.status === 'Present' || r.status === 'Late').length;
+  const attendanceRatePct = totalAttRecords > 0 ? Math.round((totalAttPresent / totalAttRecords) * 1000) / 10 : 0;
+  const academicAveragePct = gradeRows.length > 0 ? Math.round((globalGradePctSum / gradeRows.length) * 10) / 10 : 0;
+  const totalFeesOutstanding = Math.max(0, totalFeesBilled - totalFeesCollected);
+  const feeCollectionRatePct = totalFeesBilled > 0 ? Math.round((totalFeesCollected / totalFeesBilled) * 1000) / 10 : 0;
+  const genderRatio =
+    totalBoys > 0 && totalGirls > 0
+      ? `${(totalBoys / totalGirls).toFixed(2)} : 1`
+      : totalBoys > 0
+      ? `${totalBoys} : 0`
+      : totalGirls > 0
+      ? `0 : ${totalGirls}`
+      : '0 : 0';
+
+  res.json({
+    generatedAt: new Date().toISOString(),
+    school: {
+      name: school?.name || 'School Portal',
+      academicYear: school?.academic_year || '2025/2026',
+      currentTerm: school?.current_term || 'Term 2',
+      district: school?.district || '',
+    },
+    executiveMetrics: {
+      totalStudents: students.length,
+      totalBoys,
+      totalGirls,
+      genderRatio,
+      totalClasses: classPerformance.length,
+      activeStaff,
+      activeSubjects: courses.length,
+      attendanceRatePct,
+      academicAveragePct,
+      honorRollMarks,
+      totalFeesBilled: Math.round(totalFeesBilled * 100) / 100,
+      totalFeesCollected: Math.round(totalFeesCollected * 100) / 100,
+      totalFeesOutstanding: Math.round(totalFeesOutstanding * 100) / 100,
+      feeCollectionRatePct,
+      totalOperatingExpenses: Math.round(totalOperatingExpenses * 100) / 100,
+      totalPayrollNet: Math.round(totalPayrollNet * 100) / 100,
+    },
+    classPerformance,
+    subjectPerformance,
+    studentMetrics,
+  });
+});
+
+// =======================
+// USER PREFERENCES & CAMPUS PORTAL SERVICES
+// =======================
+
+const VALID_PREF_LANGUAGES = new Set(['en', 'tw', 'gaa', 'ee']);
+const DEFAULT_PINNED_ACTIONS = ['status_checker', 'check_results', 'bill_payments', 'uhs_ehealth'];
+
+app.get('/api/user/preferences', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const row = db
+    .prepare('SELECT theme, home_layout, pinned_actions_json, language FROM user_preferences WHERE user_id = ? AND school_id = ?')
+    .get(auth.userId, auth.schoolId) as
+    | {
+        theme: 'default' | 'light' | 'dark';
+        home_layout: 'standard' | 'spacious' | 'compact';
+        pinned_actions_json: string;
+        language?: string;
+      }
+    | undefined;
+  if (!row) {
+    res.json({
+      theme: 'default',
+      home_layout: 'standard',
+      pinned_actions: DEFAULT_PINNED_ACTIONS,
+      language: 'en',
+    });
+    return;
+  }
+  const lang = row.language && VALID_PREF_LANGUAGES.has(row.language) ? row.language : 'en';
+  res.json({
+    theme: row.theme,
+    home_layout: row.home_layout,
+    pinned_actions: safeJsonParse<string[]>(row.pinned_actions_json, DEFAULT_PINNED_ACTIONS),
+    language: lang,
+  });
+});
+
+app.put('/api/user/preferences', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const body = req.body as {
+    theme?: string;
+    home_layout?: string;
+    pinned_actions?: unknown[];
+    language?: string;
+  };
+  const existing = db
+    .prepare('SELECT theme, home_layout, pinned_actions_json, language FROM user_preferences WHERE user_id = ? AND school_id = ?')
+    .get(auth.userId, auth.schoolId) as
+    | { theme: string; home_layout: string; pinned_actions_json: string; language?: string }
+    | undefined;
+
+  const existingTheme = existing && ['default', 'light', 'dark'].includes(existing.theme) ? existing.theme : 'default';
+  const existingLayout = existing && ['standard', 'spacious', 'compact'].includes(existing.home_layout) ? existing.home_layout : 'standard';
+  const existingPinned = existing ? safeJsonParse<string[]>(existing.pinned_actions_json, DEFAULT_PINNED_ACTIONS) : DEFAULT_PINNED_ACTIONS;
+  const existingLang = existing?.language && VALID_PREF_LANGUAGES.has(existing.language) ? existing.language : 'en';
+
+  const validTheme =
+    body.theme !== undefined && ['default', 'light', 'dark'].includes(String(body.theme))
+      ? String(body.theme)
+      : existingTheme;
+  const validLayout =
+    body.home_layout !== undefined && ['standard', 'spacious', 'compact'].includes(String(body.home_layout))
+      ? String(body.home_layout)
+      : existingLayout;
+  const pinned = Array.isArray(body.pinned_actions)
+    ? body.pinned_actions.map(String).slice(0, 12)
+    : existingPinned;
+  const validLanguage =
+    body.language !== undefined && VALID_PREF_LANGUAGES.has(String(body.language))
+      ? String(body.language)
+      : existingLang;
+
+  db.prepare(`
+    INSERT INTO user_preferences (user_id, school_id, theme, home_layout, pinned_actions_json, language, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+    ON CONFLICT(user_id) DO UPDATE SET
+      theme = excluded.theme,
+      home_layout = excluded.home_layout,
+      pinned_actions_json = excluded.pinned_actions_json,
+      language = excluded.language,
+      updated_at = datetime('now')
+  `).run(auth.userId, auth.schoolId, validTheme, validLayout, JSON.stringify(pinned), validLanguage);
+
+  res.json({
+    theme: validTheme,
+    home_layout: validLayout,
+    pinned_actions: pinned,
+    language: validLanguage,
+  });
+});
+
+// UHS e-Health Services
+app.get('/api/campus-services/health', requireAuth, (req: AuthedRequest, res) => {
+  const rows = db
+    .prepare('SELECT id, student_name, grade_level, visit_type, symptoms, treatment, nurse_name, status, visit_date, created_at FROM health_records WHERE school_id = ? ORDER BY visit_date DESC, id DESC')
+    .all(req.auth!.schoolId);
+  res.json(rows);
+});
+
+app.post('/api/campus-services/health', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const body = req.body as {
+    student_name?: string;
+    grade_level?: string;
+    visit_type?: string;
+    symptoms?: string;
+    treatment?: string;
+    nurse_name?: string;
+    visit_date?: string;
+  };
+  const studentName = String(body.student_name || '').trim().slice(0, 120);
+  const symptoms = String(body.symptoms || '').trim().slice(0, 400);
+  if (!studentName || !symptoms) {
+    res.status(400).json({ error: 'Student name and health symptoms or appointment reason are required.' });
+    return;
+  }
+  const visitType = ['Appointment', 'Clinic Visit', 'Allergy Flag', 'Health Screening'].includes(String(body.visit_type))
+    ? String(body.visit_type)
+    : 'Appointment';
+  const status = visitType === 'Allergy Flag' ? 'Active Flag' : visitType === 'Clinic Visit' ? 'Treated' : 'Scheduled';
+  const visitDate = String(body.visit_date || new Date().toISOString().slice(0, 10)).slice(0, 20);
+
+  const info = db
+    .prepare(
+      `INSERT INTO health_records (school_id, student_name, grade_level, visit_type, symptoms, treatment, nurse_name, status, visit_date, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      auth.schoolId,
+      studentName,
+      String(body.grade_level || '').trim().slice(0, 40),
+      visitType,
+      symptoms,
+      String(body.treatment || '').trim().slice(0, 400),
+      String(body.nurse_name || 'Nurse Akosua').trim().slice(0, 80),
+      status,
+      visitDate,
+      auth.userId
+    );
+  const created = db.prepare('SELECT * FROM health_records WHERE id = ? AND school_id = ?').get(info.lastInsertRowid, auth.schoolId);
+  res.status(201).json(created);
+});
+
+app.patch('/api/campus-services/health/:id', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Only medical or school staff can update clinic visit status.' });
+    return;
+  }
+  const status = String((req.body as { status?: string }).status || '');
+  if (!['Scheduled', 'Treated', 'Referred', 'Active Flag'].includes(status)) {
+    res.status(400).json({ error: 'Invalid health record status.' });
+    return;
+  }
+  const treatment = typeof (req.body as { treatment?: string }).treatment === 'string'
+    ? String((req.body as { treatment?: string }).treatment).slice(0, 400)
+    : undefined;
+  if (treatment !== undefined) {
+    db.prepare('UPDATE health_records SET status = ?, treatment = ? WHERE id = ? AND school_id = ?').run(
+      status,
+      treatment,
+      Number(req.params.id),
+      req.auth!.schoolId
+    );
+  } else {
+    db.prepare('UPDATE health_records SET status = ? WHERE id = ? AND school_id = ?').run(
+      status,
+      Number(req.params.id),
+      req.auth!.schoolId
+    );
+  }
+  const updated = db.prepare('SELECT * FROM health_records WHERE id = ? AND school_id = ?').get(Number(req.params.id), req.auth!.schoolId);
+  if (!updated) {
+    res.status(404).json({ error: 'Health record not found.' });
+    return;
+  }
+  res.json(updated);
+});
+
+// Transcript Requests
+app.get('/api/campus-services/transcripts', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  if (isStudentOrParent(auth)) {
+    const rows = db
+      .prepare('SELECT * FROM transcript_requests WHERE school_id = ? AND user_id = ? ORDER BY id DESC')
+      .all(auth.schoolId, auth.userId);
+    res.json(rows);
+    return;
+  }
+  const rows = db
+    .prepare('SELECT * FROM transcript_requests WHERE school_id = ? ORDER BY id DESC')
+    .all(auth.schoolId);
+  res.json(rows);
+});
+
+app.post('/api/campus-services/transcripts', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const body = req.body as {
+    requester_name?: string;
+    student_code?: string;
+    document_type?: string;
+    destination?: string;
+    delivery_method?: string;
+    notes?: string;
+  };
+  const docType = ['Official Transcript', 'Enrollment Attestation', 'Transfer Certificate', 'Fee Clearance Letter'].includes(
+    String(body.document_type)
+  )
+    ? String(body.document_type)
+    : 'Official Transcript';
+  const method = ['PDF Download', 'Sealed Hardcopy', 'Email Dispatch'].includes(String(body.delivery_method))
+    ? String(body.delivery_method)
+    : 'PDF Download';
+  const destination = String(body.destination || '').trim().slice(0, 180);
+  if (!destination) {
+    res.status(400).json({ error: 'Recipient institution or destination is required.' });
+    return;
+  }
+  const info = db
+    .prepare(
+      `INSERT INTO transcript_requests (school_id, user_id, requester_name, student_code, document_type, destination, delivery_method, status, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'Pending', ?)`
+    )
+    .run(
+      auth.schoolId,
+      auth.userId,
+      String(body.requester_name || auth.fullName).trim().slice(0, 120),
+      String(body.student_code || '').trim().slice(0, 40),
+      docType,
+      destination,
+      method,
+      String(body.notes || '').trim().slice(0, 400)
+    );
+  const created = db.prepare('SELECT * FROM transcript_requests WHERE id = ? AND school_id = ?').get(info.lastInsertRowid, auth.schoolId);
+  res.status(201).json(created);
+});
+
+app.patch('/api/campus-services/transcripts/:id', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Only school staff can process transcript request statuses.' });
+    return;
+  }
+  const status = String((req.body as { status?: string }).status || '');
+  if (!['Pending', 'Processing', 'Ready', 'Issued'].includes(status)) {
+    res.status(400).json({ error: 'Invalid transcript status.' });
+    return;
+  }
+  db.prepare('UPDATE transcript_requests SET status = ? WHERE id = ? AND school_id = ?').run(
+    status,
+    Number(req.params.id),
+    req.auth!.schoolId
+  );
+  const updated = db.prepare('SELECT * FROM transcript_requests WHERE id = ? AND school_id = ?').get(Number(req.params.id), req.auth!.schoolId);
+  if (!updated) {
+    res.status(404).json({ error: 'Transcript request not found.' });
+    return;
+  }
+  res.json(updated);
+});
+
+// Assess Lecturer / Staff Evaluation
+app.get('/api/campus-services/evaluations', requireAuth, (req: AuthedRequest, res) => {
+  const rows = db
+    .prepare(
+      `SELECT id, teacher_id, teacher_name, subject_or_department, clarity_rating, punctuality_rating, mastery_rating, overall_rating, comments, submitted_by_role, created_at
+       FROM staff_evaluations
+       WHERE school_id = ?
+       ORDER BY id DESC`
+    )
+    .all(req.auth!.schoolId);
+  res.json(rows);
+});
+
+app.post('/api/campus-services/evaluations', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const body = req.body as {
+    teacher_id?: number | null;
+    teacher_name?: string;
+    subject_or_department?: string;
+    clarity_rating?: number;
+    punctuality_rating?: number;
+    mastery_rating?: number;
+    comments?: string;
+  };
+  let teacherId: number | null = body.teacher_id ? Number(body.teacher_id) : null;
+  let teacherName = String(body.teacher_name || '').trim().slice(0, 120);
+  let dept = String(body.subject_or_department || '').trim().slice(0, 120);
+
+  if (teacherId) {
+    const tRow = db
+      .prepare("SELECT id, (first_name || ' ' || last_name) as full_name, department FROM teachers WHERE id = ? AND school_id = ?")
+      .get(teacherId, auth.schoolId) as { id: number; full_name: string; department: string } | undefined;
+    if (!tRow) {
+      res.status(404).json({ error: 'Selected teacher was not found in this school.' });
+      return;
+    }
+    teacherName = tRow.full_name;
+    if (!dept) dept = tRow.department || 'Teaching Faculty';
+  }
+  if (!teacherName) {
+    res.status(400).json({ error: 'Please select a lecturer or staff member to assess.' });
+    return;
+  }
+
+  const clampRating = (n: unknown) => Math.max(1, Math.min(5, Math.round(Number(n) || 4)));
+  const clarity = clampRating(body.clarity_rating);
+  const punctuality = clampRating(body.punctuality_rating);
+  const mastery = clampRating(body.mastery_rating);
+  const overall = Math.round(((clarity + punctuality + mastery) / 3) * 10) / 10;
+
+  const info = db
+    .prepare(
+      `INSERT INTO staff_evaluations (school_id, teacher_id, teacher_name, subject_or_department, clarity_rating, punctuality_rating, mastery_rating, overall_rating, comments, submitted_by_user_id, submitted_by_role)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      auth.schoolId,
+      teacherId,
+      teacherName,
+      dept,
+      clarity,
+      punctuality,
+      mastery,
+      overall,
+      String(body.comments || '').trim().slice(0, 600),
+      auth.userId,
+      auth.roleName || auth.role
+    );
+  const created = db
+    .prepare(
+      `SELECT id, teacher_id, teacher_name, subject_or_department, clarity_rating, punctuality_rating, mastery_rating, overall_rating, comments, submitted_by_role, created_at
+       FROM staff_evaluations WHERE id = ? AND school_id = ?`
+    )
+    .get(info.lastInsertRowid, auth.schoolId);
+  res.status(201).json(created);
+});
+
+// Automated Report Scheduling
+app.get('/api/campus-services/report-schedules', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Automated report scheduling is restricted to school staff and administrators.' });
+    return;
+  }
+  const rows = db
+    .prepare('SELECT * FROM scheduled_reports WHERE school_id = ? ORDER BY id DESC')
+    .all(req.auth!.schoolId);
+  res.json(rows);
+});
+
+app.post('/api/campus-services/report-schedules', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  if (isStudentOrParent(auth)) {
+    res.status(403).json({ error: 'Automated report scheduling is restricted to school staff and administrators.' });
+    return;
+  }
+  const body = req.body as {
+    title?: string;
+    module_key?: string;
+    frequency?: string;
+    format?: string;
+    recipient_email?: string;
+  };
+  const title = String(body.title || '').trim().slice(0, 140);
+  const recipientEmail = String(body.recipient_email || '').trim().slice(0, 140);
+  if (!title || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
+    res.status(400).json({ error: 'Report schedule title and valid recipient email are required.' });
+    return;
+  }
+  const frequency = ['Daily', 'Weekly', 'Monthly', 'End of Term'].includes(String(body.frequency))
+    ? String(body.frequency)
+    : 'Weekly';
+  const format = ['PDF', 'CSV'].includes(String(body.format)) ? String(body.format) : 'PDF';
+  const offsetDays = frequency === 'Daily' ? 1 : frequency === 'Weekly' ? 7 : frequency === 'Monthly' ? 30 : 60;
+  const nextRun = formatDateOffset(offsetDays);
+
+  const info = db
+    .prepare(
+      `INSERT INTO scheduled_reports (school_id, title, module_key, frequency, format, recipient_email, is_active, next_run_at, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
+    )
+    .run(auth.schoolId, title, String(body.module_key || 'student_management').slice(0, 60), frequency, format, recipientEmail, nextRun, auth.userId);
+  const created = db.prepare('SELECT * FROM scheduled_reports WHERE id = ? AND school_id = ?').get(info.lastInsertRowid, auth.schoolId);
+  res.status(201).json(created);
+});
+
+app.patch('/api/campus-services/report-schedules/:id', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  if (isStudentOrParent(auth)) {
+    res.status(403).json({ error: 'Restricted to school staff and administrators.' });
+    return;
+  }
+  const body = req.body as { is_active?: boolean; run_now?: boolean };
+  const row = db
+    .prepare('SELECT * FROM scheduled_reports WHERE id = ? AND school_id = ?')
+    .get(Number(req.params.id), auth.schoolId) as Record<string, unknown> | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Report schedule not found.' });
+    return;
+  }
+  if (body.run_now) {
+    db.prepare("UPDATE scheduled_reports SET last_run_at = datetime('now') WHERE id = ? AND school_id = ?").run(
+      Number(req.params.id),
+      auth.schoolId
+    );
+  }
+  if (typeof body.is_active === 'boolean') {
+    db.prepare('UPDATE scheduled_reports SET is_active = ? WHERE id = ? AND school_id = ?').run(
+      body.is_active ? 1 : 0,
+      Number(req.params.id),
+      auth.schoolId
+    );
+  }
+  const updated = db.prepare('SELECT * FROM scheduled_reports WHERE id = ? AND school_id = ?').get(Number(req.params.id), auth.schoolId);
+  res.json(updated);
+});
+
+app.delete('/api/campus-services/report-schedules/:id', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Restricted to school staff and administrators.' });
+    return;
+  }
+  db.prepare('DELETE FROM scheduled_reports WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+  res.json({ deleted: true });
+});
+
+// Matriculation Oath
+app.get('/api/campus-services/oath', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const myOath = db
+    .prepare('SELECT * FROM matriculation_oaths WHERE school_id = ? AND user_id = ?')
+    .get(auth.schoolId, auth.userId);
+  const allOaths = isStudentOrParent(auth)
+    ? []
+    : db
+        .prepare('SELECT * FROM matriculation_oaths WHERE school_id = ? ORDER BY signed_at DESC LIMIT 50')
+        .all(auth.schoolId);
+  res.json({
+    myOath: myOath || null,
+    recentSigners: allOaths,
+  });
+});
+
+app.post('/api/campus-services/oath', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const { signer_name, oath_statement } = req.body as { signer_name?: string; oath_statement?: string };
+  const cleanSigner = String(signer_name || auth.fullName).trim().slice(0, 120);
+  const statement = String(
+    oath_statement ||
+      'I solemnly pledge to uphold academic integrity, respect fellow students and faculty, obey institutional regulations, and pursue excellence with honor.'
+  )
+    .trim()
+    .slice(0, 600);
+
+  db.prepare(`
+    INSERT INTO matriculation_oaths (school_id, user_id, signer_name, role_label, oath_statement, signed_at)
+    VALUES (?, ?, ?, ?, ?, datetime('now'))
+    ON CONFLICT(school_id, user_id) DO UPDATE SET
+      signer_name = excluded.signer_name,
+      oath_statement = excluded.oath_statement,
+      signed_at = datetime('now')
+  `).run(auth.schoolId, auth.userId, cleanSigner, auth.roleName || auth.role, statement);
+
+  const saved = db
+    .prepare('SELECT * FROM matriculation_oaths WHERE school_id = ? AND user_id = ?')
+    .get(auth.schoolId, auth.userId);
+  res.status(201).json(saved);
+});
+
+// Academic Standing & Status Checker
+app.get('/api/campus-services/status', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const schoolRow = db
+    .prepare('SELECT name, academic_year, current_term FROM schools WHERE id = ?')
+    .get(auth.schoolId) as { name: string; academic_year: string; current_term: string };
+
+  const oathRow = db
+    .prepare('SELECT signed_at FROM matriculation_oaths WHERE school_id = ? AND user_id = ?')
+    .get(auth.schoolId, auth.userId) as { signed_at?: string } | undefined;
+
+  let studentIds = auth.linkedStudentIds;
+  if (studentIds.length === 0 && !isStudentOrParent(auth)) {
+    const sample = db
+      .prepare('SELECT id FROM students WHERE school_id = ? AND is_archived = 0 ORDER BY id ASC LIMIT 5')
+      .all(auth.schoolId) as Array<{ id: number }>;
+    studentIds = sample.map((s) => s.id);
+  }
+
+  const linkedStudents: Array<{
+    id: number;
+    student_code: string;
+    name: string;
+    grade_level: string;
+    section: string;
+    status: string;
+    outstanding_balance: number;
+  }> = [];
+
+  for (const sid of studentIds) {
+    const st = db
+      .prepare('SELECT id, student_code, first_name, last_name, grade_level, section, status FROM students WHERE id = ? AND school_id = ?')
+      .get(sid, auth.schoolId) as
+      | { id: number; student_code: string; first_name: string; last_name: string; grade_level: string; section: string; status: string }
+      | undefined;
+    if (!st) continue;
+    const balRow = db
+      .prepare("SELECT COALESCE(SUM(amount), 0) as bal FROM fee_invoices WHERE school_id = ? AND student_id = ? AND is_archived = 0 AND status IN ('Pending', 'Overdue')")
+      .get(auth.schoolId, sid) as { bal: number };
+    linkedStudents.push({
+      id: st.id,
+      student_code: st.student_code,
+      name: `${st.first_name} ${st.last_name}`,
+      grade_level: st.grade_level,
+      section: st.section,
+      status: st.status,
+      outstanding_balance: balRow.bal || 0,
+    });
+  }
+
+  const totalOutstanding = linkedStudents.reduce((sum, s) => sum + s.outstanding_balance, 0);
+  const feeClearanceStatus = totalOutstanding > 0 ? `GHS ${totalOutstanding.toFixed(2)} Pending` : 'Cleared';
+
+  res.json({
+    accountName: auth.fullName,
+    roleName: auth.roleName || auth.role,
+    academicYear: schoolRow.academic_year,
+    currentTerm: schoolRow.current_term,
+    enrollmentStanding: 'Active & Verified',
+    feeClearanceStatus,
+    attendanceStanding: 'Good Standing',
+    oathSigned: Boolean(oathRow),
+    oathSignedAt: oathRow?.signed_at || null,
+    linkedStudents,
+  });
+});
+
+// =======================
+// GEMINI MULTI-TURN AI ASSISTANT
+// =======================
+
+function getGeminiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    throw new Error('GEMINI_API_KEY_MISSING');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function buildCampusPersonaInstruction(
+  persona: string,
+  school: { name: string; district: string; academic_year: string; current_term: string },
+  auth: ResolvedAuthContext,
+  summaryContext: string
+): string {
+  const baseContext = `You are integrated inside "${school.name}" (${school.district}), academic session ${school.academic_year}, ${school.current_term}. You are assisting ${auth.fullName} (Role: ${auth.roleName || auth.role}). Keep responses well-structured, practical, accurate to Ghana/international school operations (30% class SBA + 70% exam grading, GH₵ tuition ledgers), and concise unless detail is asked for.\n${summaryContext}`;
+
+  switch (persona) {
+    case 'academic_advisor':
+      return `${baseContext}\nRole: Academic & Curriculum Advisor. Help teachers and administrators with 30/70 SBA grading schemes, timetable balance, class promotion readiness, and lesson planning.`;
+    case 'finance_analyst':
+      return `${baseContext}\nRole: Bursar & Tuition Strategy Assistant. Help authorized school finance staff analyze fee collection rates, draft respectful guardian payment reminders, and organize operating budgets.`;
+    case 'study_tutor':
+      return `${baseContext}\nRole: Student Study Tutor & Exam Coach. Explain concepts step-by-step for Creche through JHS/SHS learners, create study checklists, and encourage academic integrity without simply doing graded work.`;
+    case 'policy_writer':
+      return `${baseContext}\nRole: Official School Circular & Notice Drafter. Draft polished PTA announcements, reopening notices, disciplinary guides, and parent SMS/WhatsApp templates.`;
+    case 'campus_copilot':
+    default:
+      return `${baseContext}\nRole: General Campus Operations Copilot. Guide users smoothly across admissions, attendance, UHS e-Health, transcript requests, hostel, transport, and analytics reporting.`;
+  }
+}
+
+app.get('/api/ai/sessions', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const rows = db
+    .prepare(
+      `SELECT id, title, persona, model, updated_at, created_at
+       FROM ai_chat_sessions
+       WHERE school_id = ? AND user_id = ?
+       ORDER BY updated_at DESC, id DESC
+       LIMIT 30`
+    )
+    .all(auth.schoolId, auth.userId);
+  res.json(rows);
+});
+
+app.get('/api/ai/sessions/:id', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const sessionId = Number(req.params.id);
+  const session = db
+    .prepare('SELECT id, title, persona, model, updated_at, created_at FROM ai_chat_sessions WHERE id = ? AND school_id = ? AND user_id = ?')
+    .get(sessionId, auth.schoolId, auth.userId);
+  if (!session) {
+    res.status(404).json({ error: 'Conversation session not found.' });
+    return;
+  }
+  const messages = db
+    .prepare(
+      `SELECT id, session_id, role, model_used, mode, content, created_at
+       FROM ai_chat_messages
+       WHERE session_id = ? AND school_id = ? AND user_id = ?
+       ORDER BY id ASC`
+    )
+    .all(sessionId, auth.schoolId, auth.userId);
+  res.json({ session, messages });
+});
+
+app.delete('/api/ai/sessions/:id', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const sessionId = Number(req.params.id);
+  const result = db
+    .prepare('DELETE FROM ai_chat_sessions WHERE id = ? AND school_id = ? AND user_id = ?')
+    .run(sessionId, auth.schoolId, auth.userId);
+  if (result.changes === 0) {
+    res.status(404).json({ error: 'Conversation session not found.' });
+    return;
+  }
+  res.json({ deleted: true });
+});
+
+app.post('/api/ai/chat', requireAuth, async (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const body = req.body as {
+    message?: string;
+    sessionId?: number | null;
+    mode?: 'fast' | 'general' | 'reasoning';
+    persona?: string;
+  };
+
+  const userMessage = String(body.message || '').trim();
+  if (!userMessage) {
+    res.status(400).json({ error: 'Please enter a message to send.' });
+    return;
+  }
+  if (userMessage.length > 4000) {
+    res.status(400).json({ error: 'Message exceeds maximum length of 4000 characters.' });
+    return;
+  }
+
+  const mode = body.mode === 'fast' || body.mode === 'reasoning' ? body.mode : 'general';
+  const requestedPersona = String(body.persona || 'campus_copilot');
+  const allowedPersonas = ['campus_copilot', 'academic_advisor', 'finance_analyst', 'study_tutor', 'policy_writer'];
+  let persona = allowedPersonas.includes(requestedPersona) ? requestedPersona : 'campus_copilot';
+  if (persona === 'finance_analyst' && isStudentOrParent(auth)) {
+    persona = 'study_tutor';
+  }
+
+  const modelName = mode === 'fast' ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen';
+  const thinkingLevel =
+    mode === 'fast'
+      ? ThinkingLevel.MINIMAL
+      : mode === 'reasoning'
+      ? ThinkingLevel.HIGH
+      : ThinkingLevel.MEDIUM;
+
+  const schoolRow = db
+    .prepare('SELECT name, district, academic_year, current_term FROM schools WHERE id = ?')
+    .get(auth.schoolId) as { name: string; district: string; academic_year: string; current_term: string };
+
+  let summaryContext = '';
+  if (!isStudentOrParent(auth)) {
+    const stuCount = (db.prepare('SELECT COUNT(*) as c FROM students WHERE school_id = ? AND is_archived = 0').get(auth.schoolId) as { c: number }).c;
+    const staffCount = (db.prepare("SELECT COUNT(*) as c FROM teachers WHERE school_id = ? AND status = 'Active'").get(auth.schoolId) as { c: number }).c;
+    const classCount = (db.prepare('SELECT COUNT(*) as c FROM school_classes WHERE school_id = ? AND is_active = 1').get(auth.schoolId) as { c: number }).c;
+    summaryContext = `Live campus overview: ${stuCount} active students across ${classCount} active classes and ${staffCount} active staff members.`;
+  } else {
+    summaryContext = 'User is a student or guardian. Only discuss public campus policies, study guidance, and their own academic questions.';
+  }
+
+  let sessionId = body.sessionId ? Number(body.sessionId) : 0;
+  if (sessionId > 0) {
+    const existing = db
+      .prepare('SELECT id FROM ai_chat_sessions WHERE id = ? AND school_id = ? AND user_id = ?')
+      .get(sessionId, auth.schoolId, auth.userId) as { id: number } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Selected conversation session was not found.' });
+      return;
+    }
+  } else {
+    const titleSnippet = userMessage.slice(0, 60) + (userMessage.length > 60 ? '...' : '');
+    const created = db
+      .prepare(
+        `INSERT INTO ai_chat_sessions (school_id, user_id, title, persona, model)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(auth.schoolId, auth.userId, titleSnippet, persona, modelName);
+    sessionId = Number(created.lastInsertRowid);
+  }
+
+  const priorRows = db
+    .prepare(
+      `SELECT role, content
+       FROM ai_chat_messages
+       WHERE session_id = ? AND school_id = ? AND user_id = ?
+       ORDER BY id ASC
+       LIMIT 30`
+    )
+    .all(sessionId, auth.schoolId, auth.userId) as Array<{ role: 'user' | 'model'; content: string }>;
+
+  const history = priorRows.map((m) => ({
+    role: m.role,
+    parts: [{ text: m.content }],
+  }));
+
+  const systemInstruction = buildCampusPersonaInstruction(persona, schoolRow, auth, summaryContext);
+
+  try {
+    const ai = getGeminiClient();
+    const chat = ai.chats.create({
+      model: modelName,
+      history,
+      config: {
+        systemInstruction,
+        thinkingConfig: { thinkingLevel },
+      },
+    });
+
+    let response;
+    let attempt = 0;
+    while (true) {
+      try {
+        response = await chat.sendMessage({ message: userMessage });
+        break;
+      } catch (err: unknown) {
+        attempt += 1;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (attempt < 2 && (msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('ECONNRESET'))) {
+          await new Promise((r) => setTimeout(r, 600));
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    const replyText = (response?.text || '').trim();
+    if (!replyText) {
+      res.status(502).json({ error: 'Gemini returned an empty response. Please try again.' });
+      return;
+    }
+
+    db.transaction(() => {
+      db.prepare(
+        `INSERT INTO ai_chat_messages (session_id, school_id, user_id, role, model_used, mode, content)
+         VALUES (?, ?, ?, 'user', ?, ?, ?)`
+      ).run(sessionId, auth.schoolId, auth.userId, modelName, mode, userMessage);
+
+      db.prepare(
+        `INSERT INTO ai_chat_messages (session_id, school_id, user_id, role, model_used, mode, content)
+         VALUES (?, ?, ?, 'model', ?, ?, ?)`
+      ).run(sessionId, auth.schoolId, auth.userId, modelName, mode, replyText);
+
+      db.prepare(
+        `UPDATE ai_chat_sessions
+         SET persona = ?, model = ?, updated_at = datetime('now')
+         WHERE id = ? AND school_id = ?`
+      ).run(persona, modelName, sessionId, auth.schoolId);
+    })();
+
+    const messages = db
+      .prepare(
+        `SELECT id, session_id, role, model_used, mode, content, created_at
+         FROM ai_chat_messages
+         WHERE session_id = ? AND school_id = ? AND user_id = ?
+         ORDER BY id ASC`
+      )
+      .all(sessionId, auth.schoolId, auth.userId);
+
+    res.json({
+      sessionId,
+      modelUsed: modelName,
+      persona,
+      reply: replyText,
+      messages,
+    });
+  } catch (err: unknown) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    if (rawMsg === 'GEMINI_API_KEY_MISSING' || rawMsg.includes('API_KEY_INVALID') || rawMsg.includes('PERMISSION_DENIED')) {
+      res.status(503).json({
+        error: 'Gemini API key is not configured or invalid. Please check GEMINI_API_KEY in the Settings > Secrets panel.',
+      });
+      return;
+    }
+    if (rawMsg.includes('RESOURCE_EXHAUSTED') || rawMsg.includes('429')) {
+      res.status(429).json({
+        error: 'Gemini rate quota reached temporarily. Please wait a moment or switch to Fast mode.',
+      });
+      return;
+    }
+    if (rawMsg.includes('NOT_FOUND') || rawMsg.includes('404')) {
+      res.status(400).json({
+        error: `Requested Gemini model (${modelName}) is unavailable. Please try Balanced mode or check API access.`,
+      });
+      return;
+    }
+    res.status(502).json({
+      error: `Unable to reach Gemini assistant: ${rawMsg.slice(0, 200)}`,
+    });
+  }
 });
 
 // =======================

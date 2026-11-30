@@ -10,6 +10,7 @@ import {
   FileSpreadsheet,
   Files,
   KeyRound,
+  Languages,
   Link2,
   Lock,
   MessageSquare,
@@ -27,7 +28,9 @@ import {
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { api } from '../api';
+import { useTranslation } from '../i18n';
 import type {
+  AppLanguage,
   AttendanceReportRow,
   AuthUser,
   ClassResultsResponse,
@@ -43,10 +46,11 @@ import type {
   SessionReportResponse,
   Student,
   Teacher,
+  UserPreferences,
 } from '../types';
-import { downloadCsv, formatCurrency } from '../utils/format';
+import { downloadCsv, formatCurrency, readImageFileAsDataUrl } from '../utils/format';
 import { Avatar } from './Avatar';
-import { Modal } from './Modal';
+import { ImageZoomModal, Modal } from './Modal';
 import { downloadInvoiceReceiptPdf } from './FeesView';
 import { appendTerminalReportToDoc } from './TerminalReportView';
 
@@ -1786,15 +1790,34 @@ export function SalaryReportView({ canExport = true }: { canExport?: boolean }) 
 }
 
 // 11. USER PROFILE & PASSWORD CHANGE VIEW
-export function UserProfileView({ user, school }: { user: AuthUser; school: School }) {
+export function UserProfileView({
+  user,
+  school,
+  onUserUpdated,
+  preferences,
+  onSavePreferences,
+  onThemeChange,
+}: {
+  user: AuthUser;
+  school: School;
+  onUserUpdated?: (updatedUser: AuthUser, updatedSchool?: School) => void;
+  preferences?: UserPreferences;
+  onSavePreferences?: (next: Partial<UserPreferences>) => Promise<void> | void;
+  onThemeChange?: (nextTheme: 'default' | 'light' | 'dark') => void;
+}) {
+  const { language, setLanguage, languages, t } = useTranslation();
   const [linkedStudents, setLinkedStudents] = useState<Student[]>([]);
   const [securityStatus, setSecurityStatus] = useState<SecurityStatus | null>(null);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [saving, setSaving] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [photoMessage, setPhotoMessage] = useState<string | null>(null);
+  const [prefMessage, setPrefMessage] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [zoomOpen, setZoomOpen] = useState(false);
 
   useEffect(() => {
     if (user.linkedStudentIds && user.linkedStudentIds.length > 0) {
@@ -1808,6 +1831,28 @@ export function UserProfileView({ user, school }: { user: AuthUser; school: Scho
       .then(setSecurityStatus)
       .catch(() => setSecurityStatus(null));
   }, [user.linkedStudentIds]);
+
+  async function handleAvatarUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingPhoto(true);
+    setError(null);
+    setPhotoMessage(null);
+    try {
+      const dataUrl = await readImageFileAsDataUrl(file, 2 * 1024 * 1024);
+      const res = await api.updateProfile({
+        full_name: user.fullName,
+        avatar_url: dataUrl,
+      });
+      onUserUpdated?.(res.user, res.school);
+      setPhotoMessage(t('profile.photoUpdatedMsg'));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to upload profile image.');
+    } finally {
+      setUploadingPhoto(false);
+      e.target.value = '';
+    }
+  }
 
   async function handleChangePassword(e: React.FormEvent) {
     e.preventDefault();
@@ -1838,151 +1883,349 @@ export function UserProfileView({ user, school }: { user: AuthUser; school: Scho
     }
   }
 
+  function handleSelectLanguage(nextLang: AppLanguage) {
+    setLanguage(nextLang);
+    onSavePreferences?.({ language: nextLang });
+    setPrefMessage(t('profile.languageSaved'));
+  }
+
+  const displayImage =
+    user.role === 'admin' ? school.logo_url || school.crest_url || user.avatar_url : user.avatar_url;
+
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      <section className="lg:col-span-6 bg-white border border-slate-200 rounded-lg p-6 space-y-5">
-        <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-4">
-          <div className="flex items-center gap-3">
-            <Avatar name={user.fullName} size="md" />
+    <div className="space-y-6">
+      {/* Dedicated User Preferences & Language Toggle Section */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
+          <div className="flex items-start gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900 flex items-center justify-center shrink-0">
+              <Languages className="w-4 h-4 text-[#047857] dark:text-emerald-400" />
+            </div>
             <div>
-              <h2 className="font-display text-sm font-semibold text-slate-900">{user.fullName}</h2>
-              <p className="text-xs text-slate-500">{user.roleName || user.role}</p>
+              <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                {t('profile.preferencesTitle')}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {t('profile.preferencesSubtitle')}
+              </p>
             </div>
           </div>
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-[#047857] bg-emerald-50 border border-emerald-200 rounded-md">
-            <UserCheck className="w-3.5 h-3.5" />
-            <span>Verified Portal Account</span>
-          </span>
+          {prefMessage && (
+            <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-[#047857] dark:text-emerald-300 text-xs px-3 py-1.5 rounded-lg flex items-center gap-1.5">
+              <Check className="w-3.5 h-3.5 shrink-0" />
+              <span>{prefMessage}</span>
+            </div>
+          )}
         </div>
 
-        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
-          <div>
-            <dt className="text-xs text-slate-500">Full Name</dt>
-            <dd className="font-semibold text-slate-900 mt-0.5">{user.fullName}</dd>
-          </div>
-          <div>
-            <dt className="text-xs text-slate-500">Email Address</dt>
-            <dd className="font-mono text-xs text-slate-800 mt-1">{user.email}</dd>
-          </div>
-          <div>
-            <dt className="text-xs text-slate-500">Assigned Role</dt>
-            <dd className="font-medium text-[#047857] mt-0.5">{user.roleName || user.role}</dd>
-          </div>
-          <div>
-            <dt className="text-xs text-slate-500">School Tenant</dt>
-            <dd className="font-medium text-slate-900 mt-0.5">{school.name}</dd>
-          </div>
-        </dl>
-
-        {securityStatus && (
-          <div className="pt-4 border-t border-slate-200 space-y-2">
-            <p className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5 text-[#047857]" />
-              <span>Data Protection &amp; Tenant Isolation</span>
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-md">
-                <p className="font-medium text-slate-800">Payload Encryption</p>
-                <p className="text-[11px] font-mono text-[#047857] mt-0.5">
-                  {securityStatus.encryption.active ? 'Active' : 'Inactive'} · ECDH P-256 + AES-GCM
-                </p>
-              </div>
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-md">
-                <p className="font-medium text-slate-800">Row-Level Tenant Scope</p>
-                <p className="text-[11px] font-mono text-slate-600 mt-0.5">
-                  School Tenant #{securityStatus.rls.tenantIsolationSchoolId}
-                  {securityStatus.rls.postgresConnected
-                    ? ` · ${securityStatus.rls.policiesApplied} PG RLS policies`
-                    : ' · Strict tenant guard'}
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {linkedStudents.length > 0 && (
-          <div className="pt-3 border-t border-slate-200 space-y-2">
-            <p className="text-xs font-semibold text-slate-700">Linked Student Wards</p>
-            <div className="divide-y divide-slate-100 border border-slate-200 rounded-md">
-              {linkedStudents.map((st) => (
-                <div key={st.id} className="px-3 py-2 flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-2">
-                    <Avatar name={`${st.first_name} ${st.last_name}`} photoUrl={st.photo_url} size="xs" />
-                    <span className="font-medium text-slate-900">
-                      {st.first_name} {st.last_name}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Language / Local Dialect Toggle */}
+          <div className="lg:col-span-6 space-y-2.5">
+            <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
+              {t('profile.interfaceLanguage')}
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" role="radiogroup" aria-label={t('profile.interfaceLanguage')}>
+              {languages.map((lang) => {
+                const active = language === lang.code;
+                return (
+                  <button
+                    key={lang.code}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => handleSelectLanguage(lang.code)}
+                    className={`text-left px-3.5 py-2.5 rounded-lg border transition-all flex items-center justify-between gap-2 cursor-pointer ${
+                      active
+                        ? 'border-[#047857] bg-emerald-50/70 dark:bg-emerald-950/50 text-[#047857] dark:text-emerald-300 ring-1 ring-[#047857]/30'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold truncate">{lang.label}</p>
+                      <p className="text-[11px] opacity-80 truncate">{lang.nativeLabel}</p>
+                    </div>
+                    <span
+                      className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded shrink-0 ${
+                        active
+                          ? 'bg-[#047857] text-white'
+                          : 'bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {lang.badge}
                     </span>
-                  </div>
-                  <span className="font-mono text-slate-500">
-                    {st.student_code} · {st.grade_level}
-                    {st.section}
-                  </span>
-                </div>
-              ))}
+                  </button>
+                );
+              })}
             </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {t('profile.languageHelp')}
+            </p>
           </div>
-        )}
+
+          {/* Theme & Layout Quick Toggles */}
+          {preferences && (
+            <div className="lg:col-span-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  {t('profile.surfaceTheme')}
+                </label>
+                <div className="space-y-1.5">
+                  {(
+                    [
+                      { id: 'default', label: t('profile.themeDefault') },
+                      { id: 'light', label: t('profile.themeLight') },
+                      { id: 'dark', label: t('profile.themeDark') },
+                    ] as const
+                  ).map((opt) => {
+                    const active = preferences.theme === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          onThemeChange?.(opt.id);
+                          setPrefMessage(t('profile.languageSaved'));
+                        }}
+                        className={`w-full px-3 py-2 text-xs font-semibold rounded-lg border text-left flex items-center justify-between transition-colors ${
+                          active
+                            ? 'border-[#047857] bg-emerald-50/70 dark:bg-emerald-950/50 text-[#047857] dark:text-emerald-300'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <span>{opt.label}</span>
+                        {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  {t('profile.homeDensity')}
+                </label>
+                <div className="space-y-1.5">
+                  {(
+                    [
+                      { id: 'standard', label: t('profile.layoutStandard') },
+                      { id: 'spacious', label: t('profile.layoutSpacious') },
+                      { id: 'compact', label: t('profile.layoutCompact') },
+                    ] as const
+                  ).map((opt) => {
+                    const active = preferences.home_layout === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          onSavePreferences?.({ home_layout: opt.id });
+                          setPrefMessage(t('profile.languageSaved'));
+                        }}
+                        className={`w-full px-3 py-2 text-xs font-semibold rounded-lg border text-left flex items-center justify-between transition-colors ${
+                          active
+                            ? 'border-[#047857] bg-emerald-50/70 dark:bg-emerald-950/50 text-[#047857] dark:text-emerald-300'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <span>{opt.label}</span>
+                        {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
       </section>
 
-      <form onSubmit={handleChangePassword} className="lg:col-span-6 bg-white border border-slate-200 rounded-lg p-6 space-y-4">
-        <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
-          <KeyRound className="w-4 h-4 text-[#047857]" />
-          <h2 className="font-display text-sm font-semibold text-slate-900">Change Account Password</h2>
-        </div>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <section className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                className="cursor-pointer hover:opacity-85 transition-opacity inline-flex rounded-full focus:outline-none focus:ring-2 focus:ring-[#047857]"
+                onClick={() => setZoomOpen(true)}
+                title="Click to inspect full-resolution photo"
+              >
+                <Avatar name={user.fullName} photoUrl={displayImage} size="md" />
+              </button>
+              <div>
+                <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">{user.fullName}</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">{user.roleName || user.role}</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-md transition-colors">
+                <span>{uploadingPhoto ? t('profile.uploadingPhoto') : t('profile.changePhoto')}</span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={handleAvatarUpload}
+                  disabled={uploadingPhoto}
+                  className="hidden"
+                />
+              </label>
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-[#047857] dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900 rounded-md">
+                <UserCheck className="w-3.5 h-3.5" />
+                <span>{t('profile.verified')}</span>
+              </span>
+            </div>
+          </div>
 
-        {error && <div className="bg-red-50 border border-red-200 text-red-800 text-xs px-3 py-2.5 rounded-lg">{error}</div>}
-        {success && (
-          <div className="bg-emerald-50 border border-emerald-200 text-[#047857] text-xs px-3 py-2.5 rounded-lg flex items-center gap-1.5">
-            <Check className="w-4 h-4" />
-            <span>{success}</span>
-          </div>
-        )}
+          {photoMessage && (
+            <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-[#047857] dark:text-emerald-300 text-xs px-3 py-2 rounded-lg flex items-center gap-1.5">
+              <Check className="w-4 h-4 shrink-0" />
+              <span>{photoMessage}</span>
+            </div>
+          )}
 
-        <div className="space-y-3">
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Current Password *</label>
-            <input
-              required
-              type="password"
-              value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">New Password (min 6 chars) *</label>
-            <input
-              required
-              minLength={6}
-              type="password"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Confirm New Password *</label>
-            <input
-              required
-              minLength={6}
-              type="password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
-            />
-          </div>
-        </div>
+          <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+            <div>
+              <dt className="text-xs text-slate-500 dark:text-slate-400">{t('profile.fullName')}</dt>
+              <dd className="font-semibold text-slate-900 dark:text-white mt-0.5">{user.fullName}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500 dark:text-slate-400">{t('profile.emailAddress')}</dt>
+              <dd className="font-mono text-xs text-slate-800 dark:text-slate-200 mt-1">{user.email}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500 dark:text-slate-400">{t('profile.assignedRole')}</dt>
+              <dd className="font-medium text-[#047857] dark:text-emerald-400 mt-0.5">{user.roleName || user.role}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500 dark:text-slate-400">{t('profile.schoolTenant')}</dt>
+              <dd className="font-medium text-slate-900 dark:text-white mt-0.5">{school.name}</dd>
+            </div>
+          </dl>
 
-        <div className="flex justify-end pt-2 border-t border-slate-200">
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg disabled:opacity-50"
-          >
-            <Award className="w-3.5 h-3.5" />
-            <span>{saving ? 'Updating...' : 'Update Password'}</span>
-          </button>
-        </div>
-      </form>
+          {securityStatus && (
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-[#047857] dark:text-emerald-400" />
+                <span>{t('profile.dataProtection')}</span>
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <div className="p-3 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-md">
+                  <p className="font-medium text-slate-800 dark:text-slate-200">{t('profile.payloadEncryption')}</p>
+                  <p className="text-[11px] font-mono text-[#047857] dark:text-emerald-400 mt-0.5">
+                    {securityStatus.encryption.active ? 'Active' : 'Inactive'} · ECDH P-256 + AES-GCM
+                  </p>
+                </div>
+                <div className="p-3 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-md">
+                  <p className="font-medium text-slate-800 dark:text-slate-200">{t('profile.rowLevelScope')}</p>
+                  <p className="text-[11px] font-mono text-slate-600 dark:text-slate-400 mt-0.5">
+                    School Tenant #{securityStatus.rls.tenantIsolationSchoolId}
+                    {securityStatus.rls.postgresConnected
+                      ? ` · ${securityStatus.rls.policiesApplied} PG RLS policies`
+                      : ' · Strict tenant guard'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {linkedStudents.length > 0 && (
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">{t('profile.linkedWards')}</p>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-700 rounded-md">
+                {linkedStudents.map((st) => (
+                  <div key={st.id} className="px-3 py-2 flex items-center justify-between text-xs">
+                    <div className="flex items-center gap-2">
+                      <Avatar name={`${st.first_name} ${st.last_name}`} photoUrl={st.photo_url} size="xs" />
+                      <span className="font-medium text-slate-900 dark:text-white">
+                        {st.first_name} {st.last_name}
+                      </span>
+                    </div>
+                    <span className="font-mono text-slate-500 dark:text-slate-400">
+                      {st.student_code} · {st.grade_level}
+                      {st.section}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        <form onSubmit={handleChangePassword} className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-4">
+          <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+            <KeyRound className="w-4 h-4 text-[#047857] dark:text-emerald-400" />
+            <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+              {t('profile.changePasswordTitle')}
+            </h2>
+          </div>
+
+          {error && <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-800 dark:text-red-300 text-xs px-3 py-2.5 rounded-lg">{error}</div>}
+          {success && (
+            <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-[#047857] dark:text-emerald-300 text-xs px-3 py-2.5 rounded-lg flex items-center gap-1.5">
+              <Check className="w-4 h-4" />
+              <span>{success}</span>
+            </div>
+          )}
+
+          <div className="space-y-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                {t('profile.currentPassword')}
+              </label>
+              <input
+                required
+                type="password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                {t('profile.newPassword')}
+              </label>
+              <input
+                required
+                minLength={6}
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                {t('profile.confirmPassword')}
+              </label>
+              <input
+                required
+                minLength={6}
+                type="password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end pt-2 border-t border-slate-200 dark:border-slate-800">
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg disabled:opacity-50"
+            >
+              <Award className="w-3.5 h-3.5" />
+              <span>{saving ? t('profile.updating') : t('profile.updatePassword')}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <ImageZoomModal
+        open={zoomOpen}
+        onClose={() => setZoomOpen(false)}
+        imageUrl={displayImage}
+        title={user.role === 'admin' ? `${school.name} (Admin)` : user.fullName}
+        subtitle={user.roleName || user.role}
+      />
     </div>
   );
 }

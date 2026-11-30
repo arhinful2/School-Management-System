@@ -1,17 +1,21 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Menu, Printer, RefreshCw } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Home, Languages, Menu, Moon, Palette, Printer, RefreshCw, Sun } from 'lucide-react';
+import { Avatar } from './components/Avatar';
 import { api, setAuthToken } from './api';
 import { getClassesForLevels } from './ghanaConfig';
 import { PrintReportProvider, usePrintReport } from './context/PrintReportContext';
 import { PrintReportOverlay } from './components/PrintReportOverlay';
+import { LanguageProvider, SUPPORTED_LANGUAGES, translateText } from './i18n';
 import type {
   AdmissionEnquiry,
+  AppLanguage,
   AuthUser,
   ModuleKey,
   OverviewData,
   PermissionAction,
   School,
   SchoolClass,
+  UserPreferences,
 } from './types';
 import { Sidebar, type NavSection } from './components/Sidebar';
 import { GlobalSearch, type SearchSelection } from './components/GlobalSearch';
@@ -52,6 +56,17 @@ import {
   UserProfileView,
   WhatsAppReminderView,
 } from './components/ReferenceModulesViews';
+import {
+  AssessStaffView,
+  HealthClinicView,
+  MatriculationOathView,
+  ReportSchedulesView,
+  StatusCheckerView,
+  StudentsGuideView,
+  TranscriptRequestsView,
+} from './components/PortalServicesViews';
+import { AiAssistantView } from './components/AiAssistantView';
+import { CampusMapView } from './components/CampusMapView';
 
 const SECTION_META: Record<NavSection, { group: string; title: string; subtitle: string }> = {
   home: {
@@ -257,24 +272,92 @@ const SECTION_META: Record<NavSection, { group: string; title: string; subtitle:
   user_profile: {
     group: 'Account',
     title: 'My Profile & Security',
-    subtitle: 'Account role details, encryption & tenant isolation status, and password management',
+    subtitle: 'Account role details, encryption & tenant isolation status, and profile photo management',
+  },
+  status_checker: {
+    group: 'Portal Services',
+    title: 'Academic Status Checker',
+    subtitle: 'Live enrollment standing, attendance summary, tuition balance, and matriculation clearance',
+  },
+  health_clinic: {
+    group: 'Portal Services',
+    title: 'UHS e-Health Services',
+    subtitle: 'Student online health appointment system (SOHAS), infirmary screening, and allergy alerts',
+  },
+  transcript_requests: {
+    group: 'Portal Services',
+    title: 'Transcript & Certificate Requests',
+    subtitle: 'Request official transcripts, attestations, and track registrar issuance progress',
+  },
+  assess_staff: {
+    group: 'Portal Services',
+    title: 'Assess Lecturer / Staff',
+    subtitle: 'Confidential teaching effectiveness, punctuality, and subject mastery evaluation',
+  },
+  report_schedules: {
+    group: 'Main',
+    title: 'Automated Report Scheduling',
+    subtitle: 'Configure recurring weekly and end-of-term PDF/CSV executive digests for leadership',
+  },
+  matriculation_oath: {
+    group: 'Portal Services',
+    title: 'Matriculation Oath',
+    subtitle: 'Official institutional pledge affirming academic integrity and student conduct standards',
+  },
+  students_guide: {
+    group: 'Portal Services',
+    title: "Students' Guide & Handbook",
+    subtitle: 'Academic regulations, 30/70 grading rubric, attendance rules, and campus code of conduct',
+  },
+  campus_map: {
+    group: 'Campus Operations',
+    title: 'Campus & Bus Route Map',
+    subtitle: 'Interactive Google Maps locator for campus landmarks, bus stops, and transit route planning',
+  },
+  ai_assistant: {
+    group: 'Main',
+    title: 'AI Campus Assistant',
+    subtitle: 'Multi-turn Gemini copilot for lesson planning, study tutoring, circular drafting, and campus guidance',
   },
 };
+
+function getInitialLanguage(): AppLanguage {
+  try {
+    const stored = localStorage.getItem('sirbus_ui_language');
+    if (stored === 'en' || stored === 'tw' || stored === 'gaa' || stored === 'ee') {
+      return stored;
+    }
+  } catch {
+    // Ignore storage read failure
+  }
+  return 'en';
+}
 
 function AppContent() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [school, setSchool] = useState<School | null>(null);
+  const [sessionRestoring, setSessionRestoring] = useState(true);
   const [showPublicSite, setShowPublicSite] = useState(false);
 
   const [section, setSection] = useState<NavSection>('overview');
+  const [navHistory, setNavHistory] = useState<NavSection[]>([]);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(false);
   const [classes, setClasses] = useState<SchoolClass[]>([]);
+  const [theme, setTheme] = useState<'default' | 'light' | 'dark'>('default');
+  const [preferences, setPreferences] = useState<UserPreferences>({
+    theme: 'default',
+    home_layout: 'standard',
+    pinned_actions: ['status_checker', 'check_results', 'bill_payments', 'uhs_ehealth'],
+    language: getInitialLanguage(),
+  });
 
   const [focusStudentId, setFocusStudentId] = useState<number | null>(null);
   const [staffSearchQuery, setStaffSearchQuery] = useState<string>('');
   const [focusCourseId, setFocusCourseId] = useState<number | null>(null);
+  const [openQrOnAttendance, setOpenQrOnAttendance] = useState<boolean>(false);
   const [prefillEnquiry, setPrefillEnquiry] = useState<AdmissionEnquiry | null>(null);
   const [reportStudentId, setReportStudentId] = useState<number | null>(null);
   const [reportTerm, setReportTerm] = useState<string>('Term 2');
@@ -394,9 +477,23 @@ function AppContent() {
   );
 
   const allowedSections = useMemo(() => {
-    const set = new Set<NavSection>(['overview', 'user_profile']);
+    const set = new Set<NavSection>([
+      'home',
+      'overview',
+      'campus_map',
+      'ai_assistant',
+      'user_profile',
+      'status_checker',
+      'health_clinic',
+      'transcript_requests',
+      'assess_staff',
+      'matriculation_oath',
+      'students_guide',
+    ]);
     if (!user || !school) return set;
     const isStudentOrParent = user.role === 'student' || user.role === 'parent';
+
+    if (!isStudentOrParent) set.add('report_schedules');
 
     if (can('reports_analytics', 'view')) {
       set.add('analytics');
@@ -465,6 +562,141 @@ function AppContent() {
   }, [user, school, can]);
 
   useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const me = await api.getMe();
+        if (!cancelled && me?.user && me?.school) {
+          setUser(me.user);
+          setSchool(me.school);
+          setReportStudentId(me.user.linkedStudentId || me.user.linkedStudentIds?.[0] || null);
+          setReportTerm(me.school.current_term || 'Term 2');
+        }
+      } catch {
+        // No active session cookie yet
+      } finally {
+        if (!cancelled) setSessionRestoring(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onQuota = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.lang = preferences.language;
+    try {
+      localStorage.setItem('sirbus_ui_language', preferences.language);
+    } catch {
+      // Ignore storage write failure
+    }
+  }, [preferences.language]);
+
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    api
+      .getUserPreferences()
+      .then((prefs) => {
+        if (!cancelled && prefs) {
+          setPreferences({
+            ...prefs,
+            language: prefs.language || 'en',
+          });
+          setTheme(prefs.theme);
+        }
+      })
+      .catch(() => {
+        // Ignore preference fetch fallback
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
+
+  const handleSavePreferences = useCallback(
+    async (patch: Partial<UserPreferences>) => {
+      setPreferences((prev) => {
+        const merged = { ...prev, ...patch };
+        if (patch.theme) setTheme(patch.theme);
+        if (user) {
+          api.saveUserPreferences(patch).catch(() => {});
+        }
+        return merged;
+      });
+    },
+    [user]
+  );
+
+  const handleThemeChange = useCallback(
+    (nextTheme: 'default' | 'light' | 'dark') => {
+      setTheme(nextTheme);
+      setPreferences((prev) => ({ ...prev, theme: nextTheme }));
+      if (user) {
+        api.saveUserPreferences({ theme: nextTheme }).catch(() => {});
+      }
+    },
+    [user]
+  );
+
+  const handleLanguageChange = useCallback(
+    (nextLanguage: AppLanguage) => {
+      setPreferences((prev) => ({ ...prev, language: nextLanguage }));
+      if (user) {
+        api.saveUserPreferences({ language: nextLanguage }).catch(() => {});
+      }
+    },
+    [user]
+  );
+
+  const sectionRef = useRef<NavSection>(section);
+  sectionRef.current = section;
+  const navHistoryRef = useRef<NavSection[]>(navHistory);
+  navHistoryRef.current = navHistory;
+
+  const navigateTo = useCallback((nextSection: NavSection) => {
+    const current = sectionRef.current;
+    if (current === nextSection) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    setNavHistory((hist) => [...hist.slice(-24), current]);
+    if (nextSection !== 'new_admission') {
+      setPrefillEnquiry(null);
+    }
+    setSection(nextSection);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  const handleGoBack = useCallback(() => {
+    const hist = navHistoryRef.current;
+    if (hist.length === 0) return;
+    const prev = hist[hist.length - 1];
+    setNavHistory(hist.slice(0, -1));
+    setSection(prev);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  useEffect(() => {
+    if (
+      section === 'home' ||
+      section === 'overview' ||
+      section === 'user_profile' ||
+      section === 'ai_assistant' ||
+      section === 'campus_map'
+    ) {
+      return;
+    }
     if (user && school && !allowedSections.has(section)) {
       setSection('overview');
     }
@@ -523,6 +755,7 @@ function AppContent() {
       setUser(payload.user);
       setSchool(payload.school);
       setShowPublicSite(false);
+      setNavHistory([]);
       setSection('overview');
       setReportStudentId(payload.user.linkedStudentId || payload.user.linkedStudentIds?.[0] || null);
       setReportTerm(payload.school.current_term || 'Term 2');
@@ -531,11 +764,14 @@ function AppContent() {
   );
 
   const handleSignOut = useCallback(() => {
+    api.logout().catch(() => {});
     setAuthToken(null);
     setUser(null);
     setSchool(null);
     setOverview(null);
     setClasses([]);
+    setNavHistory([]);
+    setSection('overview');
     setShowPublicSite(false);
     setPrefillEnquiry(null);
   }, []);
@@ -544,21 +780,33 @@ function AppContent() {
     (selection: SearchSelection) => {
       if (selection.type === 'student' && allowedSections.has('students')) {
         setFocusStudentId(selection.id);
-        setSection('students');
+        navigateTo('students');
       } else if (selection.type === 'teacher' && allowedSections.has('staff')) {
         setStaffSearchQuery(selection.code);
-        setSection('staff');
+        navigateTo('staff');
       } else if (selection.type === 'course' && allowedSections.has('courses')) {
         setFocusCourseId(selection.id);
-        setSection('courses');
+        navigateTo('courses');
       }
     },
-    [allowedSections]
+    [allowedSections, navigateTo]
   );
 
   const clearStudentFocus = useCallback(() => setFocusStudentId(null), []);
   const clearStaffSearch = useCallback(() => setStaffSearchQuery(''), []);
   const clearCourseFocus = useCallback(() => setFocusCourseId(null), []);
+
+  const activeLang = preferences.language;
+  const tApp = (key: string, fallback?: string) => translateText(activeLang, key, fallback);
+
+  if (sessionRestoring) {
+    return (
+      <div className="min-h-screen bg-[#faf8f3] flex flex-col items-center justify-center text-slate-600 gap-3">
+        <div className="w-9 h-9 rounded-full border-3 border-emerald-200 border-t-[#047857] animate-spin" />
+        <p className="text-sm font-medium">{tApp('ui.restoringSession')}</p>
+      </div>
+    );
+  }
 
   if (!user || !school || showPublicSite) {
     return (
@@ -571,16 +819,26 @@ function AppContent() {
   }
 
   const isStudentOrParent = user.role === 'student' || user.role === 'parent';
-  const meta = SECTION_META[section];
+  const rawMeta = SECTION_META[section];
+  const meta = {
+    group: translateText(activeLang, `bgroup.${rawMeta.group}`, rawMeta.group),
+    title: translateText(activeLang, `nav.${section}.title`, rawMeta.title),
+    subtitle: translateText(activeLang, `nav.${section}.subtitle`, rawMeta.subtitle),
+  };
+  const adminCrest = school.logo_url || school.crest_url;
+  const themeClass =
+    theme === 'dark'
+      ? 'bg-slate-950 text-slate-100 dark'
+      : theme === 'light'
+      ? 'bg-white text-slate-900'
+      : 'bg-[#faf8f3] text-slate-900';
 
   return (
-    <div className="min-h-screen flex bg-[#f4f7f5] text-slate-900">
+    <LanguageProvider language={activeLang} onChangeLanguage={handleLanguageChange}>
+    <div className={`min-h-screen flex transition-colors duration-200 ${themeClass}`}>
       <Sidebar
         active={section}
-        onSelect={(s) => {
-          if (s !== 'new_admission') setPrefillEnquiry(null);
-          setSection(s);
-        }}
+        onSelect={navigateTo}
         user={user}
         school={school}
         mobileOpen={mobileNavOpen}
@@ -590,56 +848,167 @@ function AppContent() {
       />
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="bg-white border-b border-slate-200 px-6 lg:px-8 h-16 flex items-center justify-between gap-4 sm:gap-8 shrink-0">
+        {gmpQuotaExceeded && (
+          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+            <span>
+              Google Maps Platform quota reached. If you are the app owner, visit{' '}
+              <a
+                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline font-semibold text-amber-950 hover:text-amber-800"
+              >
+                maps developer site
+              </a>{' '}
+              for instructions to update your account.
+            </span>
+          </div>
+        )}
+        <header className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-800 px-6 lg:px-8 h-16 flex items-center justify-between gap-4 sm:gap-6 shrink-0">
           <div className="flex items-center gap-3 min-w-0 shrink-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
               aria-label="Open navigation"
-              className="lg:hidden p-1.5 -ml-1.5 text-slate-600 hover:text-slate-900 rounded-md hover:bg-slate-100"
+              className="lg:hidden p-1.5 -ml-1.5 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-md hover:bg-slate-100 dark:hover:bg-slate-800"
             >
               <Menu className="w-5 h-5" />
             </button>
+            {navHistory.length > 0 && (
+              <button
+                type="button"
+                onClick={handleGoBack}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 shadow-2xs transition-colors"
+                title={
+                  SECTION_META[navHistory[navHistory.length - 1]]
+                    ? translateText(
+                        activeLang,
+                        `nav.${navHistory[navHistory.length - 1]}.title`,
+                        SECTION_META[navHistory[navHistory.length - 1]].title
+                      )
+                    : tApp('ui.back')
+                }
+              >
+                <ArrowLeft className="w-3.5 h-3.5 text-[#047857] dark:text-emerald-400" />
+                <span className="hidden sm:inline">{tApp('ui.back')}</span>
+              </button>
+            )}
+            {section !== 'home' && (
+              <button
+                type="button"
+                onClick={() => navigateTo('home')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 shadow-2xs transition-colors"
+                title={tApp('nav.home.title')}
+              >
+                <Home className="w-3.5 h-3.5 text-[#047857] dark:text-emerald-400" />
+                <span className="hidden md:inline">{tApp('ui.home')}</span>
+              </button>
+            )}
             <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm min-w-0">
-              <span className="text-slate-400 whitespace-nowrap hidden xl:inline">{meta.group}</span>
-              <span className="text-slate-300 hidden xl:inline" aria-hidden="true">/</span>
-              <span className="text-slate-500 whitespace-nowrap hidden md:inline">
+              <span className="text-slate-400 dark:text-slate-500 whitespace-nowrap hidden xl:inline">{meta.group}</span>
+              <span className="text-slate-300 dark:text-slate-600 hidden xl:inline" aria-hidden="true">/</span>
+              <span className="text-slate-500 dark:text-slate-400 whitespace-nowrap hidden md:inline">
                 {school.academic_year} · {school.current_term}
               </span>
-              <span className="text-slate-300 hidden md:inline" aria-hidden="true">/</span>
-              <span className="font-display font-semibold text-slate-900 truncate">{meta.title}</span>
+              <span className="text-slate-300 dark:text-slate-600 hidden md:inline" aria-hidden="true">/</span>
+              <span className="font-display font-semibold text-slate-900 dark:text-white truncate">{meta.title}</span>
             </nav>
           </div>
 
           <GlobalSearch onSelectResult={handleSearchSelect} />
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <label
+              className="inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 shadow-2xs cursor-pointer"
+              title={tApp('profile.interfaceLanguage')}
+            >
+              <Languages className="w-3.5 h-3.5 text-[#047857] dark:text-emerald-400 shrink-0" />
+              <select
+                aria-label={tApp('ui.language')}
+                value={activeLang}
+                onChange={(e) => handleLanguageChange(e.target.value as AppLanguage)}
+                className="bg-transparent text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer pr-1"
+              >
+                {SUPPORTED_LANGUAGES.map((lang) => (
+                  <option key={lang.code} value={lang.code} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
+                    {lang.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <button
+              type="button"
+              onClick={() =>
+                handleThemeChange(theme === 'default' ? 'light' : theme === 'light' ? 'dark' : 'default')
+              }
+              className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center gap-1.5 shadow-2xs"
+              title={`${tApp('ui.theme')}: ${theme === 'default' ? tApp('ui.cream') : theme === 'light' ? tApp('ui.light') : tApp('ui.dark')}`}
+            >
+              {theme === 'dark' ? (
+                <Moon className="w-3.5 h-3.5 text-indigo-400" />
+              ) : theme === 'light' ? (
+                <Sun className="w-3.5 h-3.5 text-amber-500" />
+              ) : (
+                <Palette className="w-3.5 h-3.5 text-[#047857]" />
+              )}
+              <span className="capitalize hidden sm:inline">
+                {theme === 'default' ? tApp('ui.cream') : theme === 'light' ? tApp('ui.light') : tApp('ui.dark')}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateTo('user_profile')}
+              className="flex items-center gap-2 pl-2 pr-3 py-1 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-800"
+              title={tApp('nav.user_profile.title')}
+            >
+              {user.role === 'admin' ? (
+                adminCrest ? (
+                  <img
+                    src={adminCrest}
+                    alt={school.name}
+                    className="w-7 h-7 rounded-full object-cover border border-emerald-500/30 bg-[#059669]"
+                  />
+                ) : (
+                  <div className="w-7 h-7 rounded-full bg-[#059669] text-white flex items-center justify-center font-display font-bold text-xs">
+                    {school.name.slice(0, 2).toUpperCase()}
+                  </div>
+                )
+              ) : (
+                <Avatar name={user.fullName} photoUrl={user.avatar_url} size="xs" />
+              )}
+              <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate max-w-[110px] hidden sm:inline">
+                {user.role === 'admin' ? school.name : user.fullName}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={handleGlobalPrint}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap shadow-2xs transition-colors shrink-0"
-              title="Official Print & PDF Document Studio"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg whitespace-nowrap shadow-2xs transition-colors shrink-0"
+              title={tApp('ui.printReport')}
             >
-              <Printer className="w-3.5 h-3.5 text-[#047857]" />
-              <span className="hidden sm:inline">Print / PDF Report</span>
+              <Printer className="w-3.5 h-3.5 text-[#047857] dark:text-emerald-400" />
+              <span className="hidden sm:inline">{tApp('ui.printReport')}</span>
             </button>
             {section === 'overview' && (
               <>
                 <button
                   type="button"
                   onClick={loadOverview}
-                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0"
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg whitespace-nowrap shrink-0"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${overviewLoading ? 'animate-spin' : ''}`} />
-                  <span>Refresh</span>
+                  <span>{tApp('ui.refresh')}</span>
                 </button>
                 {!isStudentOrParent && allowedSections.has('attendance') && can('attendance', 'create') && (
                   <button
                     type="button"
-                    onClick={() => setSection('attendance')}
+                    onClick={() => navigateTo('attendance')}
                     className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg transition-colors whitespace-nowrap shrink-0"
                   >
-                    Take Attendance
+                    {tApp('ui.takeAttendance')}
                   </button>
                 )}
               </>
@@ -649,17 +1018,33 @@ function AppContent() {
 
         <main className="flex-1 px-6 lg:px-8 py-6 max-w-7xl w-full mx-auto">
           <div className="mb-6">
-            <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+            <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
               {meta.title}
             </h1>
-            <p className="mt-1 text-sm text-slate-500">{meta.subtitle}</p>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{meta.subtitle}</p>
           </div>
 
           {section === 'home' && (
             <HomePortalView
-              onNavigate={setSection}
+              onNavigate={navigateTo}
+              onOpenQrScanner={() => {
+                if (!isStudentOrParent && allowedSections.has('attendance') && (can('attendance', 'create') || can('attendance', 'edit'))) {
+                  setOpenQrOnAttendance(true);
+                  navigateTo('attendance');
+                  return true;
+                }
+                if (isStudentOrParent && allowedSections.has('status_checker')) {
+                  navigateTo('status_checker');
+                  return true;
+                }
+                return false;
+              }}
               school={school}
               user={user}
+              allowedSections={allowedSections}
+              preferences={preferences}
+              onSavePreferences={handleSavePreferences}
+              onThemeChange={handleThemeChange}
             />
           )}
 
@@ -667,7 +1052,7 @@ function AppContent() {
             <OverviewView
               data={overview}
               loading={overviewLoading}
-              onNavigate={setSection}
+              onNavigate={navigateTo}
               onRefresh={loadOverview}
               readOnly={isStudentOrParent}
               canCreateDeadline={!isStudentOrParent && can('academic_management', 'create')}
@@ -686,7 +1071,7 @@ function AppContent() {
               canEdit={can('admissions_enrolment', 'edit')}
               onAdmitEnquiry={(enq) => {
                 setPrefillEnquiry(enq);
-                setSection('new_admission');
+                navigateTo('new_admission');
               }}
             />
           )}
@@ -704,13 +1089,13 @@ function AppContent() {
               school={school}
               schoolName={school.name}
               onOpenIdDesigner={
-                allowedSections.has('id_cards') ? () => setSection('id_cards') : undefined
+                allowedSections.has('id_cards') ? () => navigateTo('id_cards') : undefined
               }
               onAdmitNew={
                 !isStudentOrParent && can('admissions_enrolment', 'create')
                   ? () => {
                       setPrefillEnquiry(null);
-                      setSection('new_admission');
+                      navigateTo('new_admission');
                     }
                   : undefined
               }
@@ -718,7 +1103,7 @@ function AppContent() {
                 allowedSections.has('terminal_report')
                   ? (sid) => {
                       setReportStudentId(sid);
-                      setSection('terminal_report');
+                      navigateTo('terminal_report');
                     }
                   : undefined
               }
@@ -731,11 +1116,11 @@ function AppContent() {
               prefillEnquiry={prefillEnquiry}
               onSuccess={() => {
                 setPrefillEnquiry(null);
-                setSection('students');
+                navigateTo('students');
               }}
               onCancel={() => {
                 setPrefillEnquiry(null);
-                setSection('students');
+                navigateTo('students');
               }}
             />
           )}
@@ -751,7 +1136,7 @@ function AppContent() {
                 allowedSections.has('terminal_report')
                   ? (sid) => {
                       setReportStudentId(sid);
-                      setSection('terminal_report');
+                      navigateTo('terminal_report');
                     }
                   : undefined
               }
@@ -815,7 +1200,11 @@ function AppContent() {
           )}
 
           {section === 'attendance' && allowedSections.has('attendance') && (
-            <AttendanceView readOnly={isStudentOrParent || (!can('attendance', 'create') && !can('attendance', 'edit'))} />
+            <AttendanceView
+              readOnly={isStudentOrParent || (!can('attendance', 'create') && !can('attendance', 'edit'))}
+              autoOpenScanner={openQrOnAttendance}
+              onAutoOpenHandled={() => setOpenQrOnAttendance(false)}
+            />
           )}
 
           {section === 'attendance_report' && allowedSections.has('attendance_report') && (
@@ -839,7 +1228,7 @@ function AppContent() {
               onOpenReport={(sid, t) => {
                 setReportStudentId(sid);
                 setReportTerm(t);
-                setSection('terminal_report');
+                navigateTo('terminal_report');
               }}
             />
           )}
@@ -851,7 +1240,7 @@ function AppContent() {
               onOpenStudentReport={(sid, t) => {
                 setReportStudentId(sid);
                 setReportTerm(t);
-                setSection('terminal_report');
+                navigateTo('terminal_report');
               }}
             />
           )}
@@ -922,7 +1311,7 @@ function AppContent() {
               school={school}
               schoolName={school.name}
               onOpenIdDesigner={
-                allowedSections.has('id_cards') ? () => setSection('id_cards') : undefined
+                allowedSections.has('id_cards') ? () => navigateTo('id_cards') : undefined
               }
             />
           )}
@@ -953,7 +1342,12 @@ function AppContent() {
               isStudentOrParent={isStudentOrParent}
               canCreate={!isStudentOrParent && can('transport', 'create')}
               canDelete={!isStudentOrParent && can('transport', 'delete')}
+              onOpenMap={() => navigateTo('campus_map')}
             />
+          )}
+
+          {section === 'campus_map' && (
+            <CampusMapView school={school} canViewTransport={can('transport', 'view')} />
           )}
 
           {section === 'hostel' && allowedSections.has('hostel') && (
@@ -1020,19 +1414,84 @@ function AppContent() {
               school={school}
               canEdit={can('school_settings', 'edit')}
               onSchoolUpdated={setSchool}
-              onOpenGovernance={() => setSection('governance')}
+              onOpenGovernance={() => navigateTo('governance')}
               onOpenIdDesigner={
-                allowedSections.has('id_cards') ? () => setSection('id_cards') : undefined
+                allowedSections.has('id_cards') ? () => navigateTo('id_cards') : undefined
               }
             />
           )}
 
           {section === 'user_profile' && (
-            <UserProfileView user={user} school={school} />
+            <UserProfileView
+              user={user}
+              school={school}
+              onUserUpdated={(updatedUser) => setUser(updatedUser)}
+              preferences={preferences}
+              onSavePreferences={handleSavePreferences}
+              onThemeChange={handleThemeChange}
+            />
           )}
+
+          {section === 'status_checker' && allowedSections.has('status_checker') && (
+            <StatusCheckerView school={school} onNavigate={navigateTo} />
+          )}
+
+          {section === 'health_clinic' && allowedSections.has('health_clinic') && (
+            <HealthClinicView user={user} activeClassNames={activeClassNames} />
+          )}
+
+          {section === 'transcript_requests' && allowedSections.has('transcript_requests') && (
+            <TranscriptRequestsView user={user} school={school} />
+          )}
+
+          {section === 'assess_staff' && allowedSections.has('assess_staff') && (
+            <AssessStaffView />
+          )}
+
+          {section === 'report_schedules' && allowedSections.has('report_schedules') && (
+            <ReportSchedulesView user={user} />
+          )}
+
+          {section === 'matriculation_oath' && allowedSections.has('matriculation_oath') && (
+            <MatriculationOathView user={user} school={school} />
+          )}
+
+          {section === 'students_guide' && allowedSections.has('students_guide') && (
+            <StudentsGuideView school={school} onNavigate={navigateTo} />
+          )}
+
+          {section === 'ai_assistant' && (
+            <AiAssistantView user={user} school={school} />
+          )}
+
+          {section !== 'home' &&
+            section !== 'overview' &&
+            section !== 'user_profile' &&
+            section !== 'ai_assistant' &&
+            section !== 'campus_map' &&
+            !allowedSections.has(section) && (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center max-w-lg mx-auto space-y-3">
+                <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                  {tApp('ui.moduleUnavailableTitle')}
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-slate-400">
+                  {tApp('ui.moduleUnavailableDesc')}
+                </p>
+                <div className="pt-2 flex justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('home')}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg"
+                  >
+                    {tApp('ui.returnHome')}
+                  </button>
+                </div>
+              </div>
+            )}
         </main>
       </div>
     </div>
+    </LanguageProvider>
   );
 }
 

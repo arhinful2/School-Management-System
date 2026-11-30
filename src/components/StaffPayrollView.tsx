@@ -28,7 +28,7 @@ import {
   resolveCardDesign,
   teacherToCardSubject,
 } from './IdCardStudio';
-import { Drawer, Modal } from './Modal';
+import { Drawer, ImageZoomModal, Modal } from './Modal';
 import { formatCurrency, readImageFileAsDataUrl } from '../utils/format';
 
 function formatMoney(v: number): string {
@@ -86,6 +86,7 @@ export function StaffManagementView({
   const [profileData, setProfileData] = useState<TeacherProfile | null>(null);
 
   const [qrStaff, setQrStaff] = useState<Teacher | null>(null);
+  const [zoomImage, setZoomImage] = useState<{ url?: string | null; title: string; subtitle?: string } | null>(null);
   const [qrImageUrl, setQrImageUrl] = useState('');
   const [exportingCard, setExportingCard] = useState(false);
 
@@ -326,11 +327,17 @@ export function StaffManagementView({
                     </td>
                     <td className="py-2.5 px-4 whitespace-nowrap">
                       <div className="flex items-center gap-3">
-                        <Avatar
-                          name={`${t.first_name} ${t.last_name}`}
-                          photoUrl={t.photo_url}
-                          size="sm"
-                        />
+                        <div
+                          className="cursor-pointer hover:opacity-80 transition-opacity inline-block"
+                          onClick={() => setZoomImage({ url: t.photo_url, title: `${t.first_name} ${t.last_name}`, subtitle: `Staff Code: ${t.employee_code} · ${t.designation}` })}
+                          title="Click to view full photo"
+                        >
+                          <Avatar
+                            name={`${t.first_name} ${t.last_name}`}
+                            photoUrl={t.photo_url}
+                            size="sm"
+                          />
+                        </div>
                         <div className="min-w-0">
                           <button
                             type="button"
@@ -581,11 +588,17 @@ export function StaffManagementView({
         ) : (
           <div className="space-y-6">
             <div className="flex items-center gap-4 p-4 bg-slate-50 border border-slate-200 rounded-lg">
-              <Avatar
-                name={`${profileData.teacher.first_name} ${profileData.teacher.last_name}`}
-                photoUrl={profileData.teacher.photo_url}
-                size="lg"
-              />
+              <div
+                className="cursor-pointer hover:opacity-80 transition-opacity inline-block"
+                onClick={() => setZoomImage({ url: profileData.teacher.photo_url, title: `${profileData.teacher.first_name} ${profileData.teacher.last_name}`, subtitle: `Staff Code: ${profileData.teacher.employee_code} · ${profileData.teacher.designation}` })}
+                title="Click to zoom passport photo"
+              >
+                <Avatar
+                  name={`${profileData.teacher.first_name} ${profileData.teacher.last_name}`}
+                  photoUrl={profileData.teacher.photo_url}
+                  size="lg"
+                />
+              </div>
               <div className="min-w-0 flex-1">
                 <p className="font-display text-base font-bold text-slate-900 truncate">
                   {profileData.teacher.first_name} {profileData.teacher.last_name}
@@ -833,6 +846,14 @@ export function StaffManagementView({
           </div>
         )}
       </Modal>
+
+      <ImageZoomModal
+        open={Boolean(zoomImage)}
+        onClose={() => setZoomImage(null)}
+        imageUrl={zoomImage?.url}
+        title={zoomImage?.title || ''}
+        subtitle={zoomImage?.subtitle}
+      />
     </div>
   );
 }

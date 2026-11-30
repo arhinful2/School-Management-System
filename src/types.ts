@@ -55,6 +55,7 @@ export interface School {
   is_demo: number;
   motto?: string;
   logo_url?: string;
+  crest_url?: string;
   primary_color?: string;
   currency?: string;
   class_teacher_signature_url?: string;
@@ -76,6 +77,7 @@ export interface AuthUser {
   staffType: string;
   fullName: string;
   email: string;
+  avatar_url?: string;
   linkedStudentId: number | null;
   linkedStudentIds: number[];
   permissions: PermissionMatrix;
@@ -820,3 +822,248 @@ export interface AnalyticsSummary {
     announcementsCount: number;
   };
 }
+
+export interface ClassCensusRow {
+  className: string;
+  levelKey: string;
+  capacity: number;
+  classTeacher: string;
+  totalStudents: number;
+  boys: number;
+  girls: number;
+  occupancyPercent: number;
+}
+
+export interface StudentCensusResponse {
+  totals: {
+    totalStudents: number;
+    totalBoys: number;
+    totalGirls: number;
+    boysPercent: number;
+    girlsPercent: number;
+    genderRatio: string;
+    totalClasses: number;
+  };
+  classes: ClassCensusRow[];
+  liveCounts: {
+    enquiriesTotal: number;
+    enquiriesPending: number;
+    enquiriesAdmitted: number;
+    attendancePresent: number;
+    attendanceLate: number;
+    attendanceAbsent: number;
+    invoicesBilled: number;
+    invoicesCollected: number;
+    payrollTotal: number;
+    staffCount: number;
+    booksCount: number;
+    activeLoans: number;
+    transportRiders: number;
+    hostelBoarders: number;
+    inventoryItems: number;
+    announcementsCount: number;
+    documentsCount: number;
+  };
+}
+
+export interface GlobalAnalyticsExportResponse {
+  generatedAt: string;
+  school: {
+    name: string;
+    academicYear: string;
+    currentTerm: string;
+    district: string;
+  };
+  executiveMetrics: {
+    totalStudents: number;
+    totalBoys: number;
+    totalGirls: number;
+    genderRatio: string;
+    totalClasses: number;
+    activeStaff: number;
+    activeSubjects: number;
+    attendanceRatePct: number;
+    academicAveragePct: number;
+    honorRollMarks: number;
+    totalFeesBilled: number;
+    totalFeesCollected: number;
+    totalFeesOutstanding: number;
+    feeCollectionRatePct: number;
+    totalOperatingExpenses: number;
+    totalPayrollNet: number;
+  };
+  classPerformance: Array<{
+    className: string;
+    levelKey: string;
+    classTeacher: string;
+    totalStudents: number;
+    boys: number;
+    girls: number;
+    capacity: number;
+    occupancyPct: number;
+    attendanceMarked: number;
+    attendancePresent: number;
+    attendanceRatePct: number;
+    averageGradePct: number;
+    feesBilled: number;
+    feesCollected: number;
+  }>;
+  subjectPerformance: Array<{
+    courseCode: string;
+    title: string;
+    department: string;
+    gradeLevel: string;
+    teacherName: string;
+    gradedCount: number;
+    avgClassScore30: number;
+    avgExamScore70: number;
+    avgTotalPct: number;
+    passRatePct: number;
+    honorCount: number;
+  }>;
+  studentMetrics: Array<{
+    studentCode: string;
+    fullName: string;
+    gradeLevel: string;
+    section: string;
+    gender: string;
+    status: string;
+    attendancePresent: number;
+    attendanceTotal: number;
+    attendanceRatePct: number;
+    gradedSubjects: number;
+    averageScorePct: number;
+    feesBilled: number;
+    feesPaid: number;
+    feesBalance: number;
+  }>;
+}
+
+export type AppLanguage = 'en' | 'tw' | 'gaa' | 'ee';
+
+export interface UserPreferences {
+  theme: 'default' | 'light' | 'dark';
+  home_layout: 'standard' | 'spacious' | 'compact';
+  pinned_actions: string[];
+  language: AppLanguage;
+}
+
+export interface HealthRecordItem {
+  id: number;
+  student_name: string;
+  grade_level: string;
+  visit_type: 'Appointment' | 'Clinic Visit' | 'Allergy Flag' | 'Health Screening';
+  symptoms: string;
+  treatment: string;
+  nurse_name: string;
+  status: 'Scheduled' | 'Treated' | 'Referred' | 'Active Flag';
+  visit_date: string;
+  created_at: string;
+}
+
+export interface TranscriptRequestItem {
+  id: number;
+  requester_name: string;
+  student_code: string;
+  document_type: 'Official Transcript' | 'Enrollment Attestation' | 'Transfer Certificate' | 'Fee Clearance Letter';
+  destination: string;
+  delivery_method: 'PDF Download' | 'Sealed Hardcopy' | 'Email Dispatch';
+  status: 'Pending' | 'Processing' | 'Ready' | 'Issued';
+  notes: string;
+  requested_at: string;
+}
+
+export interface StaffEvaluationItem {
+  id: number;
+  teacher_id: number | null;
+  teacher_name: string;
+  subject_or_department: string;
+  clarity_rating: number;
+  punctuality_rating: number;
+  mastery_rating: number;
+  overall_rating: number;
+  comments: string;
+  submitted_by_role: string;
+  created_at: string;
+}
+
+export interface ReportScheduleItem {
+  id: number;
+  title: string;
+  module_key: string;
+  frequency: 'Daily' | 'Weekly' | 'Monthly' | 'End of Term';
+  format: 'PDF' | 'CSV';
+  recipient_email: string;
+  is_active: number;
+  last_run_at: string | null;
+  next_run_at: string;
+  created_at: string;
+}
+
+export interface MatriculationOathRecord {
+  id: number;
+  user_id: number;
+  signer_name: string;
+  role_label: string;
+  oath_statement: string;
+  signed_at: string;
+}
+
+export interface StatusCheckerSummary {
+  accountName: string;
+  roleName: string;
+  academicYear: string;
+  currentTerm: string;
+  enrollmentStanding: string;
+  feeClearanceStatus: string;
+  attendanceStanding: string;
+  oathSigned: boolean;
+  oathSignedAt: string | null;
+  linkedStudents: Array<{
+    id: number;
+    student_code: string;
+    name: string;
+    grade_level: string;
+    section: string;
+    status: string;
+    outstanding_balance: number;
+  }>;
+}
+
+export type AiChatMode = 'fast' | 'general' | 'reasoning';
+
+export type AiPersonaKey =
+  | 'campus_copilot'
+  | 'academic_advisor'
+  | 'study_tutor'
+  | 'finance_analyst'
+  | 'policy_writer';
+
+export interface AiChatSessionItem {
+  id: number;
+  title: string;
+  persona: AiPersonaKey;
+  model: string;
+  updated_at: string;
+  created_at: string;
+}
+
+export interface AiChatMessageItem {
+  id: number;
+  session_id: number;
+  role: 'user' | 'model';
+  model_used: string;
+  mode: AiChatMode;
+  content: string;
+  created_at: string;
+}
+
+export interface AiChatResponse {
+  sessionId: number;
+  modelUsed: string;
+  persona: AiPersonaKey;
+  reply: string;
+  messages: AiChatMessageItem[];
+}
+
+

@@ -18,7 +18,7 @@ import { api } from '../api';
 import type { School, Student, StudentDossier, StudentStatus } from '../types';
 import { formatCurrency, readImageFileAsDataUrl } from '../utils/format';
 import { Avatar } from './Avatar';
-import { Drawer, Modal } from './Modal';
+import { Drawer, ImageZoomModal, Modal } from './Modal';
 import { StudentIdCardModal } from './StudentIdCardModal';
 
 const emptyForm = {
@@ -83,6 +83,7 @@ export function StudentsView({
   const [dossier, setDossier] = useState<StudentDossier | null>(null);
   const [dossierLoading, setDossierLoading] = useState(false);
   const [idCardStudent, setIdCardStudent] = useState<Student | null>(null);
+  const [zoomImage, setZoomImage] = useState<{ url?: string | null; title: string; subtitle?: string } | null>(null);
 
   const availableGrades = ['All', ...activeClassNames];
 
@@ -333,11 +334,17 @@ export function StudentsView({
                     </td>
                     <td className="py-2.5 px-4 whitespace-nowrap">
                       <div className="flex items-center gap-3">
-                        <Avatar
-                          name={`${s.first_name} ${s.last_name}`}
-                          photoUrl={s.photo_url}
-                          size="sm"
-                        />
+                        <div
+                          className="cursor-pointer hover:opacity-80 transition-opacity inline-block"
+                          onClick={() => setZoomImage({ url: s.photo_url, title: `${s.first_name} ${s.last_name}`, subtitle: `Student ID: ${s.student_code} · ${s.grade_level}` })}
+                          title="Click to view full photo"
+                        >
+                          <Avatar
+                            name={`${s.first_name} ${s.last_name}`}
+                            photoUrl={s.photo_url}
+                            size="sm"
+                          />
+                        </div>
                         <div className="min-w-0">
                           <button
                             type="button"
@@ -624,11 +631,17 @@ export function StudentsView({
         ) : (
           <div className="space-y-6">
             <div className="flex items-center gap-4 p-4 bg-slate-50 border border-slate-200 rounded-lg">
-              <Avatar
-                name={`${dossier.student.first_name} ${dossier.student.last_name}`}
-                photoUrl={dossier.student.photo_url}
-                size="lg"
-              />
+              <div
+                className="cursor-pointer hover:opacity-80 transition-opacity inline-block"
+                onClick={() => setZoomImage({ url: dossier.student.photo_url, title: `${dossier.student.first_name} ${dossier.student.last_name}`, subtitle: `Student ID: ${dossier.student.student_code} · ${dossier.student.grade_level}` })}
+                title="Click to zoom passport photo"
+              >
+                <Avatar
+                  name={`${dossier.student.first_name} ${dossier.student.last_name}`}
+                  photoUrl={dossier.student.photo_url}
+                  size="lg"
+                />
+              </div>
               <div className="min-w-0">
                 <p className="font-display text-base font-bold text-slate-900 truncate">
                   {dossier.student.first_name} {dossier.student.last_name}
@@ -751,6 +764,14 @@ export function StudentsView({
         schoolName={school?.name || schoolName}
         onOpenDesigner={onOpenIdDesigner}
         onClose={() => setIdCardStudent(null)}
+      />
+
+      <ImageZoomModal
+        open={Boolean(zoomImage)}
+        onClose={() => setZoomImage(null)}
+        imageUrl={zoomImage?.url}
+        title={zoomImage?.title || ''}
+        subtitle={zoomImage?.subtitle}
       />
     </div>
   );

@@ -17,9 +17,11 @@ import type {
   FeeInvoice,
   FeeStructure,
   FinanceSummary,
+  GlobalAnalyticsExportResponse,
   GlobalSearchResults,
   GradeRecord,
   GradingScaleBand,
+  HealthRecordItem,
   HostelAllocation,
   HostelRoom,
   HomeworkItem,
@@ -29,6 +31,7 @@ import type {
   InventoryItem,
   LibraryBook,
   LibraryLoan,
+  MatriculationOathRecord,
   ModuleKey,
   NotificationLogItem,
   OverviewData,
@@ -36,21 +39,27 @@ import type {
   PermissionMatrix,
   PortalUserRecord,
   QrScanResult,
+  ReportScheduleItem,
   School,
   SchoolClass,
   SchoolDocument,
   SchoolRole,
   SecurityStatus,
   SessionReportResponse,
+  StaffEvaluationItem,
+  StatusCheckerSummary,
   Student,
+  StudentCensusResponse,
   StudentDossier,
   Teacher,
   TeacherProfile,
   TerminalReportData,
   TimetableEntry,
+  TranscriptRequestItem,
   TransportAssignment,
   TransportRoute,
   UserAccountStatus,
+  UserPreferences,
   UserRole,
 } from './types';
 import {
@@ -59,7 +68,7 @@ import {
   isWebCryptoAvailable,
 } from './utils/crypto';
 
-// In-memory session token only (never persisted to localStorage/sessionStorage)
+// In-memory session token fallback + HttpOnly Partitioned session cookie persistence
 let authToken: string | null = null;
 
 export function setAuthToken(token: string | null) {
@@ -73,11 +82,13 @@ export function getAuthToken(): string | null {
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
   };
   if (authToken) {
     headers['Authorization'] = `Bearer ${authToken}`;
   }
   const res = await fetch(url, {
+    credentials: 'include',
     ...options,
     headers: {
       ...headers,
@@ -188,6 +199,12 @@ export const api = {
     }),
 
   getMe: () => request<{ user: AuthUser; school: School }>('/api/auth/me'),
+  logout: () => request<{ loggedOut: boolean }>('/api/auth/logout', { method: 'POST' }),
+  updateProfile: (payload: { full_name?: string; avatar_url?: string }) =>
+    request<{ user: AuthUser; school: School }>('/api/auth/profile', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   getSecurityStatus: () => request<SecurityStatus>('/api/security/status'),
   changePassword: (payload: { current_password: string; new_password: string }) =>
     encryptedRequest<{ changed: boolean }>('/api/auth/change-password', 'POST', payload),
@@ -590,9 +607,11 @@ export const api = {
     content_base64: string;
   }) => request<SchoolDocument>('/api/documents', { method: 'POST', body: JSON.stringify(payload) }),
   downloadDocument: async (id: number, fileName: string) => {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = {
+      'X-Requested-With': 'XMLHttpRequest',
+    };
     if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-    const res = await fetch(`/api/documents/${id}/download`, { headers });
+    const res = await fetch(`/api/documents/${id}/download`, { headers, credentials: 'include' });
     if (!res.ok) {
       let msg = `Download failed (${res.status})`;
       try {
@@ -615,6 +634,95 @@ export const api = {
     request<{ deleted: boolean }>(`/api/documents/${id}`, { method: 'DELETE' }),
 
   getAnalyticsSummary: () => request<AnalyticsSummary>('/api/analytics/summary'),
+  getStudentCensus: () => request<StudentCensusResponse>('/api/analytics/student-census'),
+  getGlobalAnalyticsExport: () => request<GlobalAnalyticsExportResponse>('/api/analytics/global-export'),
+
+  // User Preferences & Campus Portal Services
+  getUserPreferences: () => request<UserPreferences>('/api/user/preferences'),
+  saveUserPreferences: (payload: Partial<UserPreferences>) =>
+    request<UserPreferences>('/api/user/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  getHealthRecords: () => request<HealthRecordItem[]>('/api/campus-services/health'),
+  createHealthRecord: (payload: {
+    student_name: string;
+    grade_level?: string;
+    visit_type: HealthRecordItem['visit_type'];
+    symptoms: string;
+    treatment?: string;
+    nurse_name?: string;
+    visit_date?: string;
+  }) => request<HealthRecordItem>('/api/campus-services/health', { method: 'POST', body: JSON.stringify(payload) }),
+  updateHealthRecordStatus: (id: number, payload: { status: HealthRecordItem['status']; treatment?: string }) =>
+    request<HealthRecordItem>(`/api/campus-services/health/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+
+  getTranscriptRequests: () => request<TranscriptRequestItem[]>('/api/campus-services/transcripts'),
+  createTranscriptRequest: (payload: {
+    requester_name?: string;
+    student_code?: string;
+    document_type: TranscriptRequestItem['document_type'];
+    destination: string;
+    delivery_method: TranscriptRequestItem['delivery_method'];
+    notes?: string;
+  }) =>
+    request<TranscriptRequestItem>('/api/campus-services/transcripts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateTranscriptRequestStatus: (id: number, status: TranscriptRequestItem['status']) =>
+    request<TranscriptRequestItem>(`/api/campus-services/transcripts/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+
+  getStaffEvaluations: () => request<StaffEvaluationItem[]>('/api/campus-services/evaluations'),
+  createStaffEvaluation: (payload: {
+    teacher_id?: number | null;
+    teacher_name?: string;
+    subject_or_department?: string;
+    clarity_rating: number;
+    punctuality_rating: number;
+    mastery_rating: number;
+    comments?: string;
+  }) =>
+    request<StaffEvaluationItem>('/api/campus-services/evaluations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getReportSchedules: () => request<ReportScheduleItem[]>('/api/campus-services/report-schedules'),
+  createReportSchedule: (payload: {
+    title: string;
+    module_key: string;
+    frequency: ReportScheduleItem['frequency'];
+    format: ReportScheduleItem['format'];
+    recipient_email: string;
+  }) =>
+    request<ReportScheduleItem>('/api/campus-services/report-schedules', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateReportSchedule: (id: number, payload: { is_active?: boolean; run_now?: boolean }) =>
+    request<ReportScheduleItem>(`/api/campus-services/report-schedules/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteReportSchedule: (id: number) =>
+    request<{ deleted: boolean }>(`/api/campus-services/report-schedules/${id}`, { method: 'DELETE' }),
+
+  getMatriculationOath: () =>
+    request<{ myOath: MatriculationOathRecord | null; recentSigners: MatriculationOathRecord[] }>(
+      '/api/campus-services/oath'
+    ),
+  signMatriculationOath: (payload: { signer_name?: string; oath_statement?: string }) =>
+    request<MatriculationOathRecord>('/api/campus-services/oath', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getStatusChecker: () => request<StatusCheckerSummary>('/api/campus-services/status'),
 
   // Governance: School Settings, ID Card Design, Cloud Integrations, Grading Scale, Levels, Modules, Roles, Users, Audit Logs & Backup
   getSchoolSettings: () => request<School>('/api/school/settings'),
@@ -710,6 +818,26 @@ export const api = {
   exportBackup: () => request<Record<string, unknown>>('/api/admin/backup'),
   restoreBackup: (payload: Record<string, unknown>) =>
     request<{ restored: boolean; school: School }>('/api/admin/restore', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Gemini Multi-Turn Campus AI Assistant
+  getAiSessions: () => request<import('./types').AiChatSessionItem[]>('/api/ai/sessions'),
+  getAiSessionMessages: (sessionId: number) =>
+    request<{
+      session: import('./types').AiChatSessionItem;
+      messages: import('./types').AiChatMessageItem[];
+    }>(`/api/ai/sessions/${sessionId}`),
+  deleteAiSession: (sessionId: number) =>
+    request<{ deleted: boolean }>(`/api/ai/sessions/${sessionId}`, { method: 'DELETE' }),
+  sendAiChatMessage: (payload: {
+    message: string;
+    sessionId?: number | null;
+    mode: import('./types').AiChatMode;
+    persona: import('./types').AiPersonaKey;
+  }) =>
+    request<import('./types').AiChatResponse>('/api/ai/chat', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
