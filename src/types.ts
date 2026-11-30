@@ -939,7 +939,7 @@ export interface GlobalAnalyticsExportResponse {
   }>;
 }
 
-export type AppLanguage = 'en' | 'tw' | 'gaa' | 'ee';
+export type AppLanguage = string;
 
 export interface UserPreferences {
   theme: 'default' | 'light' | 'dark';

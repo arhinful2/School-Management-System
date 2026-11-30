@@ -20,6 +20,7 @@ import {
   type PermissionAction,
   type PermissionMatrix,
 } from './src/ghanaConfig.ts';
+import { isSupportedWorldLanguage } from './src/worldLanguages.ts';
 import { ensureAndVerifyPostgresRls, isPostgresConfigured } from './src/server/postgresRls.ts';
 import {
   getEmailProviderStatus,
@@ -6918,7 +6919,6 @@ app.get('/api/analytics/global-export', requireAuth, requirePermission('reports_
 // USER PREFERENCES & CAMPUS PORTAL SERVICES
 // =======================
 
-const VALID_PREF_LANGUAGES = new Set(['en', 'tw', 'gaa', 'ee']);
 const DEFAULT_PINNED_ACTIONS = ['status_checker', 'check_results', 'bill_payments', 'uhs_ehealth'];
 
 app.get('/api/user/preferences', requireAuth, (req: AuthedRequest, res) => {
@@ -6942,7 +6942,7 @@ app.get('/api/user/preferences', requireAuth, (req: AuthedRequest, res) => {
     });
     return;
   }
-  const lang = row.language && VALID_PREF_LANGUAGES.has(row.language) ? row.language : 'en';
+  const lang = row.language && isSupportedWorldLanguage(row.language) ? row.language : 'en';
   res.json({
     theme: row.theme,
     home_layout: row.home_layout,
@@ -6968,7 +6968,7 @@ app.put('/api/user/preferences', requireAuth, (req: AuthedRequest, res) => {
   const existingTheme = existing && ['default', 'light', 'dark'].includes(existing.theme) ? existing.theme : 'default';
   const existingLayout = existing && ['standard', 'spacious', 'compact'].includes(existing.home_layout) ? existing.home_layout : 'standard';
   const existingPinned = existing ? safeJsonParse<string[]>(existing.pinned_actions_json, DEFAULT_PINNED_ACTIONS) : DEFAULT_PINNED_ACTIONS;
-  const existingLang = existing?.language && VALID_PREF_LANGUAGES.has(existing.language) ? existing.language : 'en';
+  const existingLang = existing?.language && isSupportedWorldLanguage(existing.language) ? existing.language : 'en';
 
   const validTheme =
     body.theme !== undefined && ['default', 'light', 'dark'].includes(String(body.theme))
@@ -6982,8 +6982,8 @@ app.put('/api/user/preferences', requireAuth, (req: AuthedRequest, res) => {
     ? body.pinned_actions.map(String).slice(0, 12)
     : existingPinned;
   const validLanguage =
-    body.language !== undefined && VALID_PREF_LANGUAGES.has(String(body.language))
-      ? String(body.language)
+    body.language !== undefined && isSupportedWorldLanguage(String(body.language))
+      ? String(body.language).trim()
       : existingLang;
 
   db.prepare(`

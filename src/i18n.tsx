@@ -1,53 +1,25 @@
 import React, { createContext, useCallback, useContext, useMemo } from 'react';
 import type { AppLanguage } from './types';
+import {
+  LANGUAGE_REGIONS,
+  WORLD_LANGUAGES,
+  WORLD_LANGUAGE_MAP,
+  getWorldLanguageMeta,
+  type LanguageRegion,
+  type WorldLanguageOption,
+} from './worldLanguages';
+import {
+  LANGUAGE_FALLBACK_CHAIN,
+  WORLD_DICTIONARIES,
+  type TranslationDictionary,
+} from './worldDictionaries';
 
-export interface LanguageOption {
-  code: AppLanguage;
-  label: string;
-  nativeLabel: string;
-  badge: string;
-  description: string;
-}
+export type LanguageOption = WorldLanguageOption;
+export type { LanguageRegion, TranslationDictionary };
 
-export const SUPPORTED_LANGUAGES: LanguageOption[] = [
-  {
-    code: 'en',
-    label: 'English',
-    nativeLabel: 'English',
-    badge: 'EN',
-    description: 'Standard institutional English interface',
-  },
-  {
-    code: 'tw',
-    label: 'Twi (Akan)',
-    nativeLabel: 'Asante Twi',
-    badge: 'TW',
-    description: 'Akan / Twi local dialect interface',
-  },
-  {
-    code: 'gaa',
-    label: 'Ga',
-    nativeLabel: 'Gã',
-    badge: 'GA',
-    description: 'Ga local dialect interface',
-  },
-  {
-    code: 'ee',
-    label: 'Ewe',
-    nativeLabel: 'Eʋegbe',
-    badge: 'EE',
-    description: 'Ewe local dialect interface',
-  },
-];
-
-export const LANGUAGE_LABEL_MAP: Record<AppLanguage, LanguageOption> = {
-  en: SUPPORTED_LANGUAGES[0],
-  tw: SUPPORTED_LANGUAGES[1],
-  gaa: SUPPORTED_LANGUAGES[2],
-  ee: SUPPORTED_LANGUAGES[3],
-};
-
-export type TranslationDictionary = Record<string, string>;
+export const SUPPORTED_LANGUAGES: LanguageOption[] = WORLD_LANGUAGES;
+export const LANGUAGE_LABEL_MAP: Record<string, LanguageOption> = WORLD_LANGUAGE_MAP;
+export { LANGUAGE_REGIONS, getWorldLanguageMeta };
 
 const EN_DICT: TranslationDictionary = {
   // Common UI
@@ -1477,17 +1449,27 @@ const EE_DICT: Partial<TranslationDictionary> = {
   'overview.printSummary': 'Ta Nyatakaka',
 };
 
-export const TRANSLATIONS: Record<AppLanguage, Partial<TranslationDictionary>> = {
+export const TRANSLATIONS: Record<string, Partial<TranslationDictionary>> = {
+  ...WORLD_DICTIONARIES,
   en: EN_DICT,
   tw: TW_DICT,
   gaa: GA_DICT,
   ee: EE_DICT,
 };
 
+export function hasDedicatedTranslationPack(code: string): boolean {
+  const mapped = LANGUAGE_FALLBACK_CHAIN[code] || (code.includes('-') ? code.split('-')[0] : code);
+  return Boolean(TRANSLATIONS[code] || TRANSLATIONS[mapped]);
+}
+
 export function translateText(language: AppLanguage, key: string, fallback?: string): string {
   const dict = TRANSLATIONS[language];
   if (dict && dict[key] !== undefined) {
     return dict[key] as string;
+  }
+  const chained = LANGUAGE_FALLBACK_CHAIN[language] || (language.includes('-') ? language.split('-')[0] : '');
+  if (chained && TRANSLATIONS[chained]?.[key] !== undefined) {
+    return TRANSLATIONS[chained]![key] as string;
   }
   if (EN_DICT[key] !== undefined) {
     return EN_DICT[key];
@@ -1497,6 +1479,7 @@ export function translateText(language: AppLanguage, key: string, fallback?: str
 
 interface I18nContextValue {
   language: AppLanguage;
+  currentLanguageMeta: LanguageOption;
   setLanguage: (lang: AppLanguage) => void;
   t: (key: string, fallback?: string) => string;
   tGroup: (group: string) => string;
@@ -1507,10 +1490,13 @@ interface I18nContextValue {
     subtitle: string;
   };
   languages: LanguageOption[];
+  regions: LanguageRegion[];
+  hasDedicatedPack: (code: string) => boolean;
 }
 
 const I18nContext = createContext<I18nContextValue>({
   language: 'en',
+  currentLanguageMeta: getWorldLanguageMeta('en'),
   setLanguage: () => {},
   t: (key, fallback) => translateText('en', key, fallback),
   tGroup: (group) => translateText('en', `group.${group}`, group),
@@ -1521,6 +1507,8 @@ const I18nContext = createContext<I18nContextValue>({
     subtitle: translateText('en', `nav.${section}.subtitle`, fallback.subtitle),
   }),
   languages: SUPPORTED_LANGUAGES,
+  regions: LANGUAGE_REGIONS,
+  hasDedicatedPack: hasDedicatedTranslationPack,
 });
 
 export function LanguageProvider({
@@ -1532,6 +1520,8 @@ export function LanguageProvider({
   onChangeLanguage: (lang: AppLanguage) => void;
   children: React.ReactNode;
 }) {
+  const currentLanguageMeta = useMemo(() => getWorldLanguageMeta(language), [language]);
+
   const t = useCallback(
     (key: string, fallback?: string) => translateText(language, key, fallback),
     [language]
@@ -1559,14 +1549,17 @@ export function LanguageProvider({
   const value = useMemo<I18nContextValue>(
     () => ({
       language,
+      currentLanguageMeta,
       setLanguage: onChangeLanguage,
       t,
       tGroup,
       tNavLabel,
       tSectionMeta,
       languages: SUPPORTED_LANGUAGES,
+      regions: LANGUAGE_REGIONS,
+      hasDedicatedPack: hasDedicatedTranslationPack,
     }),
-    [language, onChangeLanguage, t, tGroup, tNavLabel, tSectionMeta]
+    [language, currentLanguageMeta, onChangeLanguage, t, tGroup, tNavLabel, tSectionMeta]
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

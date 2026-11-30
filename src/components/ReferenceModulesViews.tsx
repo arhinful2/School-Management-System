@@ -1805,7 +1805,7 @@ export function UserProfileView({
   onSavePreferences?: (next: Partial<UserPreferences>) => Promise<void> | void;
   onThemeChange?: (nextTheme: 'default' | 'light' | 'dark') => void;
 }) {
-  const { language, setLanguage, languages, t } = useTranslation();
+  const { language, currentLanguageMeta, setLanguage, languages, regions, hasDedicatedPack, t } = useTranslation();
   const [linkedStudents, setLinkedStudents] = useState<Student[]>([]);
   const [securityStatus, setSecurityStatus] = useState<SecurityStatus | null>(null);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -1815,9 +1815,11 @@ export function UserProfileView({
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [photoMessage, setPhotoMessage] = useState<string | null>(null);
   const [prefMessage, setPrefMessage] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
   const [zoomOpen, setZoomOpen] = useState(false);
+  const [langSearch, setLangSearch] = useState('');
+  const [langRegion, setLangRegion] = useState<string>('all');
 
   useEffect(() => {
     if (user.linkedStudentIds && user.linkedStudentIds.length > 0) {
@@ -1919,44 +1921,115 @@ export function UserProfileView({
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Language / Local Dialect Toggle */}
-          <div className="lg:col-span-6 space-y-2.5">
-            <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
-              {t('profile.interfaceLanguage')}
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" role="radiogroup" aria-label={t('profile.interfaceLanguage')}>
-              {languages.map((lang) => {
-                const active = language === lang.code;
-                return (
-                  <button
-                    key={lang.code}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    onClick={() => handleSelectLanguage(lang.code)}
-                    className={`text-left px-3.5 py-2.5 rounded-lg border transition-all flex items-center justify-between gap-2 cursor-pointer ${
-                      active
-                        ? 'border-[#047857] bg-emerald-50/70 dark:bg-emerald-950/50 text-[#047857] dark:text-emerald-300 ring-1 ring-[#047857]/30'
-                        : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold truncate">{lang.label}</p>
-                      <p className="text-[11px] opacity-80 truncate">{lang.nativeLabel}</p>
-                    </div>
-                    <span
-                      className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded shrink-0 ${
-                        active
-                          ? 'bg-[#047857] text-white'
-                          : 'bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      {lang.badge}
-                    </span>
-                  </button>
-                );
-              })}
+          {/* World Languages & Regional Dialects Selector */}
+          <div className="lg:col-span-6 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
+                {t('profile.interfaceLanguage')} ({languages.length} World Languages)
+              </label>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-[#047857] dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                <span>{currentLanguageMeta.nativeLabel}</span>
+                <span className="font-mono text-[10px] opacity-80">
+                  {currentLanguageMeta.badge} · {currentLanguageMeta.dir.toUpperCase()}
+                </span>
+              </span>
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <div className="relative sm:col-span-7">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={langSearch}
+                  onChange={(e) => setLangSearch(e.target.value)}
+                  placeholder="Search any world language, script, or code..."
+                  className="w-full pl-8 pr-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#047857]"
+                />
+              </div>
+              <select
+                value={langRegion}
+                onChange={(e) => setLangRegion(e.target.value)}
+                aria-label="Filter languages by world region"
+                className="sm:col-span-5 px-2.5 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 font-medium focus:outline-none focus:ring-2 focus:ring-[#047857]"
+              >
+                <option value="all">All Regions ({languages.length})</option>
+                {regions.map((reg) => (
+                  <option key={reg} value={reg}>
+                    {reg} ({languages.filter((l) => l.region === reg).length})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {(() => {
+              const q = langSearch.trim().toLowerCase();
+              const filteredLangs = languages.filter((lang) => {
+                if (langRegion !== 'all' && lang.region !== langRegion) return false;
+                if (!q) return true;
+                return (
+                  lang.label.toLowerCase().includes(q) ||
+                  lang.nativeLabel.toLowerCase().includes(q) ||
+                  lang.code.toLowerCase().includes(q) ||
+                  lang.region.toLowerCase().includes(q)
+                );
+              });
+              return (
+                <div
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1"
+                  role="radiogroup"
+                  aria-label={t('profile.interfaceLanguage')}
+                >
+                  {filteredLangs.length === 0 ? (
+                    <div className="col-span-2 py-6 text-center text-xs text-slate-400 border border-dashed border-slate-200 dark:border-slate-700 rounded-lg">
+                      No world languages match "{langSearch}".
+                    </div>
+                  ) : (
+                    filteredLangs.map((lang) => {
+                      const active = language === lang.code;
+                      const translatedPack = hasDedicatedPack(lang.code);
+                      return (
+                        <button
+                          key={lang.code}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => handleSelectLanguage(lang.code)}
+                          className={`text-left px-3 py-2.5 rounded-lg border transition-all flex items-center justify-between gap-2 cursor-pointer ${
+                            active
+                              ? 'border-[#047857] bg-emerald-50/70 dark:bg-emerald-950/50 text-[#047857] dark:text-emerald-300 ring-1 ring-[#047857]/30'
+                              : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold truncate">{lang.label}</p>
+                            <p className="text-[11px] opacity-80 truncate">
+                              {lang.nativeLabel}
+                              {lang.dir === 'rtl' ? ' · RTL' : ''}
+                            </p>
+                          </div>
+                          <div className="flex flex-col items-end gap-0.5 shrink-0">
+                            <span
+                              className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded ${
+                                active
+                                  ? 'bg-[#047857] text-white'
+                                  : 'bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              {lang.badge}
+                            </span>
+                            {translatedPack && (
+                              <span className="text-[9px] font-medium text-emerald-700 dark:text-emerald-400">
+                                Pack
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              );
+            })()}
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
               {t('profile.languageHelp')}
             </p>

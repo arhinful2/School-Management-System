@@ -369,8 +369,9 @@ export function HomePortalView({
   onSavePreferences: (next: Partial<UserPreferences>) => Promise<void> | void;
   onThemeChange: (nextTheme: 'default' | 'light' | 'dark') => void;
 }) {
-  const { language, setLanguage, languages, t } = useTranslation();
+  const { language, currentLanguageMeta, setLanguage, languages, t } = useTranslation();
   const [searchQuery, setSearchQuery] = useState('');
+  const [languageSearch, setLanguageSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<'all' | 'student' | 'academic' | 'finance' | 'campus' | 'admin'>('all');
   const [activeCardId, setActiveCardId] = useState<string>('graduation');
   const [quickActionsModalOpen, setQuickActionsModalOpen] = useState(false);
@@ -901,26 +902,55 @@ export function HomePortalView({
             </div>
           </div>
 
-          <div className="space-y-2">
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-              {t('profile.interfaceLanguage')}
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              {languages.map((lang) => (
-                <button
-                  key={lang.code}
-                  type="button"
-                  onClick={() => setLanguage(lang.code as AppLanguage)}
-                  className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors flex items-center justify-between ${
-                    language === lang.code
-                      ? 'border-[#047857] bg-emerald-50 dark:bg-emerald-950/50 text-[#047857] dark:text-emerald-300'
-                      : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  <span>{lang.label}</span>
-                  <span className="text-[10px] font-mono opacity-80">{lang.badge}</span>
-                </button>
-              ))}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                {t('profile.interfaceLanguage')} ({languages.length})
+              </label>
+              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-[#047857] dark:text-emerald-300">
+                {currentLanguageMeta.label} · {currentLanguageMeta.badge}
+              </span>
+            </div>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={languageSearch}
+                onChange={(e) => setLanguageSearch(e.target.value)}
+                placeholder="Search any world language (e.g. French, Arabic, Twi, Japanese, Zulu)..."
+                className="w-full pl-8 pr-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-[#047857]"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-48 overflow-y-auto pr-1">
+              {languages
+                .filter((lang) => {
+                  const q = languageSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    lang.label.toLowerCase().includes(q) ||
+                    lang.nativeLabel.toLowerCase().includes(q) ||
+                    lang.code.toLowerCase().includes(q) ||
+                    lang.region.toLowerCase().includes(q)
+                  );
+                })
+                .map((lang) => (
+                  <button
+                    key={lang.code}
+                    type="button"
+                    onClick={() => setLanguage(lang.code as AppLanguage)}
+                    className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors flex items-center justify-between gap-2 text-left ${
+                      language === lang.code
+                        ? 'border-[#047857] bg-emerald-50 dark:bg-emerald-950/50 text-[#047857] dark:text-emerald-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate">{lang.label}</p>
+                      <p className="text-[10px] font-normal opacity-80 truncate">{lang.nativeLabel}</p>
+                    </div>
+                    <span className="text-[10px] font-mono opacity-80 shrink-0">{lang.badge}</span>
+                  </button>
+                ))}
             </div>
           </div>
 

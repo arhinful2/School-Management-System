@@ -5,7 +5,8 @@ import { api, setAuthToken } from './api';
 import { getClassesForLevels } from './ghanaConfig';
 import { PrintReportProvider, usePrintReport } from './context/PrintReportContext';
 import { PrintReportOverlay } from './components/PrintReportOverlay';
-import { LanguageProvider, SUPPORTED_LANGUAGES, translateText } from './i18n';
+import { LANGUAGE_REGIONS, LanguageProvider, SUPPORTED_LANGUAGES, getWorldLanguageMeta, translateText } from './i18n';
+import { isSupportedWorldLanguage } from './worldLanguages';
 import type {
   AdmissionEnquiry,
   AppLanguage,
@@ -324,7 +325,7 @@ const SECTION_META: Record<NavSection, { group: string; title: string; subtitle:
 function getInitialLanguage(): AppLanguage {
   try {
     const stored = localStorage.getItem('sirbus_ui_language');
-    if (stored === 'en' || stored === 'tw' || stored === 'gaa' || stored === 'ee') {
+    if (stored && isSupportedWorldLanguage(stored)) {
       return stored;
     }
   } catch {
@@ -594,9 +595,11 @@ function AppContent() {
   }, [theme]);
 
   useEffect(() => {
-    document.documentElement.lang = preferences.language;
+    const langMeta = getWorldLanguageMeta(preferences.language);
+    document.documentElement.lang = langMeta.code;
+    document.documentElement.dir = langMeta.dir;
     try {
-      localStorage.setItem('sirbus_ui_language', preferences.language);
+      localStorage.setItem('sirbus_ui_language', langMeta.code);
     } catch {
       // Ignore storage write failure
     }
@@ -927,13 +930,21 @@ function AppContent() {
                 aria-label={tApp('ui.language')}
                 value={activeLang}
                 onChange={(e) => handleLanguageChange(e.target.value as AppLanguage)}
-                className="bg-transparent text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer pr-1"
+                className="bg-transparent text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer pr-1 max-w-[165px]"
               >
-                {SUPPORTED_LANGUAGES.map((lang) => (
-                  <option key={lang.code} value={lang.code} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
-                    {lang.label}
-                  </option>
-                ))}
+                {LANGUAGE_REGIONS.map((region) => {
+                  const items = SUPPORTED_LANGUAGES.filter((l) => l.region === region);
+                  if (items.length === 0) return null;
+                  return (
+                    <optgroup key={region} label={region} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold">
+                      {items.map((lang) => (
+                        <option key={lang.code} value={lang.code} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-normal">
+                          {lang.nativeLabel === lang.label ? lang.label : `${lang.label} — ${lang.nativeLabel}`}
+                        </option>
+                      ))}
+                    </optgroup>
+                  );
+                })}
               </select>
             </label>
 
