@@ -21,15 +21,11 @@ export interface WorldLanguageOption {
 const RAW_WORLD_LANGUAGES: Array<
   [code: string, label: string, nativeLabel: string, region: LanguageRegion, dir?: 'ltr' | 'rtl']
 > = [
-  // Global & English variants + Constructed/Classical
+  // Global & Classical
   ['en', 'English', 'English', 'Global & Classical'],
   ['en-GB', 'English (United Kingdom)', 'English (UK)', 'Europe'],
   ['eo', 'Esperanto', 'Esperanto', 'Global & Classical'],
-  ['ia', 'Interlingua', 'Interlingua', 'Global & Classical'],
-  ['ie', 'Interlingue', 'Interlingue', 'Global & Classical'],
-  ['io', 'Ido', 'Ido', 'Global & Classical'],
   ['la', 'Latin', 'Latina', 'Global & Classical'],
-  ['vo', 'Volapük', 'Volapük', 'Global & Classical'],
 
   // Ghana & West Africa
   ['tw', 'Twi (Akan)', 'Asante Twi / Akuapem Twi', 'Ghana & West Africa'],
@@ -37,10 +33,6 @@ const RAW_WORLD_LANGUAGES: Array<
   ['fat', 'Fante (Akan)', 'Mfantse', 'Ghana & West Africa'],
   ['gaa', 'Ga', 'Gã', 'Ghana & West Africa'],
   ['ee', 'Ewe', 'Eʋegbe', 'Ghana & West Africa'],
-  ['dag', 'Dagbani', 'Dagbanli', 'Ghana & West Africa'],
-  ['dga', 'Dagaare', 'Dagaare', 'Ghana & West Africa'],
-  ['gur', 'Frafra (Gurenɛ)', 'Gurenɛ', 'Ghana & West Africa'],
-  ['nzi', 'Nzema', 'Nzema', 'Ghana & West Africa'],
   ['ha', 'Hausa', 'Harshen Hausa', 'Ghana & West Africa'],
   ['yo', 'Yoruba', 'Èdè Yorùbá', 'Ghana & West Africa'],
   ['ig', 'Igbo', 'Asụsụ Igbo', 'Ghana & West Africa'],
@@ -65,7 +57,6 @@ const RAW_WORLD_LANGUAGES: Array<
   ['ve', 'Venda', 'Tshivenḓa', 'Africa'],
   ['ts', 'Tsonga', 'Xitsonga', 'Africa'],
   ['nr', 'South Ndebele', 'isiNdebele', 'Africa'],
-  ['nd', 'North Ndebele', 'isiNdebele', 'Africa'],
   ['sn', 'Shona', 'chiShona', 'Africa'],
   ['ny', 'Chichewa / Nyanja', 'ChiCheŵa', 'Africa'],
   ['rw', 'Kinyarwanda', 'Ikinyarwanda', 'Africa'],
@@ -73,13 +64,8 @@ const RAW_WORLD_LANGUAGES: Array<
   ['lg', 'Ganda (Luganda)', 'Luganda', 'Africa'],
   ['ln', 'Lingala', 'Lingála', 'Africa'],
   ['kg', 'Kongo', 'Kikongo', 'Africa'],
-  ['lu', 'Luba-Katanga', 'Kiluba', 'Africa'],
-  ['ki', 'Kikuyu', 'Gĩkũyũ', 'Africa'],
   ['mg', 'Malagasy', 'Malagasy', 'Africa'],
   ['sg', 'Sango', 'Yângâ tî sängö', 'Africa'],
-  ['hz', 'Herero', 'Otjiherero', 'Africa'],
-  ['ng', 'Ndonga', 'Owambo', 'Africa'],
-  ['kj', 'Kuanyama', 'Kuanyama', 'Africa'],
   ['ber', 'Tamazight (Amazigh)', 'ⵜⴰⵎⴰⵣⵉⵖⵜ', 'Africa'],
 
   // Europe
@@ -116,16 +102,12 @@ const RAW_WORLD_LANGUAGES: Array<
   ['gd', 'Scottish Gaelic', 'Gàidhlig', 'Europe'],
   ['cy', 'Welsh', 'Cymraeg', 'Europe'],
   ['gv', 'Manx', 'Gaelg', 'Europe'],
-  ['kw', 'Cornish', 'Kernewek', 'Europe'],
   ['br', 'Breton', 'Brezhoneg', 'Europe'],
   ['eu', 'Basque', 'Euskara', 'Europe'],
   ['ca', 'Catalan', 'Català', 'Europe'],
   ['gl', 'Galician', 'Galego', 'Europe'],
   ['oc', 'Occitan', 'Occitan', 'Europe'],
-  ['an', 'Aragonese', 'Aragonés', 'Europe'],
   ['co', 'Corsican', 'Corsu', 'Europe'],
-  ['sc', 'Sardinian', 'Sardu', 'Europe'],
-  ['rm', 'Romansh', 'Rumantsch', 'Europe'],
   ['lb', 'Luxembourgish', 'Lëtzebuergesch', 'Europe'],
   ['fy', 'Western Frisian', 'Frysk', 'Europe'],
   ['fo', 'Faroese', 'Føroyskt', 'Europe'],
@@ -134,9 +116,7 @@ const RAW_WORLD_LANGUAGES: Array<
   ['mk', 'Macedonian', 'Македонски', 'Europe'],
   ['be', 'Belarusian', 'Беларуская', 'Europe'],
   ['se', 'Northern Sami', 'Davvisámegiella', 'Europe'],
-  ['wa', 'Walloon', 'Walon', 'Europe'],
   ['li', 'Limburgish', 'Limburgs', 'Europe'],
-  ['cu', 'Church Slavonic', 'Словѣньскъ', 'Europe'],
   ['av', 'Avaric', 'Авар мацӀ', 'Europe'],
   ['ce', 'Chechen', 'Нохчийн мотт', 'Europe'],
   ['cv', 'Chuvash', 'Чăваш чĕлхи', 'Europe'],
@@ -181,9 +161,7 @@ const RAW_WORLD_LANGUAGES: Array<
   ['si', 'Sinhala', 'සිංහල', 'Asia'],
   ['sa', 'Sanskrit', 'संस्कृतम्', 'Asia'],
   ['sd', 'Sindhi', 'سنڌي', 'Asia', 'rtl'],
-  ['ks', 'Kashmiri', 'कॉशुर / کٲشُر', 'Asia', 'rtl'],
   ['bh', 'Bihari / Bhojpuri', 'भोजपुरी', 'Asia'],
-  ['pi', 'Pali', 'पालि', 'Asia'],
   ['mai', 'Maithili', 'मैथिली', 'Asia'],
   ['dv', 'Dhivehi (Maldivian)', 'ދިވެހި', 'Asia', 'rtl'],
   ['th', 'Thai', 'ไทย', 'Asia'],
@@ -210,8 +188,6 @@ const RAW_WORLD_LANGUAGES: Array<
   ['ps', 'Pashto', 'پښتو', 'Asia', 'rtl'],
   ['bo', 'Tibetan', 'བོད་ཡིག', 'Asia'],
   ['dz', 'Dzongkha (Bhutanese)', 'རྫོང་ཁ', 'Asia'],
-  ['ii', 'Sichuan Yi', 'ꆈꌠ꒿', 'Asia'],
-  ['za', 'Zhuang', 'Sawcuengh', 'Asia'],
 
   // Americas
   ['es-419', 'Spanish (Latin America)', 'Español (Latinoamérica)', 'Americas'],
@@ -223,10 +199,6 @@ const RAW_WORLD_LANGUAGES: Array<
   ['ht', 'Haitian Creole', 'Kreyòl ayisyen', 'Americas'],
   ['kl', 'Greenlandic (Kalaallisut)', 'Kalaallisut', 'Americas'],
   ['iu', 'Inuktitut', 'ᐃᓄᒃᑎᑐᑦ', 'Americas'],
-  ['ik', 'Inupiaq', 'Iñupiatun', 'Americas'],
-  ['nv', 'Navajo', 'Diné bizaad', 'Americas'],
-  ['oj', 'Ojibwe', 'Anishinaabemowin', 'Americas'],
-  ['cr', 'Cree', 'ᓀᐦᐃᔭᐍᐏᐣ', 'Americas'],
   ['pap', 'Papiamento', 'Papiamentu', 'Americas'],
 
   // Oceania & Pacific
@@ -236,10 +208,7 @@ const RAW_WORLD_LANGUAGES: Array<
   ['fj', 'Fijian', 'Vosa Vakaviti', 'Oceania'],
   ['ty', 'Tahitian', 'Reo Tahiti', 'Oceania'],
   ['tpi', 'Tok Pisin (Papua New Guinea)', 'Tok Pisin', 'Oceania'],
-  ['bi', 'Bislama', 'Bislama', 'Oceania'],
-  ['ho', 'Hiri Motu', 'Hiri Motu', 'Oceania'],
   ['mh', 'Marshallese', 'Kajin M̧ajeļ', 'Oceania'],
-  ['na', 'Nauruan', 'Dorerin Naoero', 'Oceania'],
   ['ch', 'Chamorro', "Finu' Chamorro", 'Oceania'],
   ['haw', 'Hawaiian', 'ʻŌlelo Hawaiʻi', 'Oceania'],
 ];

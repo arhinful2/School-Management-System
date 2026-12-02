@@ -1,5 +1,6 @@
-import React, { createContext, useCallback, useContext, useMemo } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppLanguage } from './types';
+import { api } from './api';
 import {
   LANGUAGE_REGIONS,
   WORLD_LANGUAGES,
@@ -21,7 +22,7 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = WORLD_LANGUAGES;
 export const LANGUAGE_LABEL_MAP: Record<string, LanguageOption> = WORLD_LANGUAGE_MAP;
 export { LANGUAGE_REGIONS, getWorldLanguageMeta };
 
-const EN_DICT: TranslationDictionary = {
+export const EN_DICT: TranslationDictionary = {
   // Common UI
   'ui.back': 'Back',
   'ui.home': 'Home',
@@ -191,6 +192,10 @@ const EN_DICT: TranslationDictionary = {
   'nav.staff.short': 'Staff & Worker Profiles',
   'nav.staff.title': 'Staff & Worker Profiles',
   'nav.staff.subtitle': 'Teaching and non-teaching worker profiles, photos, assignments, QR IDs, and payroll records',
+
+  'nav.staff_attendance.short': 'Staff Attendance',
+  'nav.staff_attendance.title': 'Staff & Worker Attendance',
+  'nav.staff_attendance.subtitle': 'Daily clock-in/out sign register, QR ID check-in, and attendance reports for teaching and non-teaching staff',
 
   'nav.payroll.short': 'Salary Management',
   'nav.payroll.title': 'Salary Management',
@@ -393,12 +398,27 @@ const EN_DICT: TranslationDictionary = {
   'home.card.qr_scanner.title': 'QR ID Attendance Scanner',
   'home.card.qr_scanner.desc': 'Open the camera QR ID scanner to verify student badges and record real-time roll-call attendance.',
 
-  // Overview KPIs
+  // Overview KPIs & Charts
   'overview.totalStudents': 'Active Students',
   'overview.todayAttendance': "Today's Attendance",
   'overview.honorRoll': 'Honor Roll Marks',
   'overview.feeCollection': 'Fee Collection Rate',
   'overview.printSummary': 'Print Executive Summary',
+  'overview.studentEnrollment': 'Student Enrollment',
+  'overview.teacherRatios': 'Teacher-Student Ratios',
+  'overview.attendanceTrends': 'Attendance Trends',
+  'overview.feePerformance': 'Fee Collection Performance',
+  'overview.barChart': 'Bar Chart',
+  'overview.lineChart': 'Line Chart',
+  'overview.pieChart': 'Pie Chart',
+  'overview.printBtn': 'Print Report',
+  'overview.alertsTitle': 'Notifications & Academic Alerts',
+  'overview.alertsSubtitle': 'Upcoming enrollment deadlines, fee payment due dates, and recent grade postings',
+  'overview.allAlerts': 'All Alerts',
+  'overview.enrollment': 'Enrollment',
+  'overview.payments': 'Payments',
+  'overview.grades': 'Grades',
+  'overview.addDeadline': 'Add Deadline',
 };
 
 const TW_DICT: Partial<TranslationDictionary> = {
@@ -749,6 +769,21 @@ const TW_DICT: Partial<TranslationDictionary> = {
   'overview.honorRoll': 'Animuonyam Nkonta',
   'overview.feeCollection': 'Sika Gyeɛ Gyinapɛn',
   'overview.printSummary': 'Tintim Amanneɛbɔ',
+  'overview.studentEnrollment': 'Asuafoɔ Dodoɔ',
+  'overview.teacherRatios': 'Akyerɛkyerɛfoɔ ne Asuafoɔ Nkyekyɛmu',
+  'overview.attendanceTrends': 'Daa Ba Nsɛm Nsakraeɛ',
+  'overview.feePerformance': 'Sukuu Sika Gyeɛ Nkɔsoɔ',
+  'overview.barChart': 'Baa Kyat',
+  'overview.lineChart': 'Lain Kyat',
+  'overview.pieChart': 'Pai Kyat',
+  'overview.printBtn': 'Tintim Amanneɛbɔ',
+  'overview.alertsTitle': 'Nkaebɔ ne Adesua Berɛ Nhyehyɛeɛ',
+  'overview.alertsSubtitle': 'Adesua gyeɛ berɛ, sukuu sika tua nna, ne nkonta foforɔ',
+  'overview.allAlerts': 'Nkaebɔ Nyinaa',
+  'overview.enrollment': 'Adesua Gyeɛ',
+  'overview.payments': 'Sika Tua',
+  'overview.grades': 'Nkonta',
+  'overview.addDeadline': 'Fa Berɛ Foforɔ Ka Ho',
 };
 
 const GA_DICT: Partial<TranslationDictionary> = {
@@ -1098,6 +1133,21 @@ const GA_DICT: Partial<TranslationDictionary> = {
   'overview.honorRoll': 'Hiɛnyam Nɔmba',
   'overview.feeCollection': 'Shika Hemɔ Gbɛhe',
   'overview.printSummary': 'Printi Amaniɛbɔ',
+  'overview.studentEnrollment': 'Nikaselɔi Ayibɔ',
+  'overview.teacherRatios': 'Tsɔɔlɔi ni Nikaselɔi Gbɛjianɔ',
+  'overview.attendanceTrends': 'Gbi Baa Gbɛjianɔ',
+  'overview.feePerformance': 'Shika Hemɔ Hiɛyaa',
+  'overview.barChart': 'Baa Tsart',
+  'overview.lineChart': 'Lain Tsart',
+  'overview.pieChart': 'Pai Tsart',
+  'overview.printBtn': 'Printi Amaniɛbɔ',
+  'overview.alertsTitle': 'Adafitswaa ni Nikasemɔ Kaimɔ',
+  'overview.alertsSubtitle': 'Hemɔ be naagbee, skul shika woo bei, ni kaa nɔmbai heei',
+  'overview.allAlerts': 'Adafitswaa Fɛɛ',
+  'overview.enrollment': 'Hemɔ',
+  'overview.payments': 'Nyɔmɔwoo',
+  'overview.grades': 'Nɔmbai',
+  'overview.addDeadline': 'Kɛ Be Naagbee Fata He',
 };
 
 const EE_DICT: Partial<TranslationDictionary> = {
@@ -1447,6 +1497,21 @@ const EE_DICT: Partial<TranslationDictionary> = {
   'overview.honorRoll': 'Bubudede Xexlẽme',
   'overview.feeCollection': 'Ga Xɔxɔ Ðoƒe',
   'overview.printSummary': 'Ta Nyatakaka',
+  'overview.studentEnrollment': 'Nusrɔ̃lawo Ƒe Xexlẽme',
+  'overview.teacherRatios': 'Nufialawo kple Nusrɔ̃lawo Ðoƒe',
+  'overview.attendanceTrends': 'Gbe Sia Gbe Vava Ƒe Yiyi',
+  'overview.feePerformance': 'Suku Ga Xɔxɔ Ƒe Dɔwɔwɔ',
+  'overview.barChart': 'Bar Tsart',
+  'overview.lineChart': 'Lain Tsart',
+  'overview.pieChart': 'Pai Tsart',
+  'overview.printBtn': 'Ta Nyatakaka',
+  'overview.alertsTitle': 'Gbeƒãɖeɖe kple Nusɔsrɔ̃ Ŋkuɖodzinyawo',
+  'overview.alertsSubtitle': 'Xɔxɔ ɣeyiɣiwo, ga xexe ŋkekewo, kple dodokpɔ nyatakaka yeyewo',
+  'overview.allAlerts': 'Gbeƒãɖeɖe Katã',
+  'overview.enrollment': 'Xɔxɔ',
+  'overview.payments': 'Fexexe',
+  'overview.grades': 'Dzidzenuwo',
+  'overview.addDeadline': 'Tsɔ Ɣeyiɣi Kpee',
 };
 
 export const TRANSLATIONS: Record<string, Partial<TranslationDictionary>> = {
@@ -1462,10 +1527,198 @@ export function hasDedicatedTranslationPack(code: string): boolean {
   return Boolean(TRANSLATIONS[code] || TRANSLATIONS[mapped]);
 }
 
-export function translateText(language: AppLanguage, key: string, fallback?: string): string {
+const MEMORY_DYNAMIC_PACKS: Record<string, Record<string, string>> = {};
+
+function readCachedPackFromStorage(lang: string): Record<string, string> {
+  if (MEMORY_DYNAMIC_PACKS[lang]) return MEMORY_DYNAMIC_PACKS[lang];
+  try {
+    const raw = localStorage.getItem(`sirbus_i18n_v3_${lang}`);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, string>;
+      if (parsed && typeof parsed === 'object') {
+        MEMORY_DYNAMIC_PACKS[lang] = parsed;
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore localStorage parse error
+  }
+  return {};
+}
+
+function writeCachedPackToStorage(lang: string, pack: Record<string, string>) {
+  if (Object.keys(pack).length === 0) return;
+  MEMORY_DYNAMIC_PACKS[lang] = pack;
+  try {
+    localStorage.setItem(`sirbus_i18n_v3_${lang}`, JSON.stringify(pack));
+  } catch {
+    // Ignore storage quota error
+  }
+}
+
+const CLIENT_TRANSLATE_ALIASES: Record<string, string> = {
+  zh: 'zh-CN',
+  'zh-TW': 'zh-TW',
+  tw: 'ak',
+  fat: 'ak',
+  'es-419': 'es',
+  'pt-BR': 'pt',
+  'fr-CA': 'fr',
+  prs: 'fa',
+  nb: 'no',
+  nn: 'no',
+  fil: 'tl',
+  he: 'iw',
+  jv: 'jw',
+  bh: 'bho',
+};
+
+async function browserDirectTranslateMissing(
+  lang: string,
+  entries: Array<[string, string]>
+): Promise<Record<string, string>> {
+  const tl = CLIENT_TRANSLATE_ALIASES[lang] || lang;
+  const out: Record<string, string> = {};
+  const chunkSize = 85;
+  for (let i = 0; i < entries.length; i += chunkSize) {
+    const chunk = entries.slice(i, i + chunkSize);
+    const normalized = chunk.map(([, v]) => v.replace(/[\r\n]+/g, ' ').trim());
+    try {
+      const res = await fetch(
+        `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=${encodeURIComponent(tl)}&dt=t`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+          body: `q=${encodeURIComponent(normalized.join('\n'))}`,
+        }
+      );
+      if (!res.ok) break;
+      const json = (await res.json()) as unknown;
+      if (!Array.isArray(json) || !Array.isArray(json[0])) break;
+      const joined = (json[0] as Array<[string]>)
+        .map((part) => (Array.isArray(part) && typeof part[0] === 'string' ? part[0] : ''))
+        .join('');
+      const lines = joined.split(/\r?\n/).map((line) => line.trim());
+      if (lines.length === chunk.length) {
+        chunk.forEach(([k], idx) => {
+          if (lines[idx]) out[k] = lines[idx];
+        });
+      }
+    } catch {
+      break;
+    }
+  }
+  return out;
+}
+
+export function useDynamicLanguagePack(language: AppLanguage, enabled = true) {
+  const [packByLang, setPackByLang] = useState<Record<string, Record<string, string>>>(() => {
+    const cached = readCachedPackFromStorage(language);
+    return Object.keys(cached).length > 0 ? { [language]: cached } : {};
+  });
+  const [translatingLang, setTranslatingLang] = useState<string | null>(null);
+  const inflightRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!enabled || !language || language === 'en' || language === 'en-GB') {
+      return;
+    }
+
+    const staticDict = TRANSLATIONS[language] || {};
+    const cached = readCachedPackFromStorage(language);
+    if (Object.keys(cached).length > 0 && !packByLang[language]) {
+      setPackByLang((prev) => ({ ...prev, [language]: cached }));
+    }
+
+    const missingEntries: Record<string, string> = {};
+    for (const [k, v] of Object.entries(EN_DICT)) {
+      if (staticDict[k] === undefined && cached[k] === undefined) {
+        missingEntries[k] = v;
+      }
+    }
+
+    if (Object.keys(missingEntries).length === 0) {
+      return;
+    }
+
+    if (inflightRef.current.has(language)) {
+      return;
+    }
+
+    inflightRef.current.add(language);
+    setTranslatingLang(language);
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const res = await api.translateUiPack(language, missingEntries).catch(() => ({
+          language,
+          translations: {} as Record<string, string>,
+          cachedCount: 0,
+          translatedCount: 0,
+        }));
+
+        const serverPack = { ...(res?.translations || {}) };
+        let merged = {
+          ...readCachedPackFromStorage(language),
+          ...serverPack,
+        };
+
+        // If server IP hit rate limit on any keys, try direct browser translation from user IP
+        const stillMissing = Object.entries(missingEntries).filter(([k]) => !merged[k]);
+        if (stillMissing.length > 0) {
+          const browserExtra = await browserDirectTranslateMissing(language, stillMissing);
+          if (Object.keys(browserExtra).length > 0) {
+            merged = { ...merged, ...browserExtra };
+            api.saveUiPack(language, browserExtra).catch(() => {});
+          }
+        }
+
+        if (Object.keys(merged).length > 0) {
+          writeCachedPackToStorage(language, merged);
+          if (!cancelled) {
+            setPackByLang((prev) => ({ ...prev, [language]: merged }));
+          }
+        }
+      } finally {
+        inflightRef.current.delete(language);
+        if (!cancelled) {
+          setTranslatingLang((curr) => (curr === language ? null : curr));
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [language, enabled]);
+
+  const currentDynamicPack = packByLang[language] || readCachedPackFromStorage(language);
+  const isTranslating = translatingLang === language;
+
+  return {
+    dynamicPack: currentDynamicPack,
+    isTranslating,
+  };
+}
+
+export function translateText(
+  language: AppLanguage,
+  key: string,
+  fallback?: string,
+  dynamicPack?: Record<string, string>
+): string {
+  if (language === 'en' || language === 'en-GB') {
+    if (EN_DICT[key] !== undefined) return EN_DICT[key];
+    return fallback ?? key;
+  }
   const dict = TRANSLATIONS[language];
   if (dict && dict[key] !== undefined) {
     return dict[key] as string;
+  }
+  const livePack = dynamicPack || MEMORY_DYNAMIC_PACKS[language];
+  if (livePack && livePack[key] !== undefined) {
+    return livePack[key];
   }
   const chained = LANGUAGE_FALLBACK_CHAIN[language] || (language.includes('-') ? language.split('-')[0] : '');
   if (chained && TRANSLATIONS[chained]?.[key] !== undefined) {
@@ -1480,6 +1733,7 @@ export function translateText(language: AppLanguage, key: string, fallback?: str
 interface I18nContextValue {
   language: AppLanguage;
   currentLanguageMeta: LanguageOption;
+  isTranslating: boolean;
   setLanguage: (lang: AppLanguage) => void;
   t: (key: string, fallback?: string) => string;
   tGroup: (group: string) => string;
@@ -1497,6 +1751,7 @@ interface I18nContextValue {
 const I18nContext = createContext<I18nContextValue>({
   language: 'en',
   currentLanguageMeta: getWorldLanguageMeta('en'),
+  isTranslating: false,
   setLanguage: () => {},
   t: (key, fallback) => translateText('en', key, fallback),
   tGroup: (group) => translateText('en', `group.${group}`, group),
@@ -1514,42 +1769,47 @@ const I18nContext = createContext<I18nContextValue>({
 export function LanguageProvider({
   language,
   onChangeLanguage,
+  dynamicPack,
+  isTranslating = false,
   children,
 }: {
   language: AppLanguage;
   onChangeLanguage: (lang: AppLanguage) => void;
+  dynamicPack?: Record<string, string>;
+  isTranslating?: boolean;
   children: React.ReactNode;
 }) {
   const currentLanguageMeta = useMemo(() => getWorldLanguageMeta(language), [language]);
 
   const t = useCallback(
-    (key: string, fallback?: string) => translateText(language, key, fallback),
-    [language]
+    (key: string, fallback?: string) => translateText(language, key, fallback, dynamicPack),
+    [language, dynamicPack]
   );
 
   const tGroup = useCallback(
-    (group: string) => translateText(language, `group.${group}`, group),
-    [language]
+    (group: string) => translateText(language, `group.${group}`, group, dynamicPack),
+    [language, dynamicPack]
   );
 
   const tNavLabel = useCallback(
-    (section: string, fallback: string) => translateText(language, `nav.${section}.short`, fallback),
-    [language]
+    (section: string, fallback: string) => translateText(language, `nav.${section}.short`, fallback, dynamicPack),
+    [language, dynamicPack]
   );
 
   const tSectionMeta = useCallback(
     (section: string, fallback: { group: string; title: string; subtitle: string }) => ({
-      group: translateText(language, `bgroup.${fallback.group}`, fallback.group),
-      title: translateText(language, `nav.${section}.title`, fallback.title),
-      subtitle: translateText(language, `nav.${section}.subtitle`, fallback.subtitle),
+      group: translateText(language, `bgroup.${fallback.group}`, fallback.group, dynamicPack),
+      title: translateText(language, `nav.${section}.title`, fallback.title, dynamicPack),
+      subtitle: translateText(language, `nav.${section}.subtitle`, fallback.subtitle, dynamicPack),
     }),
-    [language]
+    [language, dynamicPack]
   );
 
   const value = useMemo<I18nContextValue>(
     () => ({
       language,
       currentLanguageMeta,
+      isTranslating,
       setLanguage: onChangeLanguage,
       t,
       tGroup,
@@ -1559,7 +1819,7 @@ export function LanguageProvider({
       regions: LANGUAGE_REGIONS,
       hasDedicatedPack: hasDedicatedTranslationPack,
     }),
-    [language, currentLanguageMeta, onChangeLanguage, t, tGroup, tNavLabel, tSectionMeta]
+    [language, currentLanguageMeta, isTranslating, onChangeLanguage, t, tGroup, tNavLabel, tSectionMeta]
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

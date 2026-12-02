@@ -38,6 +38,11 @@ export interface PrintReportPayload {
   category?: string;
   schoolName?: string;
   schoolDistrict?: string;
+  schoolAddress?: string;
+  schoolPhone?: string;
+  schoolEmail?: string;
+  schoolLogoUrl?: string;
+  headSignatureUrl?: string;
   schoolMotto?: string;
   academicYear?: string;
   term?: string;

@@ -4,6 +4,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { api } from '../api';
 import type { GradingScaleBand, Student, TerminalReportData } from '../types';
+import { drawFallbackSchoolCrest, drawSchoolPdfFooter, resolveImageForPdf } from '../utils/schoolPdf';
 import { Modal } from './Modal';
 
 const DEFAULT_GRADING_SCALE: GradingScaleBand[] = [
@@ -23,13 +24,24 @@ export function appendTerminalReportToDoc(doc: jsPDF, report: TerminalReportData
   doc.setFillColor(238, 247, 244);
   doc.roundedRect(36, 28, pageW - 72, 74, 6, 6, 'F');
 
-  if (report.school.logo_url && report.school.logo_url.startsWith('data:image/')) {
+  const logoSrc = report.school.logo_url || report.school.crest_url;
+  let drewCrest = false;
+  if (logoSrc && logoSrc.startsWith('data:image/')) {
     try {
-      const fmt = report.school.logo_url.includes('image/png') ? 'PNG' : 'JPEG';
-      doc.addImage(report.school.logo_url, fmt, 46, 39, 50, 50);
+      const fmt = logoSrc.includes('image/png') ? 'PNG' : 'JPEG';
+      doc.addImage(logoSrc, fmt, 46, 39, 50, 50);
+      drewCrest = true;
     } catch {
       // Fallback gracefully if image format unsupported
     }
+  }
+  if (!drewCrest) {
+    const initials = (report.school.name || 'S')
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((w) => w[0] || '')
+      .join('');
+    drawFallbackSchoolCrest(doc, 46, 39, 50, initials || 'S');
   }
   if (report.student.photo_url && report.student.photo_url.startsWith('data:image/')) {
     try {
@@ -148,6 +160,30 @@ export function appendTerminalReportToDoc(doc: jsPDF, report: TerminalReportData
   const scaleText = scale.map((b) => `${b.min_score}-${b.max_score} (${b.grade}) ${b.remark}`).join('  |  ');
   const wrappedScale = doc.splitTextToSize(`GRADING SCALE: ${scaleText}`, pageW - 80);
   doc.text(wrappedScale, 40, sigY + 74);
+}
+
+export async function appendTerminalReportToDocAsync(doc: jsPDF, report: TerminalReportData) {
+  const [logoImg, photoImg, ctSigImg, htSigImg] = await Promise.all([
+    resolveImageForPdf(report.school.crest_url || report.school.logo_url),
+    resolveImageForPdf(report.student.photo_url),
+    resolveImageForPdf(report.school.class_teacher_signature_url),
+    resolveImageForPdf(report.school.head_teacher_signature_url),
+  ]);
+  const hydrated: TerminalReportData = {
+    ...report,
+    school: {
+      ...report.school,
+      logo_url: logoImg?.dataUrl || report.school.logo_url,
+      crest_url: logoImg?.dataUrl || report.school.crest_url,
+      class_teacher_signature_url: ctSigImg?.dataUrl || report.school.class_teacher_signature_url,
+      head_teacher_signature_url: htSigImg?.dataUrl || report.school.head_teacher_signature_url,
+    },
+    student: {
+      ...report.student,
+      photo_url: photoImg?.dataUrl || report.student.photo_url,
+    },
+  };
+  appendTerminalReportToDoc(doc, hydrated);
 }
 
 interface TerminalReportViewProps {
@@ -405,10 +441,11 @@ export function TerminalReportView({
     }
   }
 
-  function handleDownloadPdf() {
+  async function handleDownloadPdf() {
     if (!report) return;
     const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
-    appendTerminalReportToDoc(doc, report);
+    await appendTerminalReportToDocAsync(doc, report);
+    drawSchoolPdfFooter(doc, report.school, `${report.student.student_code}-${term.replace(/\s+/g, '')}`);
     doc.save(`${report.student.student_code}_${term.replace(/\s+/g, '_')}_terminal_report.pdf`);
   }
 
@@ -423,10 +460,11 @@ export function TerminalReportView({
         return;
       }
       const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
-      bulk.reports.forEach((rep, idx) => {
+      for (let idx = 0; idx < bulk.reports.length; idx++) {
         if (idx > 0) doc.addPage();
-        appendTerminalReportToDoc(doc, rep);
-      });
+        await appendTerminalReportToDocAsync(doc, bulk.reports[idx]);
+      }
+      drawSchoolPdfFooter(doc, report.school, `${report.student.grade_level}-${term.replace(/\s+/g, '')}`);
       doc.save(
         `${report.student.grade_level.replace(/\s+/g, '_')}_${term.replace(/\s+/g, '_')}_class_reports.pdf`
       );

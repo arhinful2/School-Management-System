@@ -90,6 +90,7 @@ const MODULE_ROUTE_REGISTRY: Record<string, ModuleRouteDescriptor> = {
   school_settings: { section: 'settings', staffOnly: true, moduleKey: 'school_settings' },
   quick_fee_collect: { section: 'quick_fee', staffOnly: true, moduleKey: 'fees_financial' },
   qr_scanner: { section: 'attendance', studentSection: 'status_checker', moduleKey: 'attendance' },
+  staff_attendance: { section: 'staff_attendance', staffOnly: true },
 };
 
 const DEFAULT_FALLBACK_MESSAGE =
@@ -291,6 +292,14 @@ const FEATURE_CARDS: FeatureCardItem[] = [
     description: 'Open the camera QR ID scanner to verify student badges and record real-time roll-call attendance.',
     icon: QrCode,
     category: 'campus',
+  },
+  {
+    id: 'staff_attendance',
+    title: 'Staff & Worker Attendance',
+    description: 'Daily clock-in/out register, QR badge check-in, and roll-call tracking for teaching and non-teaching staff.',
+    staffOnly: true,
+    icon: Fingerprint,
+    category: 'admin',
   },
 ];
 

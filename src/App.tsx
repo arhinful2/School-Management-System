@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Home, Languages, Menu, Moon, Palette, Printer, RefreshCw, Sun } from 'lucide-react';
+import { ArrowLeft, Home, Languages, Loader2, Menu, Moon, Palette, Printer, RefreshCw, Sun } from 'lucide-react';
 import { Avatar } from './components/Avatar';
 import { api, setAuthToken } from './api';
 import { getClassesForLevels } from './ghanaConfig';
 import { PrintReportProvider, usePrintReport } from './context/PrintReportContext';
 import { PrintReportOverlay } from './components/PrintReportOverlay';
-import { LANGUAGE_REGIONS, LanguageProvider, SUPPORTED_LANGUAGES, getWorldLanguageMeta, translateText } from './i18n';
+import { LANGUAGE_REGIONS, LanguageProvider, SUPPORTED_LANGUAGES, getWorldLanguageMeta, translateText, useDynamicLanguagePack } from './i18n';
 import { isSupportedWorldLanguage } from './worldLanguages';
 import type {
   AdmissionEnquiry,
@@ -68,6 +68,7 @@ import {
 } from './components/PortalServicesViews';
 import { AiAssistantView } from './components/AiAssistantView';
 import { CampusMapView } from './components/CampusMapView';
+import { StaffAttendanceView } from './components/StaffAttendanceView';
 
 const SECTION_META: Record<NavSection, { group: string; title: string; subtitle: string }> = {
   home: {
@@ -209,6 +210,11 @@ const SECTION_META: Record<NavSection, { group: string; title: string; subtitle:
     group: 'Staff & Payroll',
     title: 'Staff & Worker Profiles',
     subtitle: 'Teaching and non-teaching worker profiles, photos, assignments, QR IDs, and payroll records',
+  },
+  staff_attendance: {
+    group: 'Staff & Payroll',
+    title: 'Staff & Worker Attendance',
+    subtitle: 'Daily sign-in/clock-out register, QR ID check-in, and attendance summary for teaching & non-teaching workers',
   },
   payroll: {
     group: 'Staff & Payroll',
@@ -375,6 +381,11 @@ function AppContent() {
         schoolName: school.name,
         schoolDistrict: school.district,
         schoolMotto: school.motto,
+        schoolAddress: school.address,
+        schoolPhone: school.phone,
+        schoolEmail: school.email,
+        schoolLogoUrl: school.crest_url || school.logo_url,
+        headSignatureUrl: school.head_teacher_signature_url,
         academicYear: school.academic_year,
         term: school.current_term,
         category: 'Executive Dashboard',
@@ -442,6 +453,11 @@ function AppContent() {
       schoolName: school.name,
       schoolDistrict: school.district,
       schoolMotto: school.motto,
+      schoolAddress: school.address,
+      schoolPhone: school.phone,
+      schoolEmail: school.email,
+      schoolLogoUrl: school.crest_url || school.logo_url,
+      headSignatureUrl: school.head_teacher_signature_url,
       academicYear: school.academic_year,
       term: school.current_term,
       category: currentMeta.group,
@@ -537,6 +553,7 @@ function AppContent() {
       set.add('expenses');
       set.add('income_expense');
     }
+    if (!isStudentOrParent) set.add('staff_attendance');
     if (!isStudentOrParent && can('staff_management', 'view')) set.add('staff');
     if (!isStudentOrParent && can('payroll', 'view')) {
       set.add('payroll');
@@ -629,14 +646,11 @@ function AppContent() {
 
   const handleSavePreferences = useCallback(
     async (patch: Partial<UserPreferences>) => {
-      setPreferences((prev) => {
-        const merged = { ...prev, ...patch };
-        if (patch.theme) setTheme(patch.theme);
-        if (user) {
-          api.saveUserPreferences(patch).catch(() => {});
-        }
-        return merged;
-      });
+      if (patch.theme) setTheme(patch.theme);
+      setPreferences((prev) => ({ ...prev, ...patch }));
+      if (user) {
+        api.saveUserPreferences(patch).catch(() => {});
+      }
     },
     [user]
   );
@@ -800,7 +814,8 @@ function AppContent() {
   const clearCourseFocus = useCallback(() => setFocusCourseId(null), []);
 
   const activeLang = preferences.language;
-  const tApp = (key: string, fallback?: string) => translateText(activeLang, key, fallback);
+  const { dynamicPack, isTranslating } = useDynamicLanguagePack(activeLang, Boolean(user));
+  const tApp = (key: string, fallback?: string) => translateText(activeLang, key, fallback, dynamicPack);
 
   if (sessionRestoring) {
     return (
@@ -824,9 +839,9 @@ function AppContent() {
   const isStudentOrParent = user.role === 'student' || user.role === 'parent';
   const rawMeta = SECTION_META[section];
   const meta = {
-    group: translateText(activeLang, `bgroup.${rawMeta.group}`, rawMeta.group),
-    title: translateText(activeLang, `nav.${section}.title`, rawMeta.title),
-    subtitle: translateText(activeLang, `nav.${section}.subtitle`, rawMeta.subtitle),
+    group: translateText(activeLang, `bgroup.${rawMeta.group}`, rawMeta.group, dynamicPack),
+    title: translateText(activeLang, `nav.${section}.title`, rawMeta.title, dynamicPack),
+    subtitle: translateText(activeLang, `nav.${section}.subtitle`, rawMeta.subtitle, dynamicPack),
   };
   const adminCrest = school.logo_url || school.crest_url;
   const themeClass =
@@ -837,7 +852,12 @@ function AppContent() {
       : 'bg-[#faf8f3] text-slate-900';
 
   return (
-    <LanguageProvider language={activeLang} onChangeLanguage={handleLanguageChange}>
+    <LanguageProvider
+      language={activeLang}
+      onChangeLanguage={handleLanguageChange}
+      dynamicPack={dynamicPack}
+      isTranslating={isTranslating}
+    >
     <div className={`min-h-screen flex transition-colors duration-200 ${themeClass}`}>
       <Sidebar
         active={section}
@@ -887,7 +907,8 @@ function AppContent() {
                     ? translateText(
                         activeLang,
                         `nav.${navHistory[navHistory.length - 1]}.title`,
-                        SECTION_META[navHistory[navHistory.length - 1]].title
+                        SECTION_META[navHistory[navHistory.length - 1]].title,
+                        dynamicPack
                       )
                     : tApp('ui.back')
                 }
@@ -925,7 +946,11 @@ function AppContent() {
               className="inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 shadow-2xs cursor-pointer"
               title={tApp('profile.interfaceLanguage')}
             >
-              <Languages className="w-3.5 h-3.5 text-[#047857] dark:text-emerald-400 shrink-0" />
+              {isTranslating ? (
+                <Loader2 className="w-3.5 h-3.5 text-[#047857] dark:text-emerald-400 animate-spin shrink-0" />
+              ) : (
+                <Languages className="w-3.5 h-3.5 text-[#047857] dark:text-emerald-400 shrink-0" />
+              )}
               <select
                 aria-label={tApp('ui.language')}
                 value={activeLang}
@@ -1068,11 +1093,12 @@ function AppContent() {
               readOnly={isStudentOrParent}
               canCreateDeadline={!isStudentOrParent && can('academic_management', 'create')}
               allowedSections={allowedSections}
+              school={school}
             />
           )}
 
           {section === 'analytics' && allowedSections.has('analytics') && (
-            <AnalyticsView canExport={can('reports_analytics', 'export')} />
+            <AnalyticsView canExport={can('reports_analytics', 'export')} school={school} />
           )}
 
           {section === 'enquiries' && allowedSections.has('enquiries') && (
@@ -1123,6 +1149,7 @@ function AppContent() {
 
           {section === 'new_admission' && allowedSections.has('new_admission') && (
             <NewAdmissionView
+              school={school}
               activeClassNames={activeClassNames}
               prefillEnquiry={prefillEnquiry}
               onSuccess={() => {
@@ -1143,6 +1170,8 @@ function AppContent() {
           {section === 'passed_out' && allowedSections.has('passed_out') && (
             <PassedOutArchiveView
               canEdit={can('student_management', 'edit')}
+              canExport={can('student_management', 'export')}
+              school={school}
               onViewReport={
                 allowedSections.has('terminal_report')
                   ? (sid) => {
@@ -1155,7 +1184,7 @@ function AppContent() {
           )}
 
           {section === 'session_report' && allowedSections.has('session_report') && (
-            <SessionReportView canExport={can('reports_analytics', 'export')} />
+            <SessionReportView canExport={can('reports_analytics', 'export')} school={school} />
           )}
 
           {section === 'classes' && allowedSections.has('classes') && (
@@ -1196,6 +1225,7 @@ function AppContent() {
             <TimetableView
               activeClassNames={activeClassNames}
               canCreate={!isStudentOrParent && can('timetable', 'create')}
+              canEdit={!isStudentOrParent && (can('timetable', 'edit') || can('timetable', 'create'))}
               canDelete={!isStudentOrParent && can('timetable', 'delete')}
             />
           )}
@@ -1219,7 +1249,11 @@ function AppContent() {
           )}
 
           {section === 'attendance_report' && allowedSections.has('attendance_report') && (
-            <AttendanceReportView activeClassNames={activeClassNames} />
+            <AttendanceReportView
+              activeClassNames={activeClassNames}
+              school={school}
+              canExport={can('attendance', 'export')}
+            />
           )}
 
           {section === 'exam_schedule' && allowedSections.has('exam_schedule') && (
@@ -1227,11 +1261,13 @@ function AppContent() {
               activeClassNames={activeClassNames}
               canCreate={!isStudentOrParent && can('examination_assessment', 'create')}
               canDelete={!isStudentOrParent && can('examination_assessment', 'delete')}
+              school={school}
             />
           )}
 
           {section === 'marks_entry' && allowedSections.has('marks_entry') && (
             <MarksEntryView
+              school={school}
               canCreate={can('examination_assessment', 'create')}
               canEdit={can('examination_assessment', 'edit')}
               canDelete={can('examination_assessment', 'delete')}
@@ -1241,12 +1277,15 @@ function AppContent() {
                 setReportTerm(t);
                 navigateTo('terminal_report');
               }}
+              onOpenClassResults={() => navigateTo('class_results')}
+              onOpenTerminalReports={() => navigateTo('terminal_report')}
             />
           )}
 
           {section === 'class_results' && allowedSections.has('class_results') && (
             <ClassResultsView
               activeClassNames={activeClassNames}
+              school={school}
               canExport={can('results_reports', 'export')}
               onOpenStudentReport={(sid, t) => {
                 setReportStudentId(sid);
@@ -1284,6 +1323,7 @@ function AppContent() {
               canCreate={!isStudentOrParent && can('fees_financial', 'create')}
               canApprove={!isStudentOrParent && (can('payments_receipts', 'approve') || can('fees_financial', 'approve') || can('fees_financial', 'edit'))}
               canDelete={!isStudentOrParent && can('fees_financial', 'delete')}
+              school={school}
               schoolName={school.name}
             />
           )}
@@ -1291,6 +1331,7 @@ function AppContent() {
           {section === 'quick_fee' && allowedSections.has('quick_fee') && (
             <QuickFeeCollectView
               canApprove={can('payments_receipts', 'approve') || can('fees_financial', 'approve') || can('fees_financial', 'edit')}
+              school={school}
               schoolName={school.name}
             />
           )}
@@ -1300,7 +1341,7 @@ function AppContent() {
           )}
 
           {section === 'fee_deletion_log' && allowedSections.has('fee_deletion_log') && (
-            <FeeDeletionLogView />
+            <FeeDeletionLogView school={school} />
           )}
 
           {section === 'expenses' && allowedSections.has('expenses') && (
@@ -1327,6 +1368,10 @@ function AppContent() {
             />
           )}
 
+          {section === 'staff_attendance' && allowedSections.has('staff_attendance') && (
+            <StaffAttendanceView user={user} school={school} />
+          )}
+
           {section === 'payroll' && allowedSections.has('payroll') && (
             <PayrollView
               isAdmin={can('payroll', 'approve')}
@@ -1336,7 +1381,10 @@ function AppContent() {
           )}
 
           {section === 'salary_report' && allowedSections.has('salary_report') && (
-            <SalaryReportView canExport={can('payroll', 'export') || can('reports_analytics', 'export')} />
+            <SalaryReportView
+              canExport={can('payroll', 'export') || can('reports_analytics', 'export')}
+              school={school}
+            />
           )}
 
           {section === 'library' && allowedSections.has('library') && (

@@ -80,6 +80,7 @@ export type NavSection =
   | 'expenses'
   | 'income_expense'
   | 'staff'
+  | 'staff_attendance'
   | 'payroll'
   | 'salary_report'
   | 'announcements'
@@ -234,6 +235,7 @@ const ALL_NAV_GROUPS: NavGroup[] = [
     group: 'STAFF / PAYROLL',
     items: [
       { id: 'staff', label: 'Staff & Worker Profiles', moduleKey: 'staff_management', staffOnly: true, icon: GraduationCap },
+      { id: 'staff_attendance', label: 'Staff & Worker Attendance', staffOnly: true, icon: CalendarCheck },
       { id: 'payroll', label: 'Salary Management', moduleKey: 'payroll', staffOnly: true, icon: Wallet },
       { id: 'salary_report', label: 'Salary Report', moduleKey: 'payroll', staffOnly: true, icon: FileSpreadsheet },
     ],

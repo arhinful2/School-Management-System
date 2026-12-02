@@ -4,6 +4,7 @@ import {
   Camera,
   CheckCircle2,
   CreditCard,
+  FileText,
   GraduationCap,
   Lock,
   MessageSquare,
@@ -14,10 +15,12 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import type { AdmissionEnquiry, StudentStatus } from '../types';
+import type { AdmissionEnquiry, School, Student, StudentStatus } from '../types';
 import { readImageFileAsDataUrl } from '../utils/format';
+import { downloadAdmissionLetterPdf } from '../utils/schoolPdf';
 
 interface NewAdmissionViewProps {
+  school?: School | null;
   activeClassNames: string[];
   prefillEnquiry?: AdmissionEnquiry | null;
   onSuccess: () => void;
@@ -56,12 +59,13 @@ const initialForm = {
   portal_password: '',
 };
 
-export function NewAdmissionView({ activeClassNames, prefillEnquiry, onSuccess, onCancel }: NewAdmissionViewProps) {
+export function NewAdmissionView({ school, activeClassNames, prefillEnquiry, onSuccess, onCancel }: NewAdmissionViewProps) {
   const defaultClass = activeClassNames[0] || 'Basic 4';
   const [form, setForm] = useState({ ...initialForm, grade_level: defaultClass });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [createdCode, setCreatedCode] = useState<string | null>(null);
+  const [createdStudent, setCreatedStudent] = useState<Student | null>(null);
   const [lookingUp, setLookingUp] = useState(false);
   const [lookupStatus, setLookupStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
@@ -186,6 +190,7 @@ export function NewAdmissionView({ activeClassNames, prefillEnquiry, onSuccess, 
         await api.updateEnquiryStatus(prefillEnquiry.id, 'Admitted');
       }
       setCreatedCode(created.student_code);
+      setCreatedStudent(created);
       setLookupStatus(null);
       setForm({ ...initialForm, grade_level: defaultClass });
     } catch (err: unknown) {
@@ -206,13 +211,25 @@ export function NewAdmissionView({ activeClassNames, prefillEnquiry, onSuccess, 
               <strong className="font-mono">{createdCode}</strong> and auto-enrolled in class subjects.
             </span>
           </div>
-          <button
-            type="button"
-            onClick={onSuccess}
-            className="px-3 py-1.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-md whitespace-nowrap"
-          >
-            View All Students
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {createdStudent && (
+              <button
+                type="button"
+                onClick={() => void downloadAdmissionLetterPdf({ school, student: createdStudent })}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#047857] bg-white border border-emerald-300 hover:bg-emerald-100 rounded-md whitespace-nowrap"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Admission Letter (PDF)</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onSuccess}
+              className="px-3 py-1.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-md whitespace-nowrap"
+            >
+              View All Students
+            </button>
+          </div>
         </div>
       )}
 

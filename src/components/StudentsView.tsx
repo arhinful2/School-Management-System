@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   Eye,
+  FileText,
   Pencil,
   Plus,
   QrCode,
@@ -17,6 +18,7 @@ import {
 import { api } from '../api';
 import type { School, Student, StudentDossier, StudentStatus } from '../types';
 import { formatCurrency, readImageFileAsDataUrl } from '../utils/format';
+import { downloadAdmissionLetterPdf } from '../utils/schoolPdf';
 import { Avatar } from './Avatar';
 import { Drawer, ImageZoomModal, Modal } from './Modal';
 import { StudentIdCardModal } from './StudentIdCardModal';
@@ -398,6 +400,16 @@ export function StudentsView({
                         {canPrint && (
                           <button
                             type="button"
+                            onClick={() => void downloadAdmissionLetterPdf({ school: school || { name: schoolName }, student: s })}
+                            title="Download Provisional Admission Letter (PDF)"
+                            className="p-1.5 text-slate-600 hover:text-[#047857] rounded hover:bg-emerald-50"
+                          >
+                            <FileText className="w-4 h-4" />
+                          </button>
+                        )}
+                        {canPrint && (
+                          <button
+                            type="button"
                             onClick={() => setIdCardStudent(s)}
                             title="Student ID & QR badge"
                             className="p-1.5 text-slate-500 hover:text-slate-900 rounded hover:bg-slate-100"
@@ -731,6 +743,14 @@ export function StudentsView({
             </div>
 
             <div className="pt-2 border-t border-slate-200 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => void downloadAdmissionLetterPdf({ school: school || { name: schoolName }, student: dossier.student })}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+              >
+                <FileText className="w-4 h-4 text-[#047857]" />
+                <span>Admission Letter PDF</span>
+              </button>
               {onViewReport && (
                 <button
                   type="button"

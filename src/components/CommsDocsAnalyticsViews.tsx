@@ -41,11 +41,17 @@ import type {
   AnalyticsSummary,
   AnnouncementItem,
   NotificationLogItem,
+  School,
   SchoolDocument,
   StudentCensusResponse,
 } from '../types';
 import { Modal } from './Modal';
 import { downloadCsv } from '../utils/format';
+import {
+  downloadAllReportsExecutivePdf,
+  drawSchoolLetterhead,
+  drawSchoolPdfFooter,
+} from '../utils/schoolPdf';
 import { useTranslation } from '../i18n';
 
 export function AnnouncementsView({
@@ -1337,7 +1343,7 @@ const ALL_MODULE_EXPLORES: ModuleExploreItem[] = [
   },
 ];
 
-export function AnalyticsView({ canExport = false }: { canExport?: boolean }) {
+export function AnalyticsView({ canExport = false, school }: { canExport?: boolean; school?: School | null }) {
   const { openPrintReport } = usePrintReport();
   const { t } = useTranslation();
   const [selectedModuleKey, setSelectedModuleKey] = useState<string>('student_management');
@@ -1349,6 +1355,7 @@ export function AnalyticsView({ canExport = false }: { canExport?: boolean }) {
   const [census, setCensus] = useState<StudentCensusResponse | null>(null);
   const [censusLoading, setCensusLoading] = useState<boolean>(true);
   const [exportingGlobalCsv, setExportingGlobalCsv] = useState<boolean>(false);
+  const [exportingAllPdf, setExportingAllPdf] = useState<boolean>(false);
   const [exportBanner, setExportBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   useEffect(() => {
@@ -1476,6 +1483,16 @@ export function AnalyticsView({ canExport = false }: { canExport?: boolean }) {
       title: `${currentModule.name} Intelligence & Audit Report`,
       subtitle: `${currentModule.description} · Scope: ${dateFilter.replace('_', ' ').toUpperCase()}${comparePeriod ? ' · Period-over-Period Active' : ''}`,
       category: currentModule.category,
+      schoolName: school?.name,
+      schoolDistrict: school?.district,
+      schoolAddress: school?.address,
+      schoolPhone: school?.phone,
+      schoolEmail: school?.email,
+      schoolLogoUrl: school?.crest_url || school?.logo_url,
+      headSignatureUrl: school?.head_teacher_signature_url,
+      schoolMotto: school?.motto,
+      academicYear: school?.academic_year,
+      term: school?.current_term,
       kpis: currentModule.kpis,
       charts: [
         {
@@ -1680,22 +1697,70 @@ export function AnalyticsView({ canExport = false }: { canExport?: boolean }) {
     }
   }
 
-  function exportPdf() {
+  async function exportAllReportsPdf() {
+    if (!canExport || exportingAllPdf) return;
+    setExportingAllPdf(true);
+    setExportBanner(null);
+    try {
+      const [overviewData, globalExportData, analyticsSummaryData, studentsList, classesList, invoicesList] = await Promise.all([
+        api.getOverview().catch(() => null),
+        api.getGlobalAnalyticsExport().catch(() => null),
+        api.getAnalyticsSummary().catch(() => null),
+        api.getStudents().catch(() => []),
+        api.getClasses().catch(() => []),
+        api.getInvoices('All').catch(() => []),
+      ]);
+      await downloadAllReportsExecutivePdf({
+        school,
+        overview: overviewData,
+        analytics: analyticsSummaryData,
+        globalExport: globalExportData,
+        students: studentsList,
+        classes: classesList,
+        invoices: invoicesList,
+      });
+      setExportBanner({
+        type: 'success',
+        message: 'All-in-One Executive School Report PDF generated with school crest and letterhead.',
+      });
+    } catch (err: unknown) {
+      setExportBanner({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to build All-in-One Executive Report PDF.',
+      });
+    } finally {
+      setExportingAllPdf(false);
+    }
+  }
+
+  async function exportPdf() {
     const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(15);
-    doc.setTextColor(4, 120, 87);
-    doc.text(`${currentModule.name} Report`, 40, 42);
-    doc.setFontSize(10);
-    doc.setTextColor(100, 116, 139);
-    doc.text(currentModule.description, 40, 60);
+    const refCode = `MOD-${currentModule.key.slice(0, 8).toUpperCase()}`;
+    const startY = await drawSchoolLetterhead(doc, school, {
+      title: `${currentModule.name} Report`,
+      subtitle: currentModule.description,
+      referenceCode: refCode,
+    });
 
     autoTable(doc, {
-      startY: 75,
+      startY,
+      margin: { left: 38, right: 38 },
+      head: [['Key Metric', 'Current Value', 'Status / Change']],
+      body: currentModule.kpis.map((k) => [k.label, String(k.value), k.change || 'Active']),
+      styles: { fontSize: 8.5, cellPadding: 4.5 },
+      headStyles: { fillColor: [15, 23, 42], textColor: 255 },
+    });
+
+    const tableY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || startY + 90;
+    autoTable(doc, {
+      startY: tableY + 14,
+      margin: { left: 38, right: 38, bottom: 48 },
       head: [currentModule.tableColumns],
       body: filteredRows.map((r) => r.map(String)),
-      headStyles: { fillColor: [4, 120, 87] },
+      styles: { fontSize: 8, cellPadding: 4.5 },
+      headStyles: { fillColor: [4, 120, 87], textColor: 255 },
     });
+    drawSchoolPdfFooter(doc, school, refCode);
     doc.save(`${currentModule.key}_report.pdf`);
   }
 
@@ -1717,6 +1782,16 @@ export function AnalyticsView({ canExport = false }: { canExport?: boolean }) {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={exportAllReportsPdf}
+              disabled={exportingAllPdf}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-slate-900 dark:bg-[#047857] hover:bg-slate-800 dark:hover:bg-[#065f46] rounded-lg whitespace-nowrap shadow-sm disabled:opacity-60"
+              title="Download consolidated All-in-One Executive Report PDF (Census, Classes, 30/70 Subjects, Students & Fee Ledger)"
+            >
+              {exportingAllPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
+              <span>{exportingAllPdf ? 'Building All Report PDF...' : 'All Report PDF'}</span>
+            </button>
+            <button
+              type="button"
               onClick={handleOpenPrintOverlay}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap shadow-sm"
               title="Open full print-friendly overlay with A4 preview and direct PDF download"
@@ -1730,7 +1805,7 @@ export function AnalyticsView({ canExport = false }: { canExport?: boolean }) {
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg whitespace-nowrap shadow-sm"
             >
               <FileText className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-              <span>Direct PDF</span>
+              <span>Module PDF</span>
             </button>
             <button
               type="button"

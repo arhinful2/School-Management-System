@@ -57,3 +57,19 @@ All regression, build, lint, and security verification checks were executed agai
    - **Gemini Multi-Turn AI Assistant (`POST /api/ai/chat`, `GET/DELETE /api/ai/sessions`)**:
      - Unauthenticated requests blocked (`401`), CSRF missing header blocked (`403`), empty message rejected (`400`) — **PASS**.
      - Live `gemini-3.1-flash-lite` (Fast) & `gemini-4-hydrogen` (Balanced / Deep Reasoning) multi-turn chat verified (`turn1Status: 200`, `turn2Status: 200`, `historyCount: 4`, context recalled `"ORION-7"` across turns) — **PASS**.
+
+---
+
+## Timetable Drag-and-Drop, Staff Attendance, Google Forms + SEB Assessments, & 30/70 Auto-Reports
+
+### Features Implemented
+- **Weekly Drag-and-Drop Timetable (`TimetableView`)**: Added a Monday–Friday (plus optional Saturday) grid displaying course period cards across standard and custom time slots. Authorized staff can drag-and-drop periods between days and time slots (`PATCH /api/timetables/:id`) with live overlap/conflict warnings for teachers and classes, plus click-to-assign and click-to-edit dialogs.
+- **Staff & Non-Teaching Workers Attendance (`StaffAttendanceView`, `/api/staff-attendance/*`)**: Added a dedicated attendance workspace where Teaching and Non-Teaching employees can 1-click self Sign-In / Clock-Out, while supervisors and admins can mark bulk roll calls (`Present`, `Late`, `Absent`, `On Leave`, `Excused`), run a live Staff QR Badge scanner desk (`POST /api/staff-attendance/scan`), and export branded PDF / CSV period summary reports.
+- **Google Forms-Style Assessment Builder & Safe Exam Browser Lockdown (`HomeworkView`, `/api/homework/*`)**: Teachers can create structured Assignments, Class Tests, Quizzes, Midterms, and Final Exams with `mcq`, `true_false`, `short_answer`, and `theory` questions, answer keys, model answers, timers, Safe Exam Browser `.seb` launcher files (`GET /api/homework/:id/seb-config`), pre-start confirmation lock (`POST /api/homework/:id/start`), fullscreen/focus lockdown auto-submission, server-side auto-grading for objective questions, and per-question theory marking.
+- **30/70 Subject Assessment Sheet & Auto-Report Generation (`MarksEntryView`, `/api/assessment-sheet/*`)**: Compiles graded Assignments, Quizzes, and Class Tests into suggested **30% Class Score** alongside editable **70% End-of-Term Exam** inputs, and lets teachers confirm and sync the entire class directly into Terminal Report Cards and Ranked Broadsheets (`POST /api/assessment-sheet/confirm`).
+
+### Security Audit & Remediations
+- **XSS / Template Injection in Print Overlay (`src/components/PrintReportOverlay.tsx`)**: Escaped title text and replaced raw HTML `innerHTML` string interpolation into the print iframe with `document.importNode` DOM cloning.
+- **Exam Answer-Key & Duplicate Attempt Hardening (`/api/homework`, `/api/homework/:id/start`, `/api/homework/:id/submissions`)**: Stripped `correct_answer` and `model_answer` fields from student responses until an assessment is genuinely finalized (preventing `'In Progress'` locked sessions from exposing keys), and enforced server-side one-shot re-entry locking after confirmation/exit.
+- **Tenant & Cross-Student Access Controls**: Restricted `/api/campus-services/health` student/parent queries strictly to the caller's own or linked students' records, verified school ownership on timetable/homework foreign keys (`course_id`, `teacher_id`, `student_id`), and enforced strict `school-${schoolId}/` key prefix + MIME allowlist validation on `/api/storage/object`.
+- **Dependency Vulnerability Audit**: Executed `bun audit` across 378 resolved dependencies with 0 known vulnerabilities.

@@ -30,7 +30,7 @@ import {
   YAxis,
 } from 'recharts';
 import { api } from '../api';
-import type { NotificationCategory, NotificationItem, OverviewData } from '../types';
+import type { NotificationCategory, NotificationItem, OverviewData, School } from '../types';
 import { formatCurrency as formatGhsCurrency } from '../utils/format';
 import type { NavSection } from './Sidebar';
 import { Modal } from './Modal';
@@ -41,6 +41,7 @@ interface OverviewViewProps {
   loading: boolean;
   onNavigate: (section: NavSection) => void;
   onRefresh: () => void;
+  school?: School | null;
   readOnly?: boolean;
   canCreateDeadline?: boolean;
   allowedSections?: Set<NavSection>;
@@ -62,6 +63,7 @@ export function OverviewView({
   loading,
   onNavigate,
   onRefresh,
+  school,
   readOnly = false,
   canCreateDeadline,
   allowedSections,
@@ -74,6 +76,26 @@ export function OverviewView({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [chartMetric, setChartMetric] = useState<'enrollment' | 'ratios' | 'attendance' | 'fees'>('enrollment');
   const [chartType, setChartType] = useState<'bar' | 'line' | 'pie'>('bar');
+  const [attendanceViewMode, setAttendanceViewMode] = useState<'weekly' | 'monthly'>('weekly');
+  const [monthlyAttendance, setMonthlyAttendance] = useState<
+    Array<{ month: string; label: string; present: number; late: number; absent: number; rate: number }>
+  >([]);
+  const [loadingMonthly, setLoadingMonthly] = useState(false);
+
+  async function handleToggleAttendanceMode(mode: 'weekly' | 'monthly') {
+    setAttendanceViewMode(mode);
+    if (mode === 'monthly' && monthlyAttendance.length === 0) {
+      setLoadingMonthly(true);
+      try {
+        const res = await api.getMonthlyAttendance();
+        setMonthlyAttendance(res || []);
+      } catch {
+        // fallback
+      } finally {
+        setLoadingMonthly(false);
+      }
+    }
+  }
 
   const [deadlineOpen, setDeadlineOpen] = useState(false);
   const [deadlineForm, setDeadlineForm] = useState({
@@ -234,6 +256,16 @@ export function OverviewView({
       title: 'Executive Campus Operations & Intelligence Audit',
       subtitle: `Academic Term Overview · ${chartConfig.title}`,
       category: 'Executive Dashboard',
+      schoolName: school?.name,
+      schoolDistrict: school?.district,
+      schoolAddress: school?.address,
+      schoolPhone: school?.phone,
+      schoolEmail: school?.email,
+      schoolLogoUrl: school?.crest_url || school?.logo_url,
+      headSignatureUrl: school?.head_teacher_signature_url,
+      schoolMotto: school?.motto,
+      academicYear: school?.academic_year,
+      term: school?.current_term,
       kpis: [
         {
           label: 'Active Students',
@@ -366,10 +398,10 @@ export function OverviewView({
                 }
                 className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#047857]"
               >
-                <option value="enrollment">Student Enrollment</option>
-                <option value="ratios">Teacher-Student Ratios</option>
-                <option value="attendance">Attendance Trends</option>
-                <option value="fees">Fee Collection Performance</option>
+                <option value="enrollment">{t('overview.studentEnrollment')}</option>
+                <option value="ratios">{t('overview.teacherRatios')}</option>
+                <option value="attendance">{t('overview.attendanceTrends')}</option>
+                <option value="fees">{t('overview.feePerformance')}</option>
               </select>
             </div>
 
@@ -383,9 +415,9 @@ export function OverviewView({
                 onChange={(e) => setChartType(e.target.value as 'bar' | 'line' | 'pie')}
                 className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#047857]"
               >
-                <option value="bar">Bar Chart</option>
-                <option value="line">Line Chart</option>
-                <option value="pie">Pie Chart</option>
+                <option value="bar">{t('overview.barChart')}</option>
+                <option value="line">{t('overview.lineChart')}</option>
+                <option value="pie">{t('overview.pieChart')}</option>
               </select>
             </div>
 
@@ -396,7 +428,7 @@ export function OverviewView({
               title="Print-Ready A4 Document & PDF Export"
             >
               <Printer className="w-3.5 h-3.5 text-[#047857]" />
-              <span>Print Report</span>
+              <span>{t('overview.printBtn')}</span>
             </button>
           </div>
         </div>
@@ -510,14 +542,14 @@ export function OverviewView({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-sm font-semibold text-slate-900">
-                  Notifications &amp; Academic Alerts
+                  {t('overview.alertsTitle')}
                 </h2>
                 <span className="text-xs font-mono text-slate-500 tabular-nums">
                   · {activeAlerts.length} active
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                Upcoming enrollment deadlines, fee payment due dates, and recent grade postings
+                {t('overview.alertsSubtitle')}
               </p>
             </div>
           </div>
@@ -535,7 +567,13 @@ export function OverviewView({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {tab.label}
+                  {tab.id === 'all'
+                    ? t('overview.allAlerts')
+                    : tab.id === 'enrollment'
+                    ? t('overview.enrollment')
+                    : tab.id === 'payment'
+                    ? t('overview.payments')
+                    : t('overview.grades')}
                 </button>
               ))}
             </div>
@@ -557,7 +595,7 @@ export function OverviewView({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Add Deadline</span>
+                <span>{t('overview.addDeadline')}</span>
               </button>
             )}
           </div>
@@ -724,30 +762,78 @@ export function OverviewView({
         </section>
 
         {/* 5-Day Attendance Trend */}
+        {/* Attendance Trend (Weekly / Monthly Toggle) */}
         <section className="lg:col-span-4 bg-white border border-slate-200 rounded-lg p-5">
           <div className="flex items-center justify-between gap-2 pb-4 border-b border-slate-200">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">5-Day Attendance Trend</h2>
-              <p className="text-xs text-slate-500 mt-0.5">Daily presence rate across all classes</p>
+              <h2 className="text-sm font-semibold text-slate-900">
+                {attendanceViewMode === 'weekly' ? '5-Day Attendance Trend' : 'Monthly Attendance Trends'}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {attendanceViewMode === 'weekly' ? 'Daily presence rate across all classes' : 'Historical monthly performance'}
+              </p>
+            </div>
+            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg shrink-0">
+              <button
+                type="button"
+                onClick={() => handleToggleAttendanceMode('weekly')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
+                  attendanceViewMode === 'weekly' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Weekly
+              </button>
+              <button
+                type="button"
+                onClick={() => handleToggleAttendanceMode('monthly')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
+                  attendanceViewMode === 'monthly' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Monthly
+              </button>
             </div>
           </div>
           <div className="mt-5 space-y-4">
-            {weeklyAttendance.map((day) => (
-              <div key={day.date} className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-slate-700">{day.label}</span>
-                  <span className="font-mono text-slate-600 tabular-nums">
-                    {day.rate}% · {day.present + day.late} present / {day.absent} absent
-                  </span>
+            {attendanceViewMode === 'weekly' ? (
+              weeklyAttendance.map((day) => (
+                <div key={day.date} className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-700">{day.label}</span>
+                    <span className="font-mono text-slate-600 tabular-nums">
+                      {day.rate}% · {day.present + day.late} present / {day.absent} absent
+                    </span>
+                  </div>
+                  <div className="h-2 w-full bg-slate-100 rounded-sm overflow-hidden">
+                    <div
+                      className="h-full bg-[#047857] transition-all duration-200"
+                      style={{ width: `${Math.min(100, day.rate)}%` }}
+                    />
+                  </div>
                 </div>
-                <div className="h-2 w-full bg-slate-100 rounded-sm overflow-hidden">
-                  <div
-                    className="h-full bg-[#047857] transition-all duration-200"
-                    style={{ width: `${Math.min(100, day.rate)}%` }}
-                  />
+              ))
+            ) : loadingMonthly ? (
+              <div className="py-12 text-center text-xs text-slate-500 animate-pulse">Loading monthly attendance...</div>
+            ) : monthlyAttendance.length === 0 ? (
+              <div className="py-12 text-center text-xs text-slate-500">No monthly attendance records found.</div>
+            ) : (
+              monthlyAttendance.map((m) => (
+                <div key={m.month} className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-700">{m.label}</span>
+                    <span className="font-mono text-slate-600 tabular-nums">
+                      {m.rate}% · {m.present + m.late} present / {m.absent} absent
+                    </span>
+                  </div>
+                  <div className="h-2 w-full bg-slate-100 rounded-sm overflow-hidden">
+                    <div
+                      className="h-full bg-[#047857] transition-all duration-200"
+                      style={{ width: `${Math.min(100, m.rate)}%` }}
+                    />
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </section>
       </div>

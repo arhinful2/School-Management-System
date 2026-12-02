@@ -497,23 +497,6 @@ export const WORLD_DICTIONARIES: Record<string, Partial<TranslationDictionary>> 
     'analytics.exportGlobalCsv': 'Gba CSV Àgbáyé',
   },
 
-  dag: {
-    'ui.back': 'Labina nyaaŋa',
-    'ui.home': 'Yiŋa',
-    'ui.refresh': 'Malim lɛbi',
-    'ui.printReport': 'Sabim / PDF Lahabali',
-    'ui.takeAttendance': 'Sabim Karimbikɔba',
-    'ui.overview': 'Dashibɔd',
-    'ui.signOut': 'Yina',
-    'ui.language': 'Zuliya / Baligu',
-    'ui.newFeature': 'Bini palli',
-    'nav.home.short': 'Yiŋa Portal',
-    'nav.home.title': 'Yiŋa Portal',
-    'nav.user_profile.short': 'N lahabali ni Baligu',
-    'home.addQrScanner': 'Yoo QR Skana',
-    'analytics.exportGlobalCsv': 'Yi CSV zaa',
-  },
-
   fat: {
     'ui.back': 'San Ekyir',
     'ui.home': 'Fie',

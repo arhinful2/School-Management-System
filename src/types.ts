@@ -214,6 +214,46 @@ export interface Teacher {
   courses_count?: number;
 }
 
+export interface PayrollAttendanceSummary {
+  month?: string;
+  attendance_logs_count?: number;
+  days_worked?: number;
+  overtime_hours?: number;
+  overtime_hourly_rate?: number;
+  overtime_pay?: number;
+  standard_allowance?: number;
+  statutory_deduction?: number;
+  late_days?: number;
+  late_penalty_per_day?: number;
+  late_deduction?: number;
+  absent_days?: number;
+  absent_daily_rate?: number;
+  absent_deduction?: number;
+  approved_leave_days?: number;
+}
+
+export interface PayrollAttendancePreviewRow {
+  teacher_id: number;
+  employee_code: string;
+  staff_name: string;
+  staff_type: StaffType;
+  department: string;
+  designation: string;
+  basic_salary: number;
+  allowances: number;
+  deductions: number;
+  net_pay: number;
+  overtime_hours: number;
+  overtime_pay: number;
+  late_days: number;
+  late_deduction: number;
+  absent_days: number;
+  absent_deduction: number;
+  approved_leave_days: number;
+  attendance_days_worked: number;
+  attendance_summary: PayrollAttendanceSummary;
+}
+
 export interface PayrollRecord {
   id: number;
   teacher_id: number;
@@ -228,6 +268,15 @@ export interface PayrollRecord {
   allowances: number;
   deductions: number;
   net_pay: number;
+  overtime_hours?: number;
+  overtime_pay?: number;
+  late_days?: number;
+  late_deduction?: number;
+  absent_days?: number;
+  absent_deduction?: number;
+  approved_leave_days?: number;
+  attendance_days_worked?: number;
+  attendance_summary?: PayrollAttendanceSummary;
   status: 'Paid' | 'Pending';
   paid_at: string | null;
   is_archived?: number;
@@ -262,6 +311,51 @@ export interface AttendanceRecord {
   remarks: string;
 }
 
+export type StaffAttendanceStatus = 'Present' | 'Late' | 'Absent' | 'On Leave' | 'Excused';
+
+export interface StaffAttendanceRow {
+  id?: number | null;
+  teacher_id: number;
+  employee_code: string;
+  first_name: string;
+  last_name: string;
+  staff_type: StaffType;
+  department: string;
+  designation: string;
+  photo_url?: string;
+  staff_status?: TeacherStatus;
+  date: string;
+  status: StaffAttendanceStatus | null;
+  check_in_time: string;
+  check_out_time: string;
+  sign_method: string;
+  remarks: string;
+}
+
+export interface StaffAttendanceResponse {
+  date: string;
+  canManage: boolean;
+  myStaffRecord: Teacher | null;
+  myAttendance: StaffAttendanceRow | null;
+  records: StaffAttendanceRow[];
+}
+
+export interface StaffAttendanceReportRow {
+  teacher_id: number;
+  employee_code: string;
+  staff_name: string;
+  staff_type: StaffType;
+  department: string;
+  designation: string;
+  present: number;
+  late: number;
+  absent: number;
+  on_leave: number;
+  excused: number;
+  total: number;
+  attendance_rate: number;
+}
+
 export interface GradeRecord {
   id: number;
   student_id: number;
@@ -280,6 +374,47 @@ export interface GradeRecord {
   letter_grade: string;
   recorded_at: string;
   is_archived?: number;
+}
+
+export interface AssessmentSheetCaBreakdown {
+  homework_id: number;
+  title: string;
+  assessment_type: string;
+  score: number;
+  max_points: number;
+}
+
+export interface AssessmentSheetRow {
+  student_id: number;
+  student_code: string;
+  student_name: string;
+  grade_level: string;
+  section: string;
+  ca_breakdown: AssessmentSheetCaBreakdown[];
+  ca_raw_earned: number;
+  ca_raw_max: number;
+  suggested_class_score: number;
+  suggested_exam_score: number;
+  grade_id: number | null;
+  class_score: number;
+  exam_score: number;
+  total_score: number;
+  letter_grade: string;
+  remark: string;
+  synced: boolean;
+}
+
+export interface AssessmentSheetResponse {
+  course: {
+    id: number;
+    course_code: string;
+    title: string;
+    grade_level: string;
+    teacher_id: number | null;
+  };
+  term: string;
+  assessmentsCount: number;
+  rows: AssessmentSheetRow[];
 }
 
 export interface GradingScaleBand {
@@ -555,6 +690,44 @@ export interface TimetableEntry {
   room: string;
 }
 
+export type AssessmentQuestionType = 'mcq' | 'true_false' | 'short_answer' | 'theory';
+
+export interface StructuredQuestion {
+  id: string;
+  type: AssessmentQuestionType;
+  prompt: string;
+  options: string[];
+  correct_answer?: string;
+  model_answer?: string;
+  points: number;
+  required?: boolean;
+}
+
+export type AssessmentType = 'Assignment' | 'Class Test' | 'Quiz' | 'Midterm' | 'Final Exam';
+
+export interface QuestionScoreDetail {
+  score: number;
+  max_points: number;
+  correct?: boolean;
+  feedback?: string;
+}
+
+export interface QuestionBankItem {
+  id: number;
+  school_id: number;
+  title: string;
+  topic: string;
+  class_name: string;
+  course_id: number | null;
+  course_title?: string;
+  course_code?: string;
+  teacher_id: number | null;
+  teacher_name?: string;
+  questions: StructuredQuestion[];
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface HomeworkItem {
   id: number;
   school_id: number;
@@ -563,11 +736,46 @@ export interface HomeworkItem {
   class_name: string;
   course_id: number | null;
   course_title?: string;
+  course_code?: string;
   teacher_id: number | null;
   teacher_name?: string;
   due_date: string;
   max_points: number;
   status: 'Active' | 'Closed';
+  assessment_type?: AssessmentType;
+  term?: string;
+  form_mode?: 'Structured' | 'Text';
+  questions?: StructuredQuestion[];
+  time_limit_minutes?: number;
+  seb_required?: boolean;
+  auto_grade?: boolean;
+  shuffle_questions?: boolean;
+  shuffle_options?: boolean;
+  show_score_immediately?: boolean;
+  question_bank_id?: number | null;
+  question_bank_title?: string;
+  draw_count?: number;
+  timetable_id?: number | null;
+  scheduled_start_at?: string;
+  scheduled_end_at?: string;
+  enforce_time_window?: boolean;
+  window_status?: 'open' | 'upcoming' | 'closed';
+  window_label?: string;
+  timetable_label?: string;
+  my_submission?: {
+    homework_id: number;
+    student_id: number;
+    status: 'Submitted' | 'Graded';
+    score: number | null;
+    auto_score?: number | null;
+    manual_score?: number | null;
+    feedback?: string;
+    ended_reason?: string;
+    lockdown_confirmed?: number;
+    submitted_at?: string;
+    answers?: Record<string, string>;
+    question_scores?: Record<string, QuestionScoreDetail>;
+  } | null;
   submission_count?: number;
   created_at: string;
 }
@@ -581,6 +789,17 @@ export interface HomeworkSubmission {
   submission_text: string;
   submitted_at: string;
   score: number | null;
+  auto_score?: number | null;
+  manual_score?: number | null;
+  answers?: Record<string, string>;
+  assigned_questions?: StructuredQuestion[];
+  question_scores?: Record<string, QuestionScoreDetail>;
+  lockdown_confirmed?: number;
+  started_at?: string | null;
+  ended_reason?: string;
+  tab_switches?: number;
+  fullscreen_exits?: number;
+  seb_verified?: number;
   feedback: string;
   status: 'Submitted' | 'Graded';
 }
@@ -679,6 +898,16 @@ export interface AnnouncementItem {
   published_at: string;
 }
 
+export interface SchoolAlertSettings {
+  notify_on_assessment_complete: boolean;
+  notify_on_report_card: boolean;
+  notify_on_student_absent: boolean;
+  notify_supervisor_daily_summary: boolean;
+  default_alert_channel: 'WhatsApp' | 'SMS' | 'Both';
+  supervisor_phone: string;
+  supervisor_email: string;
+}
+
 export interface NotificationLogItem {
   id: number;
   recipient: string;
@@ -687,6 +916,13 @@ export interface NotificationLogItem {
   message: string;
   status: string;
   preview_html?: string;
+  metadata?: {
+    event_type?: string;
+    phone?: string;
+    email?: string;
+    wa_url?: string;
+    sms_url?: string;
+  };
   sent_at: string;
 }
 
@@ -718,6 +954,48 @@ export interface ExamScheduleItem {
   end_time: string;
   room: string;
   invigilator: string;
+}
+
+export type SeatingStrategyType = 'interleaved_grades' | 'checkerboard' | 'alphabetical' | 'random';
+
+export interface ExamSeatAssignment {
+  desk_number: string;
+  row: number;
+  col: number;
+  student_id: number;
+  student_code: string;
+  student_name: string;
+  grade_level: string;
+  section?: string;
+  course_title?: string;
+  course_code?: string;
+  exam_name?: string;
+  has_conflict?: boolean;
+  conflict_reason?: string;
+  attendance_status?: 'present' | 'absent' | 'late';
+  extra_booklets?: number;
+  incident_notes?: string;
+  incident_severity?: 'none' | 'minor' | 'disciplinary';
+  qr_code_payload?: string;
+}
+
+export interface ExamSeatingPlanItem {
+  id: number;
+  school_id: number;
+  title: string;
+  room_name: string;
+  exam_date: string;
+  session_time: string;
+  rows_count: number;
+  cols_count: number;
+  seating_strategy: SeatingStrategyType;
+  assignments: ExamSeatAssignment[];
+  invigilator: string;
+  notes: string;
+  created_at: string;
+  updated_at?: string;
+  assigned_count?: number;
+  conflicts_count?: number;
 }
 
 export interface ClassSubjectMappingItem {
@@ -1064,6 +1342,51 @@ export interface AiChatResponse {
   persona: AiPersonaKey;
   reply: string;
   messages: AiChatMessageItem[];
+}
+
+export type StudentVoiceCategory =
+  | 'bullying'
+  | 'safety'
+  | 'academic'
+  | 'wellbeing'
+  | 'lost_found'
+  | 'suggestion'
+  | 'other';
+
+export type StudentVoiceUrgency = 'low' | 'medium' | 'high' | 'critical';
+
+export type StudentVoiceStatus =
+  | 'open'
+  | 'investigating'
+  | 'action_taken'
+  | 'resolved'
+  | 'dismissed';
+
+export interface StudentVoiceReport {
+  id: number;
+  school_id: number;
+  ticket_code: string;
+  category: StudentVoiceCategory;
+  urgency: StudentVoiceUrgency;
+  title: string;
+  description: string;
+  location?: string;
+  incident_date?: string;
+  is_anonymous: boolean;
+  reporter_name?: string;
+  reporter_role?: string;
+  reporter_grade?: string;
+  reporter_student_id?: number | null;
+  status: StudentVoiceStatus;
+  admin_notes?: string;
+  action_taken?: string;
+  resolved_by_name?: string;
+  resolved_at?: string;
+  lost_found_item_type?: 'lost' | 'found';
+  lost_found_item_name?: string;
+  lost_found_status?: 'reported' | 'claimed' | 'handed_over';
+  created_at: string;
+  updated_at?: string;
 }
 
 
