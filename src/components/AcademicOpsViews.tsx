@@ -20,6 +20,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { api } from '../api';
 import type {
@@ -829,6 +830,63 @@ export function HomeworkView({
   });
   const [questionsDraft, setQuestionsDraft] = useState<StructuredQuestion[]>([]);
 
+  async function handleImportQuestionsPdf(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      const parsed: StructuredQuestion[] = [];
+      let currentPrompt = '';
+      let currentOptions: string[] = [];
+      let currentCorrect = '';
+
+      for (const line of lines) {
+        if (/^([0-9]+\.|Q[0-9]+)/i.test(line)) {
+          if (currentPrompt) {
+            parsed.push({
+              id: 'q_' + Math.random().toString(36).slice(2, 8),
+              type: currentOptions.length > 0 ? 'mcq' : 'short_answer',
+              prompt: currentPrompt.replace(/^([0-9]+\.|Q[0-9]+)\s*/i, ''),
+              options: currentOptions.length > 0 ? currentOptions : ['A', 'B', 'C', 'D'],
+              correct_answer: currentCorrect || currentOptions[0] || 'A',
+              points: 5,
+            });
+          }
+          currentPrompt = line;
+          currentOptions = [];
+          currentCorrect = '';
+        } else if (/^[A-D]\./i.test(line)) {
+          currentOptions.push(line.replace(/^[A-D]\.\s*/i, ''));
+        } else if (/^Answer:/i.test(line)) {
+          currentCorrect = line.replace(/^Answer:\s*/i, '');
+        } else {
+          if (!currentPrompt) currentPrompt = line;
+          else currentPrompt += ' ' + line;
+        }
+      }
+      if (currentPrompt) {
+        parsed.push({
+          id: 'q_' + Math.random().toString(36).slice(2, 8),
+          type: currentOptions.length > 0 ? 'mcq' : 'short_answer',
+          prompt: currentPrompt.replace(/^([0-9]+\.|Q[0-9]+)\s*/i, ''),
+          options: currentOptions.length > 0 ? currentOptions : ['Option A', 'Option B', 'Option C', 'Option D'],
+          correct_answer: currentCorrect || currentOptions[0] || 'Option A',
+          points: 5,
+        });
+      }
+      if (parsed.length > 0) {
+        setQuestionsDraft((prev) => [...prev, ...parsed]);
+        setNotice(`Successfully imported ${parsed.length} questions from PDF/Text file.`);
+      } else {
+        setNotice('No structured questions detected in the file. Please ensure questions are numbered.');
+      }
+    } catch {
+      setNotice('Unable to parse questions from uploaded file.');
+    }
+    e.target.value = '';
+  }
+
   // Student Exam Confirmation & Locked Runner State
   const [confirmTarget, setConfirmTarget] = useState<HomeworkItem | null>(null);
   const [lockedExam, setLockedExam] = useState<HomeworkItem | null>(null);
@@ -1602,6 +1660,16 @@ export function HomeworkView({
                 Questions &amp; Answer Keys ({questionsDraft.length})
               </h4>
               <div className="flex flex-wrap items-center gap-1.5">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-800 hover:bg-slate-900 rounded-lg cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Import Questions from PDF / Text</span>
+                  <input
+                    type="file"
+                    accept=".pdf,.txt,.doc,.docx,text/plain,application/pdf"
+                    onChange={handleImportQuestionsPdf}
+                    className="hidden"
+                  />
+                </label>
                 {(['mcq', 'true_false', 'short_answer', 'theory'] as AssessmentQuestionType[]).map((qt) => (
                   <button
                     key={qt}

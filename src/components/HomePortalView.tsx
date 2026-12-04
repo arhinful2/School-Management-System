@@ -27,10 +27,12 @@ import {
   QrCode,
   RefreshCw,
   Search,
+  ShieldAlert,
   Sparkles,
   UserPlus,
   Users,
   Video,
+  ShieldCheck,
 } from 'lucide-react';
 import type { NavSection } from './Sidebar';
 import type { AppLanguage, AuthUser, ModuleKey, School, UserPreferences } from '../types';
@@ -84,6 +86,8 @@ const MODULE_ROUTE_REGISTRY: Record<string, ModuleRouteDescriptor> = {
   transport_services: { section: 'transport', moduleKey: 'transport' },
   inventory_supplies: { section: 'inventory', staffOnly: true, moduleKey: 'inventory' },
   reports_analytics: { section: 'analytics', moduleKey: 'reports_analytics' },
+  all_reports_hub: { section: 'all_reports', staffOnly: true, moduleKey: 'reports_analytics' },
+  student_voice: { section: 'student_voice' },
   new_admission: { section: 'new_admission', staffOnly: true, moduleKey: 'admissions_enrolment' },
   report_scheduling: { section: 'report_schedules', staffOnly: true },
   classes_levels: { section: 'classes', staffOnly: true, moduleKey: 'class_department' },
@@ -247,6 +251,21 @@ const FEATURE_CARDS: FeatureCardItem[] = [
     category: 'admin',
   },
   {
+    id: 'all_reports_hub',
+    title: 'All Reports Hub (PDF & CSV)',
+    description: 'One-click executive tiles & categorized PDF/CSV exports across fees, attendance, broadsheets, staff & operations.',
+    staffOnly: true,
+    icon: FileText,
+    category: 'admin',
+  },
+  {
+    id: 'student_voice',
+    title: 'Student Voice & Safeguarding',
+    description: 'Anonymous bullying & campus safety reporting, private ticket tracking, lost & found, and admin triage queue.',
+    icon: ShieldAlert,
+    category: 'student',
+  },
+  {
     id: 'new_admission',
     title: 'New Admission Register',
     description: 'Formal student admission registration with guardian details, emergency contacts, and class placement.',
@@ -368,6 +387,8 @@ export function HomePortalView({
   preferences,
   onSavePreferences,
   onThemeChange,
+  onOpenTour,
+  onOpenDocs,
 }: {
   onNavigate: (section: NavSection) => void;
   onOpenQrScanner?: () => boolean;
@@ -377,6 +398,8 @@ export function HomePortalView({
   preferences: UserPreferences;
   onSavePreferences: (next: Partial<UserPreferences>) => Promise<void> | void;
   onThemeChange: (nextTheme: 'default' | 'light' | 'dark') => void;
+  onOpenTour?: () => void;
+  onOpenDocs?: () => void;
 }) {
   const { language, currentLanguageMeta, setLanguage, languages, t } = useTranslation();
   const [searchQuery, setSearchQuery] = useState('');
@@ -500,6 +523,37 @@ export function HomePortalView({
     <div className="space-y-6">
       {/* Spotlight Quick-Action Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+        {onOpenTour && (
+          <button
+            type="button"
+            onClick={onOpenTour}
+            className="text-left rounded-xl p-5 bg-gradient-to-br from-emerald-900 to-teal-900 hover:from-emerald-800 hover:to-teal-800 border border-emerald-700/70 text-white relative overflow-hidden transition-all shadow-sm group cursor-pointer"
+          >
+            <div className="relative z-10 flex flex-col justify-between h-full min-h-[112px]">
+              <h3 className="font-display font-medium text-lg text-white">Getting Started Tour</h3>
+              <span className="self-start inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-emerald-600/80 text-xs font-semibold text-emerald-100 bg-emerald-800/60 group-hover:border-emerald-300 transition-colors">
+                <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
+                <span>Interactive Guide</span>
+              </span>
+            </div>
+          </button>
+        )}
+        {onOpenDocs && (
+          <button
+            type="button"
+            onClick={onOpenDocs}
+            className="text-left rounded-xl p-5 bg-gradient-to-br from-slate-800 to-slate-900 hover:from-slate-700 hover:to-slate-800 border border-slate-700 text-white relative overflow-hidden transition-all shadow-sm group cursor-pointer"
+          >
+            <div className="relative z-10 flex flex-col justify-between h-full min-h-[112px]">
+              <h3 className="font-display font-medium text-lg text-white">System Docs &amp; Privacy</h3>
+              <span className="self-start inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-slate-600 text-xs font-semibold text-slate-200 bg-slate-800 group-hover:border-slate-400 transition-colors">
+                <ShieldCheck className="w-3.5 h-3.5 text-teal-400" />
+                <span>Policy &amp; Terms</span>
+              </span>
+            </div>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => setQuickActionsModalOpen(true)}

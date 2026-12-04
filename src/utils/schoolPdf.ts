@@ -1,14 +1,20 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import QRCode from 'qrcode';
 import type {
   AnalyticsSummary,
   ExamSeatingPlanItem,
   FeeInvoice,
   GlobalAnalyticsExportResponse,
+  OfficialTranscriptRecord,
   OverviewData,
+  PayrollRecord,
+  PdfSignatoryCategory,
+  ResolvedPdfSigner,
   School,
   SchoolClass,
   Student,
+  StudentVoiceReport,
 } from '../types';
 
 export interface ResolvedPdfImage {
@@ -195,47 +201,51 @@ export async function drawSchoolLetterhead(
     doc.text(`Motto: "${motto}"`, centerBandX, 81, { align: 'center' });
   }
 
-  // Divider lines
-  const ruleY = 90;
+  // Divider lines (formal double academic rule)
+  const ruleY = 92;
   doc.setDrawColor(15, 23, 42);
-  doc.setLineWidth(1.2);
+  doc.setLineWidth(1.3);
   doc.line(margin, ruleY, pageW - margin, ruleY);
   doc.setDrawColor(4, 120, 87);
-  doc.setLineWidth(0.6);
-  doc.line(margin, ruleY + 2.5, pageW - margin, ruleY + 2.5);
+  doc.setLineWidth(0.7);
+  doc.line(margin, ruleY + 3, pageW - margin, ruleY + 3);
 
   // Report / Document Title Row
-  let nextY = ruleY + 18;
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12);
-  doc.setTextColor(15, 23, 42);
-  doc.text(opts.title.toUpperCase(), margin, nextY);
-
+  let nextY = ruleY + 20;
   const rightMeta =
     opts.rightNote ||
     [
       opts.referenceCode ? `Ref: ${opts.referenceCode}` : '',
-      `Generated: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`,
+      `Issued: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`,
     ]
       .filter(Boolean)
       .join(' · ');
+
+  const titleMaxW = rightMeta ? pageW - margin * 2 - 155 : pageW - margin * 2;
+  doc.setFont('times', 'bold');
+  doc.setFontSize(12.5);
+  doc.setTextColor(15, 23, 42);
+  const titleLines = doc.splitTextToSize(opts.title.toUpperCase(), titleMaxW);
+  doc.text(titleLines, margin, nextY);
+
   if (rightMeta) {
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
-    doc.setTextColor(100, 116, 139);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(71, 85, 105);
     doc.text(rightMeta, pageW - margin, nextY, { align: 'right' });
   }
 
+  nextY += titleLines.length * 14;
+
   if (opts.subtitle) {
-    nextY += 13;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
     doc.setTextColor(71, 85, 105);
     const wrapped = doc.splitTextToSize(opts.subtitle, pageW - margin * 2);
     doc.text(wrapped, margin, nextY);
-    nextY += wrapped.length * 11 + 4;
+    nextY += wrapped.length * 11.5 + 8;
   } else {
-    nextY += 12;
+    nextY += 8;
   }
 
   return nextY;
@@ -271,6 +281,129 @@ export function drawSchoolPdfFooter(doc: jsPDF, school: Partial<School> | null |
     );
     doc.text(`Page ${p} of ${totalPages} · ${stamp}`, pageW - margin, pageH - 21, { align: 'right' });
   }
+}
+
+export function resolveEffectiveSignatoryPair(
+  school: Partial<School> | null | undefined,
+  category: PdfSignatoryCategory
+): { headmaster: ResolvedPdfSigner; secondary: ResolvedPdfSigner | null } {
+  const preResolved = school?.resolved_signatories?.[category];
+  if (preResolved?.headmaster) {
+    return {
+      headmaster: preResolved.headmaster,
+      secondary: preResolved.secondary || null,
+    };
+  }
+  const rule = school?.pdf_signatories?.[category];
+  const headmaster: ResolvedPdfSigner = {
+    roleLabel: rule?.headmaster_label || 'Headmaster / Principal',
+    name: rule?.headmaster_name || 'Headmaster / Principal',
+    designation: 'Head of Institution',
+    signatureUrl: school?.head_teacher_signature_url || '',
+    source: school?.head_teacher_signature_url ? 'school_settings' : 'title_only',
+  };
+  let secondary: ResolvedPdfSigner | null = null;
+  if (rule ? rule.secondary_enabled : category === 'academic_reports') {
+    secondary = {
+      roleLabel: rule?.secondary_role_label || (category === 'academic_reports' ? 'Class Teacher / Registrar' : 'Authorized Officer'),
+      name: rule?.secondary_name || rule?.secondary_role_label || 'Authorized Officer',
+      designation: rule?.secondary_role_label || 'Authorized Officer',
+      signatureUrl:
+        rule?.secondary_signature_url ||
+        (category === 'academic_reports' ? school?.class_teacher_signature_url || '' : ''),
+      source: rule?.secondary_signature_url ? 'category_override' : 'title_only',
+    };
+  }
+  return { headmaster, secondary };
+}
+
+/**
+ * Draws the official dual-signature endorsement footer on any school PDF:
+ * always includes the Headmaster / Principal alongside the document-matched
+ * role officer (Accountant/Bursar, Security/Librarian, Exam Proctor, Class Teacher).
+ */
+export async function drawResolvedPdfSignatoryBlock(
+  doc: jsPDF,
+  school: Partial<School> | null | undefined,
+  category: PdfSignatoryCategory,
+  preferredStartY?: number
+): Promise<number> {
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const margin = 38;
+  const lastTableY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY;
+  let startY = preferredStartY ?? (lastTableY ? lastTableY + 18 : 560);
+
+  if (startY + 88 > pageH - 42) {
+    doc.addPage();
+    startY = 54;
+  }
+
+  const pair = resolveEffectiveSignatoryPair(school, category);
+  const [headSigImg, secSigImg] = await Promise.all([
+    resolveImageForPdf(pair.headmaster.signatureUrl),
+    pair.secondary ? resolveImageForPdf(pair.secondary.signatureUrl) : Promise.resolve(null),
+  ]);
+
+  const drawBox = (
+    x: number,
+    w: number,
+    signer: ResolvedPdfSigner,
+    img: ResolvedPdfImage | null,
+    isHeadmaster: boolean
+  ) => {
+    doc.setFillColor(isHeadmaster ? 240 : 248, isHeadmaster ? 253 : 250, isHeadmaster ? 244 : 252);
+    doc.setDrawColor(isHeadmaster ? 167 : 203, isHeadmaster ? 243 : 213, isHeadmaster ? 208 : 225);
+    doc.setLineWidth(0.7);
+    doc.roundedRect(x, startY, w, 74, 4, 4, 'FD');
+
+    if (img) {
+      try {
+        doc.addImage(img.dataUrl, img.format, x + w / 2 - 48, startY + 6, 96, 28);
+      } catch {
+        // Fallback cleanly to printed line
+      }
+    } else {
+      doc.setFont('times', 'italic');
+      doc.setFontSize(8.5);
+      doc.setTextColor(148, 163, 184);
+      doc.text('Authorized Digital Sign-Off', x + w / 2, startY + 24, { align: 'center' });
+    }
+
+    doc.setDrawColor(100, 116, 139);
+    doc.setLineWidth(0.6);
+    doc.line(x + 14, startY + 39, x + w - 14, startY + 39);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.2);
+    doc.setTextColor(15, 23, 42);
+    doc.text(signer.name || signer.roleLabel, x + w / 2, startY + 51, { align: 'center' });
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    doc.setTextColor(isHeadmaster ? 4 : 71, isHeadmaster ? 120 : 85, isHeadmaster ? 87 : 105);
+    doc.text(signer.roleLabel.toUpperCase(), x + w / 2, startY + 61, { align: 'center' });
+
+    if (signer.designation && signer.designation.toLowerCase() !== signer.roleLabel.toLowerCase()) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text(signer.designation, x + w / 2, startY + 70, { align: 'center' });
+    }
+  };
+
+  const gap = 18;
+  const usableW = pageW - margin * 2;
+  if (pair.secondary) {
+    const boxW = (usableW - gap) / 2;
+    drawBox(margin, boxW, pair.secondary, secSigImg, false);
+    drawBox(margin + boxW + gap, boxW, pair.headmaster, headSigImg, true);
+  } else {
+    const boxW = Math.min(260, usableW);
+    drawBox(pageW - margin - boxW, boxW, pair.headmaster, headSigImg, true);
+  }
+
+  return startY + 82;
 }
 
 export interface BillReceiptPdfInput {
@@ -492,25 +625,59 @@ export async function downloadStudentBillReceiptPdf({
     sy += 17;
   });
 
-  // Signature Footer Row (matching "Prepared by..........   Signature.......... / Finance Officer")
-  const sigY = Math.min(pageH - 95, sy + 32);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.setTextColor(15, 23, 42);
-  doc.text('Prepared by........................................................', margin + 12, sigY);
-  if (preparedBy) {
-    doc.setFont('helvetica', 'italic');
-    doc.setFontSize(8);
-    doc.setTextColor(71, 85, 105);
-    doc.text(preparedBy, margin + 88, sigY - 4);
+  // Signature Footer Row (Headmaster / Principal mandatory + Finance Officer / Accountant)
+  const { headmaster, secondary } = resolveEffectiveSignatoryPair(school, 'fee_receipt');
+  const [headSigImg, financeSigImg] = await Promise.all([
+    resolveImageForPdf(headmaster.signatureUrl),
+    resolveImageForPdf(secondary?.signatureUrl),
+  ]);
+
+  let sigY = Math.max(sy + 18, pageH - 135);
+  if (sigY + 75 > pageH - 38) {
+    doc.addPage();
+    sigY = 56;
   }
 
-  const rightSigX = pageW - margin - 210;
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
+  const boxW = (pageW - margin * 2 - 18) / 2;
+  const leftLabelTitle = (secondary?.roleLabel || 'Finance Officer / Bursar').toUpperCase();
+  const leftSignerName = preparedBy || secondary?.name || 'School Accountant / Bursar';
+
+  // Left: Accountant / Bursar / Finance Officer
+  if (financeSigImg) {
+    try {
+      doc.addImage(financeSigImg.dataUrl, financeSigImg.format, margin + boxW / 2 - 44, sigY, 88, 28);
+    } catch {
+      // ignore signature image error
+    }
+  }
+  doc.setDrawColor(100, 116, 139);
+  doc.setLineWidth(0.7);
+  doc.line(margin, sigY + 32, margin + boxW, sigY + 32);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.2);
   doc.setTextColor(15, 23, 42);
-  doc.text('Signature........................................................', rightSigX, sigY);
-  doc.text('Finance Officer', rightSigX + 108, sigY + 14, { align: 'center' });
+  doc.text(leftSignerName, margin + boxW / 2, sigY + 43, { align: 'center' });
+  doc.setFontSize(7.2);
+  doc.setTextColor(71, 85, 105);
+  doc.text(leftLabelTitle, margin + boxW / 2, sigY + 53, { align: 'center' });
+
+  // Right: Mandatory Headmaster / Principal Approval
+  const rightX = margin + boxW + 18;
+  if (headSigImg) {
+    try {
+      doc.addImage(headSigImg.dataUrl, headSigImg.format, rightX + boxW / 2 - 44, sigY, 88, 28);
+    } catch {
+      // ignore signature image error
+    }
+  }
+  doc.line(rightX, sigY + 32, rightX + boxW, sigY + 32);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text(headmaster.name || 'Headmaster / Principal', rightX + boxW / 2, sigY + 43, { align: 'center' });
+  doc.setFontSize(7.2);
+  doc.setTextColor(4, 120, 87);
+  doc.text(headmaster.roleLabel.toUpperCase(), rightX + boxW / 2, sigY + 53, { align: 'center' });
 
   drawSchoolPdfFooter(doc, school, invoice.invoice_number);
   doc.save(`${invoice.invoice_number}_bill_receipt.pdf`);
@@ -702,13 +869,13 @@ export async function downloadAdmissionLetterPdf({
   doc.setTextColor(15, 23, 42);
   doc.text('Yours faithfully,', margin, closingY);
 
-  // Signature image if uploaded
-  const resolvedSig = await resolveImageForPdf(school?.head_teacher_signature_url);
+  // Signature image (always uses resolved Headmaster / Principal signatory)
+  const { headmaster } = resolveEffectiveSignatoryPair(school, 'academic_reports');
+  const resolvedSig = await resolveImageForPdf(headmaster.signatureUrl || school?.head_teacher_signature_url);
   if (resolvedSig) {
     try {
       doc.addImage(resolvedSig.dataUrl, resolvedSig.format, margin, closingY + 8, 96, 30);
     } catch {
-      // Fallback vector signature flourish
       doc.setDrawColor(30, 41, 59);
       doc.setLineWidth(0.9);
       doc.line(margin, closingY + 28, margin + 88, closingY + 22);
@@ -717,16 +884,16 @@ export async function downloadAdmissionLetterPdf({
     doc.setFont('times', 'bolditalic');
     doc.setFontSize(14);
     doc.setTextColor(30, 41, 59);
-    doc.text(registrarName || 'Headmaster / Registrar', margin, closingY + 28);
+    doc.text(registrarName || headmaster.name || 'Headmaster / Principal', margin, closingY + 28);
   }
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.8);
   doc.setTextColor(15, 23, 42);
-  doc.text(registrarName || 'Office of the Headmaster / Registrar', margin, closingY + 50);
-  doc.text(`(Admissions & Academic Affairs)`, margin, closingY + 61);
+  doc.text(registrarName || headmaster.name || 'Office of the Headmaster / Principal', margin, closingY + 50);
+  doc.text(`${headmaster.roleLabel} (Admissions & Academic Affairs)`, margin, closingY + 61);
   doc.text(`for: ${schoolName.toUpperCase()}`, margin, closingY + 78);
-  doc.text('cc: Finance Officer', margin, closingY + 95);
+  doc.text('cc: Finance Officer / Registrar', margin, closingY + 95);
 
   // Center Barcode
   const barcodeW = 165;
@@ -987,6 +1154,7 @@ export async function downloadAllReportsExecutivePdf({
     });
   }
 
+  await drawResolvedPdfSignatoryBlock(doc, school, 'general_executive');
   drawSchoolPdfFooter(doc, school, refCode);
   doc.save(`${(school?.slug || 'school').replace(/[^a-z0-9_-]/gi, '_')}_all_reports_executive.pdf`);
 }
@@ -1166,9 +1334,656 @@ export async function downloadExamSeatingPlanPdf(
   doc.text('Date: ____________', margin + 250, finalY + 44);
   doc.text('Total Present: ______   Absent: ______', margin + 340, finalY + 44);
 
+  await drawResolvedPdfSignatoryBlock(doc, school, 'exam_proctor', finalY + 64);
   drawSchoolPdfFooter(doc, school, refCode);
 
   const safeTitle = (plan.title || 'seating_plan').replace(/[^a-z0-9_-]/gi, '_').toLowerCase();
   doc.save(`${safeTitle}_proctor_roster.pdf`);
 }
+
+/**
+ * Generates multi-up 2x4 A4 Printable Adhesive QR Desk Stickers & Hall Badges
+ * featuring school crest/name, candidate photo/initials, desk number, and scannable QR code.
+ */
+export async function downloadExamDeskStickersPdf(
+  school: Partial<School> | null | undefined,
+  plan: ExamSeatingPlanItem,
+  students: Student[] = []
+) {
+  const occupied = plan.assignments.filter((a) => a && a.student_id > 0);
+  if (occupied.length === 0) return;
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const margin = 28;
+  const colGap = 14;
+  const rowGap = 14;
+  const cols = 2;
+  const rowsPerPage = 4;
+  const cardW = (pageW - margin * 2 - colGap) / cols;
+  const cardH = (pageH - margin * 2 - 28 - rowGap * (rowsPerPage - 1)) / rowsPerPage;
+
+  const schoolName = (school?.name || 'School Campus').trim();
+  const crestUrl = school?.crest_url || school?.logo_url;
+  const resolvedCrest = await resolveImageForPdf(crestUrl);
+  const schoolInitials = schoolName
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0] || '')
+    .join('');
+
+  const studentMap = new Map<number, Student>();
+  for (const st of students) {
+    studentMap.set(st.id, st);
+  }
+
+  // Pre-resolve QR codes & candidate photos in parallel
+  const prepared = await Promise.all(
+    occupied.map(async (seat) => {
+      const payload = seat.qr_code_payload || `EXAMSEAT:${plan.id}:${seat.desk_number}:${seat.student_code}`;
+      let qrDataUrl = '';
+      try {
+        qrDataUrl = await QRCode.toDataURL(payload, { width: 180, margin: 1 });
+      } catch {
+        qrDataUrl = '';
+      }
+      const stObj = studentMap.get(seat.student_id);
+      const photo = await resolveImageForPdf(stObj?.photo_url);
+      return { seat, qrDataUrl, photo };
+    })
+  );
+
+  for (let i = 0; i < prepared.length; i++) {
+    const slotOnPage = i % (cols * rowsPerPage);
+    if (i > 0 && slotOnPage === 0) {
+      doc.addPage();
+    }
+
+    const r = Math.floor(slotOnPage / cols);
+    const c = slotOnPage % cols;
+    const x = margin + c * (cardW + colGap);
+    const y = margin + r * (cardH + rowGap);
+
+    const { seat, qrDataUrl, photo } = prepared[i];
+
+    // Cut border (dashed outer guide)
+    doc.setDrawColor(148, 163, 184);
+    doc.setLineWidth(0.7);
+    doc.setFillColor(255, 255, 255);
+    doc.roundedRect(x, y, cardW, cardH, 6, 6, 'FD');
+
+    // Top school strip
+    doc.setFillColor(4, 120, 87);
+    doc.roundedRect(x, y, cardW, 24, 6, 6, 'F');
+    doc.rect(x, y + 12, cardW, 12, 'F');
+
+    if (resolvedCrest) {
+      try {
+        doc.addImage(resolvedCrest.dataUrl, resolvedCrest.format, x + 6, y + 4, 16, 16);
+      } catch {
+        // Ignore image fallback
+      }
+    } else {
+      doc.setFillColor(255, 255, 255);
+      doc.circle(x + 14, y + 12, 7, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.5);
+      doc.setTextColor(4, 120, 87);
+      doc.text(schoolInitials || 'SC', x + 14, y + 14.5, { align: 'center' });
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(255, 255, 255);
+    const truncSchool = schoolName.length > 28 ? schoolName.slice(0, 27) + '…' : schoolName;
+    doc.text(truncSchool.toUpperCase(), x + 26, y + 11.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6);
+    doc.text(`${plan.room_name} · ${plan.exam_date} (${plan.session_time})`, x + 26, y + 19.5);
+
+    // Desk number prominent pill
+    doc.setFillColor(15, 23, 42);
+    doc.roundedRect(x + 8, y + 31, 66, 22, 4, 4, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6);
+    doc.setTextColor(148, 163, 184);
+    doc.text('DESK NO.', x + 41, y + 39, { align: 'center' });
+    doc.setFontSize(10);
+    doc.setTextColor(255, 255, 255);
+    doc.text(seat.desk_number, x + 41, y + 49.5, { align: 'center' });
+
+    // Grade pill beside desk number
+    doc.setFillColor(240, 253, 244);
+    doc.setDrawColor(167, 243, 208);
+    doc.roundedRect(x + 80, y + 31, cardW - 156, 22, 4, 4, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(4, 120, 87);
+    doc.text(seat.grade_level || 'Candidate', x + 80 + (cardW - 156) / 2, y + 44.5, { align: 'center' });
+
+    // Photo thumbnail (left middle)
+    const photoX = x + 8;
+    const photoY = y + 60;
+    const photoW = 46;
+    const photoH = 54;
+    doc.setFillColor(241, 245, 249);
+    doc.setDrawColor(203, 213, 225);
+    doc.roundedRect(photoX, photoY, photoW, photoH, 4, 4, 'FD');
+    if (photo) {
+      try {
+        doc.addImage(photo.dataUrl, photo.format, photoX + 1.5, photoY + 1.5, photoW - 3, photoH - 3);
+      } catch {
+        // Fallback initials
+      }
+    } else {
+      const stInit = seat.student_name
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((n) => n[0] || '')
+        .join('')
+        .toUpperCase();
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(13);
+      doc.setTextColor(71, 85, 105);
+      doc.text(stInit || 'ST', photoX + photoW / 2, photoY + photoH / 2 + 4, { align: 'center' });
+    }
+
+    // Candidate details (middle)
+    const infoX = photoX + photoW + 8;
+    const infoMaxW = cardW - (infoX - x) - 70;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    const wrappedName = doc.splitTextToSize(seat.student_name, infoMaxW);
+    doc.text(wrappedName.slice(0, 2), infoX, y + 70);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(4, 120, 87);
+    doc.text(`ID: ${seat.student_code}`, infoX, y + 92);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(71, 85, 105);
+    const paperTitle = seat.course_title || seat.exam_name || plan.title;
+    const wrappedPaper = doc.splitTextToSize(paperTitle, infoMaxW);
+    doc.text(wrappedPaper.slice(0, 2), infoX, y + 104);
+
+    // QR Code on right
+    const qrSize = 58;
+    const qrX = x + cardW - qrSize - 8;
+    const qrY = y + 58;
+    if (qrDataUrl) {
+      doc.addImage(qrDataUrl, 'PNG', qrX, qrY, qrSize, qrSize);
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(5.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text('SCAN CHECK-IN', qrX + qrSize / 2, qrY + qrSize + 7, { align: 'center' });
+
+    // Footer verification bar
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.line(x + 8, y + cardH - 22, x + cardW - 8, y + cardH - 22);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.2);
+    doc.setTextColor(71, 85, 105);
+    doc.text('Proctor Check: [  ] ID Verified   [  ] Present   Booklets: ____', x + 8, y + cardH - 10);
+  }
+
+  drawSchoolPdfFooter(doc, school, `TAGS-${plan.id}`);
+  const safeTitle = (plan.title || 'exam_hall').replace(/[^a-z0-9_-]/gi, '_').toLowerCase();
+  doc.save(`${safeTitle}_qr_desk_stickers.pdf`);
+}
+
+/**
+ * Generates an official Student Voice & Safeguarding Triage Report PDF with school letterhead.
+ */
+export async function downloadStudentVoiceReportPdf(
+  school: Partial<School> | null | undefined,
+  reports: StudentVoiceReport[],
+  subtitle = 'Confidential Safeguarding, Bullying, Welfare & Lost-and-Found Register'
+) {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const refCode = `VOICE-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`;
+  const startY = await drawSchoolLetterhead(doc, school, {
+    title: 'STUDENT VOICE & CAMPUS SAFEGUARDING REGISTER',
+    subtitle,
+    referenceCode: refCode,
+    rightNote: `${reports.length} CASE RECORDS`,
+  });
+
+  const openCount = reports.filter((r) => r.status === 'open' || r.status === 'investigating').length;
+  const criticalCount = reports.filter((r) => (r.urgency === 'critical' || r.urgency === 'high') && r.status !== 'resolved').length;
+  const resolvedCount = reports.filter((r) => r.status === 'resolved' || r.status === 'action_taken').length;
+
+  autoTable(doc, {
+    startY,
+    margin: { left: 38, right: 38 },
+    head: [['Total Submissions', 'Active Investigation', 'High / Critical Unresolved', 'Action Taken / Resolved']],
+    body: [[String(reports.length), String(openCount), String(criticalCount), String(resolvedCount)]],
+    styles: { fontSize: 8.5, halign: 'center', fontStyle: 'bold', cellPadding: 5 },
+    headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 7.5 },
+  });
+
+  const tableStartY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || startY + 40) + 14;
+
+  autoTable(doc, {
+    startY: tableStartY,
+    margin: { left: 38, right: 38, bottom: 50 },
+    head: [['Ticket', 'Category', 'Urgency', 'Title & Summary', 'Reporter', 'Status', 'Action / Resolution']],
+    body: reports.map((r) => [
+      r.ticket_code,
+      r.category.replace(/_/g, ' ').toUpperCase(),
+      r.urgency.toUpperCase(),
+      `${r.title}\n${r.location ? `@ ${r.location} · ` : ''}${r.incident_date || ''}`,
+      r.is_anonymous ? 'Anonymous' : r.reporter_name || 'Named',
+      r.status.replace(/_/g, ' ').toUpperCase(),
+      r.action_taken || 'Pending admin review',
+    ]),
+    styles: { fontSize: 7.5, cellPadding: 4.5, overflow: 'linebreak' },
+    headStyles: { fillColor: [4, 120, 87], textColor: 255, fontStyle: 'bold' },
+    columnStyles: {
+      0: { cellWidth: 66, fontStyle: 'bold' },
+      1: { cellWidth: 58 },
+      2: { cellWidth: 48, fontStyle: 'bold' },
+      4: { cellWidth: 64 },
+      5: { cellWidth: 64 },
+    },
+    didDrawPage: () => {
+      drawSchoolPdfFooter(doc, school, refCode);
+    },
+  });
+
+  await drawResolvedPdfSignatoryBlock(doc, school, 'campus_ops');
+  drawSchoolPdfFooter(doc, school, refCode);
+  doc.save(`${(school?.slug || 'school').replace(/[^a-z0-9_-]/gi, '_')}_student_voice_register.pdf`);
+}
+
+export interface GenericTablePdfOptions {
+  title: string;
+  subtitle?: string;
+  refCode?: string;
+  columns: string[];
+  rows: Array<Array<string | number>>;
+  rightAlignedCols?: number[];
+  summaryPairs?: Array<{ label: string; value: string }>;
+  filename: string;
+  landscape?: boolean;
+  signatoryCategory?: PdfSignatoryCategory;
+}
+
+/**
+ * Generates any tabular School Report PDF on the All Reports Hub cleanly wrapped
+ * in the official School Letterhead, School Crest/Logo, and Footer stamp.
+ */
+export async function downloadGenericTablePdf(
+  school: Partial<School> | null | undefined,
+  opts: GenericTablePdfOptions
+) {
+  const doc = new jsPDF({
+    orientation: opts.landscape ? 'landscape' : 'portrait',
+    unit: 'pt',
+    format: 'a4',
+  });
+  const refCode = opts.refCode || `RPT-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`;
+
+  let currentY = await drawSchoolLetterhead(doc, school, {
+    title: opts.title,
+    subtitle: opts.subtitle,
+    referenceCode: refCode,
+  });
+
+  if (opts.summaryPairs && opts.summaryPairs.length > 0) {
+    autoTable(doc, {
+      startY: currentY,
+      margin: { left: 38, right: 38 },
+      head: [opts.summaryPairs.map((p) => p.label)],
+      body: [opts.summaryPairs.map((p) => p.value)],
+      styles: { fontSize: 8.5, halign: 'center', fontStyle: 'bold', cellPadding: 5 },
+      headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 7.5 },
+    });
+    currentY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || currentY + 42) + 14;
+  }
+
+  const columnStyles: Record<number, { halign?: 'left' | 'center' | 'right' }> = {};
+  for (const idx of opts.rightAlignedCols || []) {
+    columnStyles[idx] = { halign: 'right' };
+  }
+
+  autoTable(doc, {
+    startY: currentY,
+    margin: { left: 38, right: 38, bottom: 52 },
+    head: [opts.columns],
+    body: opts.rows.length > 0 ? opts.rows : [['No matching records available for this filter.', ...opts.columns.slice(1).map(() => '')]],
+    styles: { fontSize: 8, cellPadding: 4.5, overflow: 'linebreak' },
+    headStyles: { fillColor: [4, 120, 87], textColor: 255, fontStyle: 'bold' },
+    columnStyles,
+    didDrawPage: () => {
+      drawSchoolPdfFooter(doc, school, refCode);
+    },
+  });
+
+  await drawResolvedPdfSignatoryBlock(doc, school, opts.signatoryCategory || 'general_executive');
+  drawSchoolPdfFooter(doc, school, refCode);
+  doc.save(opts.filename.endsWith('.pdf') ? opts.filename : `${opts.filename}.pdf`);
+}
+
+/**
+ * Generates an Official Multi-Term Academic Transcript PDF (distinct from single-term Terminal Report Cards)
+ * featuring chronological term coursework, Term & Cumulative GPAs (4.00 scale), registrar seal/signature,
+ * verification barcode, and Alumni/Student standing attestation.
+ */
+export async function downloadOfficialTranscriptPdf(
+  transcript: OfficialTranscriptRecord,
+  schoolOverride?: Partial<School> | null
+) {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const margin = 38;
+  const school = { ...transcript.school, ...(schoolOverride || {}) };
+  const refCode = transcript.cumulative.verificationCode;
+
+  let currentY = await drawSchoolLetterhead(doc, school, {
+    title: 'OFFICIAL ACADEMIC TRANSCRIPT',
+    subtitle: `${transcript.student.is_alumni ? 'GRADUATE / ALUMNI ACADEMIC RECORD' : 'CUMULATIVE INSTITUTIONAL ACADEMIC RECORD'} · OFFICE OF THE ACADEMIC REGISTRAR`,
+    referenceCode: refCode,
+    rightNote: `Control No: ${refCode}`,
+  });
+
+  // Candidate / Alumni Profile Grid
+  autoTable(doc, {
+    startY: currentY,
+    margin: { left: margin, right: margin },
+    theme: 'grid',
+    styles: { fontSize: 8.2, cellPadding: 4.5, textColor: [15, 23, 42], lineColor: [203, 213, 225] },
+    columnStyles: {
+      0: { fontStyle: 'bold', fillColor: [248, 250, 252], cellWidth: 92 },
+      1: { cellWidth: 162 },
+      2: { fontStyle: 'bold', fillColor: [248, 250, 252], cellWidth: 96 },
+      3: { cellWidth: 'auto' },
+    },
+    body: [
+      [
+        'Full Name',
+        `${transcript.student.first_name} ${transcript.student.last_name}`.toUpperCase(),
+        'Student / Alumni ID',
+        transcript.student.student_code,
+      ],
+      [
+        'Class / Level',
+        `${transcript.student.grade_level}${transcript.student.section ? ` (${transcript.student.section})` : ''}`,
+        'Academic Status',
+        transcript.student.is_alumni ? 'Graduated · Alumni Record' : transcript.student.status,
+      ],
+      [
+        'Admission Form',
+        transcript.student.admission_form_no || '—',
+        'Date of Birth / Gender',
+        `${transcript.student.date_of_birth || '—'} · ${transcript.student.gender || '—'}`,
+      ],
+      [
+        'Enrolled Since',
+        transcript.student.enrollment_date || '—',
+        'Recipient / Purpose',
+        transcript.request?.destination || 'Official Institutional Record',
+      ],
+    ],
+  });
+
+  currentY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || currentY + 75) + 12;
+
+  if (transcript.terms.length === 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(9);
+    doc.setTextColor(100, 116, 139);
+    doc.text('No finalized coursework grades have been posted to this academic record yet.', margin, currentY + 12);
+    currentY += 32;
+  } else {
+    for (const termBlock of transcript.terms) {
+      if (currentY > pageH - 165) {
+        doc.addPage();
+        currentY = 44;
+      }
+
+      // Term Header Strip
+      doc.setFillColor(15, 23, 42);
+      doc.rect(margin, currentY, pageW - margin * 2, 18, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(255, 255, 255);
+      doc.text(`${termBlock.academicYear} · ${termBlock.term.toUpperCase()}`, margin + 8, currentY + 12);
+      doc.text(
+        `Courses: ${termBlock.creditsCount}   |   Term Mean: ${termBlock.termAverage.toFixed(1)}%   |   Term GPA: ${termBlock.termGpa.toFixed(2)} / 4.00`,
+        pageW - margin - 8,
+        currentY + 12,
+        { align: 'right' }
+      );
+      currentY += 18;
+
+      autoTable(doc, {
+        startY: currentY,
+        margin: { left: margin, right: margin, bottom: 52 },
+        head: [['Code', 'Course / Subject Title', 'Class (30%)', 'Exam (70%)', 'Total (%)', 'WAEC/GES Grade', 'GP', 'Status']],
+        body: termBlock.courses.map((c) => [
+          c.courseCode,
+          c.courseTitle,
+          c.classScore.toFixed(1),
+          c.examScore.toFixed(1),
+          c.totalScore.toFixed(1),
+          c.letterGrade,
+          c.gradePoint.toFixed(1),
+          c.status,
+        ]),
+        styles: { fontSize: 7.8, cellPadding: 3.8, textColor: [15, 23, 42] },
+        headStyles: { fillColor: [4, 120, 87], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
+        alternateRowStyles: { fillColor: [248, 250, 252] },
+        columnStyles: {
+          0: { cellWidth: 54, fontStyle: 'bold' },
+          2: { halign: 'right', cellWidth: 48 },
+          3: { halign: 'right', cellWidth: 48 },
+          4: { halign: 'right', cellWidth: 46, fontStyle: 'bold' },
+          5: { halign: 'center', cellWidth: 72 },
+          6: { halign: 'right', cellWidth: 32, fontStyle: 'bold' },
+          7: { halign: 'center', cellWidth: 36 },
+        },
+        didDrawPage: () => {
+          drawSchoolPdfFooter(doc, school, refCode);
+        },
+      });
+
+      currentY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || currentY + 60) + 10;
+    }
+  }
+
+  if (currentY > pageH - 175) {
+    doc.addPage();
+    currentY = 44;
+  }
+
+  // Cumulative Academic Summary Box
+  autoTable(doc, {
+    startY: currentY,
+    margin: { left: margin, right: margin },
+    head: [['Total Courses Assessed', 'Cumulative Average', 'Cumulative GPA (4.00)', 'Academic Standing']],
+    body: [[
+      String(transcript.cumulative.totalCourses),
+      `${transcript.cumulative.cumulativeAverage.toFixed(1)}%`,
+      transcript.cumulative.cumulativeGpa.toFixed(2),
+      transcript.cumulative.standing,
+    ]],
+    styles: { fontSize: 8.8, halign: 'center', fontStyle: 'bold', cellPadding: 5.5 },
+    headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 7.5 },
+  });
+
+  currentY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || currentY + 48) + 10;
+
+  // Conduct & Grading Key Box
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(margin, currentY, pageW - margin * 2, 34, 4, 4, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text('CONDUCT & REGISTRAR OBSERVATIONS:', margin + 8, currentY + 12);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(51, 65, 85);
+  doc.text(doc.splitTextToSize(transcript.cumulative.conductSummary, pageW - margin * 2 - 16).slice(0, 1), margin + 8, currentY + 23);
+  doc.setFontSize(6.8);
+  doc.setTextColor(100, 116, 139);
+  doc.text('Scale: 80–100 (4.0) · 75–79 (3.7) · 70–74 (3.3) · 65–69 (3.0) · 60–64 (2.7) · 55–59 (2.3) · 50–54 (2.0) · 40–49 (1.0–1.5) · <40 (Fail)', margin + 8, currentY + 31);
+
+  currentY += 48;
+
+  // Verification Barcode + Dual Academic / Headmaster Signatures
+  drawVectorBarcode(doc, margin, currentY + 6, 128, 22, refCode);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7);
+  doc.setTextColor(71, 85, 105);
+  doc.text(`VERIFY CODE: ${refCode}`, margin, currentY + 38);
+
+  const { headmaster, secondary } = resolveEffectiveSignatoryPair(school, 'academic_reports');
+  const [resolvedHeadSig, resolvedSecSig] = await Promise.all([
+    resolveImageForPdf(headmaster.signatureUrl || school.head_teacher_signature_url),
+    resolveImageForPdf(secondary?.signatureUrl),
+  ]);
+
+  if (secondary) {
+    const regBoxX = margin + 150;
+    const regBoxW = 165;
+    if (resolvedSecSig) {
+      try {
+        doc.addImage(resolvedSecSig.dataUrl, resolvedSecSig.format, regBoxX + 35, currentY - 6, 95, 26);
+      } catch {
+        // Ignore signature render failure
+      }
+    }
+    doc.setDrawColor(100, 116, 139);
+    doc.setLineWidth(0.7);
+    doc.line(regBoxX, currentY + 24, regBoxX + regBoxW, currentY + 24);
+    doc.setFont('times', 'bold');
+    doc.setFontSize(8.2);
+    doc.setTextColor(15, 23, 42);
+    doc.text(secondary.name || secondary.roleLabel, regBoxX + regBoxW / 2, currentY + 35, { align: 'center' });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(100, 116, 139);
+    doc.text(secondary.roleLabel, regBoxX + regBoxW / 2, currentY + 45, { align: 'center' });
+  }
+
+  const sigBoxX = pageW - margin - 175;
+  if (resolvedHeadSig) {
+    try {
+      doc.addImage(resolvedHeadSig.dataUrl, resolvedHeadSig.format, sigBoxX + 40, currentY - 6, 95, 26);
+    } catch {
+      // Ignore signature render failure
+    }
+  }
+  doc.setDrawColor(100, 116, 139);
+  doc.setLineWidth(0.7);
+  doc.line(sigBoxX, currentY + 24, pageW - margin, currentY + 24);
+  doc.setFont('times', 'bold');
+  doc.setFontSize(8.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text(headmaster.name || 'Headmaster / Principal', sigBoxX + 87, currentY + 35, { align: 'center' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.setTextColor(4, 120, 87);
+  doc.text(`${headmaster.roleLabel} · ${transcript.cumulative.issuedDate}`, sigBoxX + 87, currentY + 45, { align: 'center' });
+
+  drawSchoolPdfFooter(doc, school, refCode);
+  const safeCode = transcript.student.student_code.replace(/[^a-z0-9_-]/gi, '_');
+  doc.save(`${safeCode}_official_academic_transcript.pdf`);
+}
+
+/**
+ * Generates an official monthly Staff & Worker Payslip Voucher PDF with
+ * automatic Payroll Officer / Accountant + mandatory Headmaster signatures.
+ */
+export async function downloadStaffPayslipPdf(
+  school: Partial<School> | null | undefined,
+  record: PayrollRecord
+) {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const margin = 38;
+  const refCode = `PAY-${record.employee_code}-${record.pay_month}`;
+  const currency = school?.currency || 'GHS';
+  const fmt = (n: number) => `${currency} ${Number(n || 0).toFixed(2)}`;
+
+  let currentY = await drawSchoolLetterhead(doc, school, {
+    title: 'OFFICIAL STAFF SALARY PAYSLIP VOUCHER',
+    subtitle: `Pay Period: ${record.pay_month} · Category: ${record.staff_type}`,
+    referenceCode: refCode,
+    rightNote: record.status === 'Paid' ? `PAID ${record.paid_at || ''}` : 'PENDING DISBURSEMENT',
+  });
+
+  autoTable(doc, {
+    startY: currentY,
+    margin: { left: margin, right: margin },
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 5, textColor: [15, 23, 42], lineColor: [203, 213, 225] },
+    columnStyles: {
+      0: { fontStyle: 'bold', fillColor: [248, 250, 252], cellWidth: 100 },
+      1: { cellWidth: 160 },
+      2: { fontStyle: 'bold', fillColor: [248, 250, 252], cellWidth: 100 },
+      3: { cellWidth: 'auto' },
+    },
+    body: [
+      ['Staff Name', record.staff_name, 'Employee Code', record.employee_code],
+      ['Department', record.department, 'Designation', record.designation],
+      ['Staff Type', record.staff_type, 'Pay Month', record.pay_month],
+      ['Payment Status', record.status, 'Paid Date', record.paid_at || 'Pending Disbursement'],
+    ],
+  });
+
+  currentY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || currentY + 90) + 14;
+
+  const earningsRows: Array<[string, string, string]> = [
+    ['Basic Monthly Salary', 'Base Pay', fmt(record.basic_salary)],
+    ['Monthly Allowances', 'Transport / Housing / Responsibility', `+${fmt(record.allowances)}`],
+  ];
+  if (Number(record.overtime_pay || 0) > 0) {
+    earningsRows.push([
+      `Overtime Pay (${record.overtime_hours || 0} hrs)`,
+      'Verified Attendance Overtime',
+      `+${fmt(record.overtime_pay || 0)}`,
+    ]);
+  }
+  earningsRows.push(['Statutory / Standard Deductions', 'Tax, SSNIT & Advances', `-${fmt(record.deductions)}`]);
+  if (Number(record.late_deduction || 0) > 0) {
+    earningsRows.push([
+      `Late Check-In Adjustment (${record.late_days || 0} days)`,
+      'Attendance Synchronization',
+      `-${fmt(record.late_deduction || 0)}`,
+    ]);
+  }
+  if (Number(record.absent_deduction || 0) > 0) {
+    earningsRows.push([
+      `Unexcused Absence Deduction (${record.absent_days || 0} days)`,
+      'Attendance Synchronization',
+      `-${fmt(record.absent_deduction || 0)}`,
+    ]);
+  }
+  earningsRows.push(['NET SALARY PAYABLE', 'Total Take-Home Disbursement', fmt(record.net_pay)]);
+
+  autoTable(doc, {
+    startY: currentY,
+    margin: { left: margin, right: margin },
+    head: [['Compensation / Deduction Component', 'Notes', `Amount (${currency})`]],
+    body: earningsRows,
+    styles: { fontSize: 8.8, cellPadding: 6 },
+    headStyles: { fillColor: [4, 120, 87], textColor: 255, fontStyle: 'bold' },
+    columnStyles: {
+      2: { halign: 'right', fontStyle: 'bold', cellWidth: 115 },
+    },
+  });
+
+  await drawResolvedPdfSignatoryBlock(doc, school, 'payroll_payslip');
+  drawSchoolPdfFooter(doc, school, refCode);
+  doc.save(`${record.employee_code}_${record.pay_month}_payslip.pdf`);
+}
+
+
 

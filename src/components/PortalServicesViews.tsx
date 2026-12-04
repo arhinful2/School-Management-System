@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
+  ArrowRight,
   Award,
   BookMarked,
   CalendarClock,
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  Download,
+  Eye,
   FileCheck2,
   FileSpreadsheet,
   Fingerprint,
@@ -20,14 +23,17 @@ import {
   Sparkles,
   Star,
   Trash2,
+  X,
 } from 'lucide-react';
 import { api } from '../api';
 import { usePrintReport } from '../context/PrintReportContext';
+import { downloadOfficialTranscriptPdf } from '../utils/schoolPdf';
 import type {
   AnnouncementItem,
   AuthUser,
   HealthRecordItem,
   MatriculationOathRecord,
+  OfficialTranscriptRecord,
   ReportScheduleItem,
   School,
   StaffEvaluationItem,
@@ -484,17 +490,23 @@ export function HealthClinicView({
   );
 }
 
-// 3. TRANSCRIPT REQUESTS VIEW
+// 3. TRANSCRIPT REQUESTS & OFFICIAL MULTI-TERM TRANSCRIPT VIEW
 export function TranscriptRequestsView({
   user,
   school,
+  onNavigate,
 }: {
   user: AuthUser;
   school: School;
+  onNavigate?: (s: NavSection) => void;
 }) {
   const [requests, setRequests] = useState<TranscriptRequestItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [generatingPdfId, setGeneratingPdfId] = useState<number | null>(null);
+  const [directLookupCode, setDirectLookupCode] = useState('');
+  const [previewTranscript, setPreviewTranscript] = useState<OfficialTranscriptRecord | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { openPrintReport } = usePrintReport();
   const [form, setForm] = useState({
@@ -547,208 +559,468 @@ export function TranscriptRequestsView({
     }
   }
 
+  async function handleDownloadTranscriptPdf(reqItem: TranscriptRequestItem) {
+    setGeneratingPdfId(reqItem.id);
+    setError(null);
+    try {
+      const record = await api.getTranscriptRecord(reqItem.id);
+      await downloadOfficialTranscriptPdf(record, school);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to generate Official Transcript PDF');
+    } finally {
+      setGeneratingPdfId(null);
+    }
+  }
+
+  async function handleOpenTranscriptPreview(reqItem: TranscriptRequestItem) {
+    setLoadingPreview(true);
+    setError(null);
+    try {
+      const record = await api.getTranscriptRecord(reqItem.id);
+      setPreviewTranscript(record);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load official transcript record');
+    } finally {
+      setLoadingPreview(false);
+    }
+  }
+
+  async function handleDirectLookup(e: React.FormEvent) {
+    e.preventDefault();
+    const code = directLookupCode.trim();
+    if (!code) return;
+    setLoadingPreview(true);
+    setError(null);
+    try {
+      const record = await api.getStudentTranscript(code);
+      setPreviewTranscript(record);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No student or alumni found with that ID');
+    } finally {
+      setLoadingPreview(false);
+    }
+  }
+
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      <form
-        onSubmit={handleSubmit}
-        className="lg:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
-      >
-        <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-          <FileSpreadsheet className="w-5 h-5 text-[#047857] dark:text-emerald-400" />
-          <div>
-            <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
-              Request Official Transcript / Letter
+    <div className="space-y-6">
+      {/* Distinction Banner & Direct Cross-Navigation Links */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <GraduationCap className="w-5 h-5 text-[#047857] dark:text-emerald-400 shrink-0" />
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+              Official Cumulative Academic Transcripts &amp; Alumni Registrar
             </h2>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Verified academic records &amp; clearance attestations
-            </p>
           </div>
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-3xl">
+            Unlike single-term Terminal Reports, an Official Academic Transcript compiles chronological multi-term coursework, 30/70 assessments, Term GPAs, Cumulative GPA (4.00 scale), and graduation standing for students and alumni.
+          </p>
         </div>
-
-        {error && (
-          <div className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-lg px-3 py-2">
-            {error}
-          </div>
-        )}
-
-        <div className="space-y-3">
-          <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Requester Name *</label>
-            <input
-              required
-              type="text"
-              value={form.requester_name}
-              onChange={(e) => setForm({ ...form, requester_name: e.target.value })}
-              className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Student ID (optional)</label>
-            <input
-              type="text"
-              value={form.student_code}
-              onChange={(e) => setForm({ ...form, student_code: e.target.value })}
-              placeholder="e.g. STU-2026-001"
-              className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Document Type *</label>
-            <select
-              value={form.document_type}
-              onChange={(e) => setForm({ ...form, document_type: e.target.value as TranscriptRequestItem['document_type'] })}
-              className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+        {onNavigate && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate('terminal_report')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
             >
-              <option value="Official Transcript">Official Transcript</option>
-              <option value="Enrollment Attestation">Enrollment Attestation</option>
-              <option value="Transfer Certificate">Transfer Certificate</option>
-              <option value="Fee Clearance Letter">Fee Clearance Letter</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Destination Institution / Purpose *</label>
-            <input
-              required
-              type="text"
-              value={form.destination}
-              onChange={(e) => setForm({ ...form, destination: e.target.value })}
-              placeholder="e.g. Achimota School / GES Transfer"
-              className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Delivery Method</label>
-            <select
-              value={form.delivery_method}
-              onChange={(e) => setForm({ ...form, delivery_method: e.target.value as TranscriptRequestItem['delivery_method'] })}
-              className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
-            >
-              <option value="PDF Download">PDF Download</option>
-              <option value="Sealed Hardcopy">Sealed Hardcopy</option>
-              <option value="Email Dispatch">Email Dispatch</option>
-            </select>
-          </div>
-        </div>
-
-        <button
-          type="submit"
-          disabled={submitting}
-          className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg disabled:opacity-50"
-        >
-          <Plus className="w-4 h-4" />
-          <span>{submitting ? 'Submitting...' : 'Submit Transcript Request'}</span>
-        </button>
-      </form>
-
-      <div className="lg:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-          <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
-            Transcript &amp; Attestation Queue
-          </h3>
-          <span className="text-xs font-mono text-slate-500 dark:text-slate-400">{requests.length} requests</span>
-        </div>
-
-        {loading ? (
-          <div className="p-6 text-sm text-slate-500 dark:text-slate-400">Loading transcript queue...</div>
-        ) : requests.length === 0 ? (
-          <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">
-            No transcript requests submitted yet.
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 text-xs font-medium text-slate-500 dark:text-slate-400">
-                  <th className="py-3 px-4">Document Type</th>
-                  <th className="py-3 px-4">Requester</th>
-                  <th className="py-3 px-4">Destination</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
-                {requests.map((reqItem) => (
-                  <tr key={reqItem.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                    <td className="py-3 px-4">
-                      <p className="font-semibold text-slate-900 dark:text-white">{reqItem.document_type}</p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">{reqItem.delivery_method}</p>
-                    </td>
-                    <td className="py-3 px-4">
-                      <p className="font-medium text-slate-800 dark:text-slate-200">{reqItem.requester_name}</p>
-                      {reqItem.student_code && <p className="font-mono text-slate-400">{reqItem.student_code}</p>}
-                    </td>
-                    <td className="py-3 px-4 text-slate-600 dark:text-slate-300">{reqItem.destination}</td>
-                    <td className="py-3 px-4 font-semibold">
-                      <span
-                        className={
-                          reqItem.status === 'Issued' || reqItem.status === 'Ready'
-                            ? 'text-[#047857] dark:text-emerald-400'
-                            : 'text-amber-700 dark:text-amber-400'
-                        }
-                      >
-                        {reqItem.status}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
-                      {isStaffOrAdmin && reqItem.status !== 'Issued' && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleAdvanceStatus(
-                              reqItem.id,
-                              reqItem.status === 'Pending' ? 'Ready' : 'Issued'
-                            )
-                          }
-                          className="px-2.5 py-1 font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded"
-                        >
-                          {reqItem.status === 'Pending' ? 'Approve Ready' : 'Mark Issued'}
-                        </button>
-                      )}
-                      {(reqItem.status === 'Ready' || reqItem.status === 'Issued') && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openPrintReport({
-                              title: reqItem.document_type,
-                              subtitle: `Official Institutional Verification · ${reqItem.requester_name}`,
-                              schoolName: school.name,
-                              schoolDistrict: school.district,
-                              schoolAddress: school.address,
-                              schoolPhone: school.phone,
-                              schoolEmail: school.email,
-                              schoolLogoUrl: school.crest_url || school.logo_url,
-                              headSignatureUrl: school.head_teacher_signature_url,
-                              schoolMotto: school.motto,
-                              academicYear: school.academic_year,
-                              term: school.current_term,
-                              category: 'Registrar Records',
-                              table: {
-                                title: 'Verified Request Details',
-                                columns: ['Field', 'Value'],
-                                rows: [
-                                  ['Requester', reqItem.requester_name],
-                                  ['Student Code', reqItem.student_code || 'N/A'],
-                                  ['Document', reqItem.document_type],
-                                  ['Destination', reqItem.destination],
-                                  ['Status', reqItem.status],
-                                  ['Requested On', reqItem.requested_at.slice(0, 10)],
-                                ],
-                              },
-                            })
-                          }
-                          className="px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded"
-                        >
-                          Print Slip
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+              <span>Terminal Reports</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+            {isStaffOrAdmin && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('passed_out')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                >
+                  <span>Alumni / Passed Out Archive</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('all_reports')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-[#047857] text-white hover:bg-[#065f46] transition-colors"
+                >
+                  <span>All Reports Hub</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>
+
+      {/* Staff Direct Student/Alumni Transcript Generator */}
+      {isStaffOrAdmin && (
+        <form
+          onSubmit={handleDirectLookup}
+          className="bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/60 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-emerald-950 dark:text-emerald-200">
+              Instant Registrar Transcript Lookup (Active Students &amp; Graduated Alumni)
+            </p>
+            <p className="text-xs text-emerald-800/80 dark:text-emerald-300/80">
+              Enter any Student or Alumni ID (e.g. <span className="font-mono font-semibold">ADM-26-1001</span> or <span className="font-mono font-semibold">ALU-25-001</span>) to preview and export their cumulative transcript PDF immediately.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <input
+              type="text"
+              value={directLookupCode}
+              onChange={(e) => setDirectLookupCode(e.target.value)}
+              placeholder="ADM-26-1001 or ALU-25-001"
+              className="px-3 py-2 text-xs font-mono bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 rounded-lg text-slate-900 dark:text-white w-48 sm:w-52"
+            />
+            <button
+              type="submit"
+              disabled={loadingPreview || !directLookupCode.trim()}
+              className="px-3.5 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg disabled:opacity-50 whitespace-nowrap"
+            >
+              {loadingPreview ? 'Compiling...' : 'Generate Transcript'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <form
+          onSubmit={handleSubmit}
+          className="lg:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+        >
+          <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+            <FileSpreadsheet className="w-5 h-5 text-[#047857] dark:text-emerald-400" />
+            <div>
+              <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                Request Official Transcript / Letter
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Students, Guardians &amp; Alumni records queue
+              </p>
+            </div>
+          </div>
+
+          {error && (
+            <div className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-lg px-3 py-2">
+              {error}
+            </div>
+          )}
+
+          <div className="space-y-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Requester Name *</label>
+              <input
+                required
+                type="text"
+                value={form.requester_name}
+                onChange={(e) => setForm({ ...form, requester_name: e.target.value })}
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Student / Alumni ID Code
+              </label>
+              <input
+                type="text"
+                value={form.student_code}
+                onChange={(e) => setForm({ ...form, student_code: e.target.value })}
+                placeholder="e.g. ADM-26-1001 or ALU-25-001"
+                className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Document Type *</label>
+              <select
+                value={form.document_type}
+                onChange={(e) => setForm({ ...form, document_type: e.target.value as TranscriptRequestItem['document_type'] })}
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+              >
+                <option value="Official Transcript">Official Transcript (Multi-Term)</option>
+                <option value="Enrollment Attestation">Enrollment Attestation</option>
+                <option value="Transfer Certificate">Transfer Certificate</option>
+                <option value="Fee Clearance Letter">Fee Clearance Letter</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Destination Institution / Purpose *</label>
+              <input
+                required
+                type="text"
+                value={form.destination}
+                onChange={(e) => setForm({ ...form, destination: e.target.value })}
+                placeholder="e.g. Achimota School / GES Transfer"
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Delivery Method</label>
+              <select
+                value={form.delivery_method}
+                onChange={(e) => setForm({ ...form, delivery_method: e.target.value as TranscriptRequestItem['delivery_method'] })}
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+              >
+                <option value="PDF Download">PDF Download</option>
+                <option value="Sealed Hardcopy">Sealed Hardcopy</option>
+                <option value="Email Dispatch">Email Dispatch</option>
+              </select>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg disabled:opacity-50"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{submitting ? 'Submitting...' : 'Submit Transcript Request'}</span>
+          </button>
+        </form>
+
+        <div className="lg:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+              Transcript &amp; Attestation Queue
+            </h3>
+            <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">{requests.length} requests</span>
+          </div>
+
+          {loading ? (
+            <div className="p-6 text-sm text-slate-500 dark:text-slate-400">Loading transcript queue...</div>
+          ) : requests.length === 0 ? (
+            <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+              No transcript requests submitted yet.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    <th className="py-3 px-4">Document Type</th>
+                    <th className="py-3 px-4">Requester &amp; ID</th>
+                    <th className="py-3 px-4">Destination</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                  {requests.map((reqItem) => {
+                    const isDownloadable = isStaffOrAdmin || reqItem.status === 'Ready' || reqItem.status === 'Issued';
+                    return (
+                      <tr key={reqItem.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="py-3 px-4">
+                          <p className="font-semibold text-slate-900 dark:text-white">{reqItem.document_type}</p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">{reqItem.delivery_method}</p>
+                        </td>
+                        <td className="py-3 px-4">
+                          <p className="font-medium text-slate-800 dark:text-slate-200">{reqItem.requester_name}</p>
+                          {reqItem.student_code && <p className="font-mono text-slate-500 dark:text-slate-400">{reqItem.student_code}</p>}
+                        </td>
+                        <td className="py-3 px-4 text-slate-600 dark:text-slate-300 max-w-[200px]">{reqItem.destination}</td>
+                        <td className="py-3 px-4 font-semibold">
+                          <span
+                            className={
+                              reqItem.status === 'Issued' || reqItem.status === 'Ready'
+                                ? 'text-[#047857] dark:text-emerald-400'
+                                : 'text-amber-700 dark:text-amber-400'
+                            }
+                          >
+                            {reqItem.status}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                            {isStaffOrAdmin && reqItem.status !== 'Issued' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleAdvanceStatus(
+                                    reqItem.id,
+                                    reqItem.status === 'Pending' ? 'Ready' : 'Issued'
+                                  )
+                                }
+                                className="px-2.5 py-1.5 font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-md"
+                              >
+                                {reqItem.status === 'Pending' ? 'Approve Ready' : 'Mark Issued'}
+                              </button>
+                            )}
+                            {isDownloadable && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenTranscriptPreview(reqItem)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-md"
+                                  title="Preview Official Multi-Term Transcript"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>Preview</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={generatingPdfId === reqItem.id}
+                                  onClick={() => handleDownloadTranscriptPdf(reqItem)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold text-white bg-slate-900 dark:bg-emerald-700 hover:bg-slate-800 dark:hover:bg-emerald-600 rounded-md disabled:opacity-50"
+                                  title="Download Official Registrar Transcript PDF"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>{generatingPdfId === reqItem.id ? 'PDF...' : 'Transcript PDF'}</span>
+                                </button>
+                              </>
+                            )}
+                            {(reqItem.status === 'Ready' || reqItem.status === 'Issued') && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openPrintReport({
+                                    title: reqItem.document_type,
+                                    subtitle: `Official Institutional Verification · ${reqItem.requester_name}`,
+                                    schoolName: school.name,
+                                    schoolDistrict: school.district,
+                                    schoolAddress: school.address,
+                                    schoolPhone: school.phone,
+                                    schoolEmail: school.email,
+                                    schoolLogoUrl: school.crest_url || school.logo_url,
+                                    headSignatureUrl: school.head_teacher_signature_url,
+                                    schoolMotto: school.motto,
+                                    academicYear: school.academic_year,
+                                    term: school.current_term,
+                                    category: 'Registrar Records',
+                                    table: {
+                                      title: 'Verified Request Details',
+                                      columns: ['Field', 'Value'],
+                                      rows: [
+                                        ['Requester', reqItem.requester_name],
+                                        ['Student Code', reqItem.student_code || 'N/A'],
+                                        ['Document', reqItem.document_type],
+                                        ['Destination', reqItem.destination],
+                                        ['Status', reqItem.status],
+                                        ['Requested On', reqItem.requested_at.slice(0, 10)],
+                                      ],
+                                    },
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-md"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                                <span>Slip</span>
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Official Academic Transcript Preview Modal */}
+      {previewTranscript && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 bg-slate-50/70 dark:bg-slate-800/40">
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Official Academic Transcript — {previewTranscript.student.first_name} {previewTranscript.student.last_name}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Control No: <span className="font-mono font-semibold">{previewTranscript.cumulative.verificationCode}</span> · {previewTranscript.student.is_alumni ? 'Alumni Graduate Record' : 'Active Student Record'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => downloadOfficialTranscriptPdf(previewTranscript, school)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Download Official PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewTranscript(null)}
+                  className="p-2 text-slate-500 hover:text-slate-900 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-5 text-sm">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-xl p-4 text-xs">
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400 block">Student / Alumni ID</span>
+                  <span className="font-mono font-bold text-slate-900 dark:text-white">{previewTranscript.student.student_code}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400 block">Class / Standing</span>
+                  <span className="font-semibold text-slate-900 dark:text-white">
+                    {previewTranscript.student.grade_level} ({previewTranscript.student.is_alumni ? 'Graduated' : previewTranscript.student.status})
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400 block">Cumulative Average</span>
+                  <span className="font-mono font-bold text-[#047857] dark:text-emerald-400">
+                    {previewTranscript.cumulative.cumulativeAverage.toFixed(1)}%
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400 block">Cumulative GPA (4.00)</span>
+                  <span className="font-mono font-bold text-slate-900 dark:text-white">
+                    {previewTranscript.cumulative.cumulativeGpa.toFixed(2)} · {previewTranscript.cumulative.standing}
+                  </span>
+                </div>
+              </div>
+
+              {previewTranscript.terms.length === 0 ? (
+                <p className="text-xs text-slate-500 italic">No recorded grades on file yet for this learner.</p>
+              ) : (
+                previewTranscript.terms.map((term) => (
+                  <div key={term.term} className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                    <div className="bg-slate-900 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
+                      <span>{term.academicYear} · {term.term}</span>
+                      <span className="font-mono">
+                        Mean: {term.termAverage.toFixed(1)}% · Term GPA: {term.termGpa.toFixed(2)} / 4.00
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300">
+                            <th className="py-2.5 px-3">Code</th>
+                            <th className="py-2.5 px-3">Subject / Course</th>
+                            <th className="py-2.5 px-3 text-right">Class (30%)</th>
+                            <th className="py-2.5 px-3 text-right">Exam (70%)</th>
+                            <th className="py-2.5 px-3 text-right">Total</th>
+                            <th className="py-2.5 px-3 text-center">Grade</th>
+                            <th className="py-2.5 px-3 text-right">GP</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                          {term.courses.map((c, idx) => (
+                            <tr key={`${c.courseCode}-${idx}`}>
+                              <td className="py-2 px-3 font-mono font-semibold text-slate-700 dark:text-slate-300">{c.courseCode}</td>
+                              <td className="py-2 px-3 font-medium text-slate-900 dark:text-white">{c.courseTitle}</td>
+                              <td className="py-2 px-3 text-right font-mono tabular-nums">{c.classScore.toFixed(1)}</td>
+                              <td className="py-2 px-3 text-right font-mono tabular-nums">{c.examScore.toFixed(1)}</td>
+                              <td className="py-2 px-3 text-right font-mono font-bold tabular-nums">{c.totalScore.toFixed(1)}%</td>
+                              <td className="py-2 px-3 text-center">{c.letterGrade}</td>
+                              <td className="py-2 px-3 text-right font-mono font-semibold tabular-nums">{c.gradePoint.toFixed(1)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

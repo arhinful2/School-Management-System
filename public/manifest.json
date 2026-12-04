@@ -1,10 +1,11 @@
 {
-  "name": "Northbridge Academy ERP",
-  "short_name": "Northbridge ERP",
-  "description": "Comprehensive School Management & Portal System",
+  "name": "Northbridge Academy — School ERP",
+  "short_name": "School ERP",
+  "description": "Comprehensive Academic, Registrar, Financial, and Campus Portal System",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#ffffff",
+  "orientation": "any",
+  "background_color": "#faf8f3",
   "theme_color": "#047857",
   "icons": [
     {
@@ -17,5 +18,11 @@
       "sizes": "512x512",
       "type": "image/png"
     }
+  ],
+  "shortcuts": [
+    { "name": "All Reports Hub", "short_name": "Reports", "url": "/?section=all_reports" },
+    { "name": "Daily Attendance", "short_name": "Attendance", "url": "/?section=attendance" },
+    { "name": "Academic Transcripts", "short_name": "Transcripts", "url": "/?section=transcript_requests" },
+    { "name": "Student Voice", "short_name": "Voice", "url": "/?section=student_voice" }
   ]
 }

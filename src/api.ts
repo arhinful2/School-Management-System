@@ -37,15 +37,19 @@ import type {
   MatriculationOathRecord,
   ModuleKey,
   NotificationLogItem,
+  OfficialTranscriptRecord,
   OverviewData,
   PayrollAttendancePreviewRow,
   PayrollRecord,
+  PdfSignatoryCategory,
+  PdfSignatoryConfig,
   PermissionMatrix,
   PortalUserRecord,
   QrScanResult,
   QuestionBankItem,
   QuestionScoreDetail,
   ReportScheduleItem,
+  ResolvedPdfSignatoryPair,
   School,
   SchoolAlertSettings,
   SchoolClass,
@@ -58,6 +62,7 @@ import type {
   StaffAttendanceRow,
   StaffAttendanceStatus,
   StaffEvaluationItem,
+  StaffSignatoryCandidate,
   StatusCheckerSummary,
   StructuredQuestion,
   Student,
@@ -71,6 +76,14 @@ import type {
   TranscriptRequestItem,
   TransportAssignment,
   TransportRoute,
+  DataImportCategory,
+  DataImportResult,
+  LicenseInquiryPayload,
+  LicenseInquiryResponse,
+  RecentActivityEvent,
+  SchoolBackupItem,
+  SchoolBackupSettings,
+  SchoolBackupsResponse,
   UserAccountStatus,
   UserPreferences,
   UserRole,
@@ -80,9 +93,11 @@ import {
   encryptSensitivePayload,
   isWebCryptoAvailable,
 } from './utils/crypto';
+import { actionProgressBus } from './context/ActionProgressContext';
 
 // In-memory session token fallback + HttpOnly Partitioned session cookie persistence
 let authToken: string | null = null;
+let sessionExpiredHandler: (() => void) | null = null;
 
 export function setAuthToken(token: string | null) {
   authToken = token;
@@ -92,7 +107,38 @@ export function getAuthToken(): string | null {
   return authToken;
 }
 
+export function setSessionExpiredHandler(handler: (() => void) | null) {
+  sessionExpiredHandler = handler;
+}
+
+function resolveMutationLabel(url: string, method: string): string | null {
+  const m = method.toUpperCase();
+  if (m === 'GET' || m === 'HEAD') return null;
+  if (
+    url.includes('/api/ai/') ||
+    url.includes('/api/i18n/') ||
+    url.includes('/api/auth/logout') ||
+    url.includes('/api/notifications/dismiss')
+  ) {
+    return null;
+  }
+  if (url.includes('/api/data/import')) return 'Validating & importing records...';
+  if (url.includes('/api/admin/backup') || url.includes('/api/admin/restore')) return 'Processing school archive...';
+  if (url.includes('/students')) return m === 'DELETE' ? 'Removing student record...' : 'Saving student record...';
+  if (url.includes('/invoices') || url.includes('/fee') || url.includes('/pay')) return 'Recording financial transaction...';
+  if (url.includes('/grades')) return 'Posting academic assessment marks...';
+  if (url.includes('/attendance')) return 'Submitting attendance register...';
+  if (url.includes('/payroll')) return 'Processing payroll action...';
+  if (url.includes('/school/')) return 'Updating institutional settings...';
+  if (url.includes('/public/license-inquiry')) return 'Submitting license request...';
+  return m === 'DELETE' ? 'Removing record...' : 'Saving changes...';
+}
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  const method = String(options?.method || 'GET').toUpperCase();
+  const progressLabel = resolveMutationLabel(url, method);
+  const progressId = progressLabel ? actionProgressBus.start(progressLabel) : null;
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'X-Requested-With': 'XMLHttpRequest',
@@ -100,19 +146,51 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
   if (authToken) {
     headers['Authorization'] = `Bearer ${authToken}`;
   }
-  const res = await fetch(url, {
-    credentials: 'include',
-    ...options,
-    headers: {
-      ...headers,
-      ...(options?.headers as Record<string, string> | undefined),
-    },
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+  try {
+    const res = await fetch(url, {
+      credentials: 'include',
+      ...options,
+      headers: {
+        ...headers,
+        ...(options?.headers as Record<string, string> | undefined),
+      },
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      if (
+        res.status === 401 &&
+        !url.startsWith('/api/auth/login') &&
+        !url.startsWith('/api/auth/register-school') &&
+        !url.startsWith('/api/auth/demo-session') &&
+        !url.startsWith('/api/auth/send-signup-otp') &&
+        !url.startsWith('/api/auth/verify-signup-otp') &&
+        !url.startsWith('/api/auth/request-reset') &&
+        !url.startsWith('/api/auth/reset-password') &&
+        !url.startsWith('/api/auth/me')
+      ) {
+        authToken = null;
+        clearCachedEncryptionKey();
+        sessionExpiredHandler?.();
+      }
+      throw new Error(data.error || `Request failed (${res.status})`);
+    }
+    if (progressId !== null) {
+      actionProgressBus.succeed(
+        progressId,
+        method === 'DELETE' ? 'Removed successfully' : 'Saved cleanly'
+      );
+    }
+    return data as T;
+  } catch (err: unknown) {
+    if (progressId !== null) {
+      actionProgressBus.fail(
+        progressId,
+        'Operation failed',
+        err instanceof Error ? err.message : 'Unable to save changes'
+      );
+    }
+    throw err;
   }
-  return data as T;
 }
 
 async function encryptedRequest<T>(
@@ -213,7 +291,7 @@ export const api = {
 
   getMe: () => request<{ user: AuthUser; school: School }>('/api/auth/me'),
   logout: () => request<{ loggedOut: boolean }>('/api/auth/logout', { method: 'POST' }),
-  updateProfile: (payload: { full_name?: string; avatar_url?: string }) =>
+  updateProfile: (payload: { full_name?: string; avatar_url?: string; signature_url?: string }) =>
     request<{ user: AuthUser; school: School }>('/api/auth/profile', {
       method: 'PUT',
       body: JSON.stringify(payload),
@@ -1041,6 +1119,10 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ status }),
     }),
+  getTranscriptRecord: (requestId: number) =>
+    request<OfficialTranscriptRecord>(`/api/campus-services/transcripts/${requestId}/record`),
+  getStudentTranscript: (studentCodeOrId: string | number) =>
+    request<OfficialTranscriptRecord>(`/api/students/${encodeURIComponent(String(studentCodeOrId))}/transcript`),
 
   getStaffEvaluations: () => request<StaffEvaluationItem[]>('/api/campus-services/evaluations'),
   createStaffEvaluation: (payload: {
@@ -1095,6 +1177,19 @@ export const api = {
     request<School>('/api/school/settings', { method: 'PUT', body: JSON.stringify(payload) }),
   updateIdCardDesign: (payload: IdCardDesign) =>
     request<School>('/api/school/id-card-design', { method: 'PUT', body: JSON.stringify(payload) }),
+  getPdfSignatories: () =>
+    request<{
+      pdf_signatories: PdfSignatoryConfig;
+      resolved_signatories: Record<PdfSignatoryCategory, ResolvedPdfSignatoryPair>;
+      staff_candidates: StaffSignatoryCandidate[];
+    }>('/api/school/pdf-signatories'),
+  updatePdfSignatories: (payload: PdfSignatoryConfig) =>
+    request<{
+      school: School;
+      pdf_signatories: PdfSignatoryConfig;
+      resolved_signatories: Record<PdfSignatoryCategory, ResolvedPdfSignatoryPair>;
+      staff_candidates: StaffSignatoryCandidate[];
+    }>('/api/school/pdf-signatories', { method: 'PUT', body: JSON.stringify(payload) }),
   getIntegrationsStatus: () => request<IntegrationsStatus>('/api/integrations/status'),
   updateIntegrationsConfig: (payload: { r2_folder_prefix: string; email_sender_name: string }) =>
     request<School>('/api/integrations/config', { method: 'PUT', body: JSON.stringify(payload) }),
@@ -1120,10 +1215,17 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ bands }),
     }),
-  updateSchoolLevels: (educational_levels: EducationLevelKey[]) =>
+  updateSchoolLevels: (
+    educational_levels: EducationLevelKey[],
+    options?: { sync_modules?: boolean; enabled_modules?: Record<ModuleKey, boolean> }
+  ) =>
     request<School>('/api/school/levels', {
       method: 'PUT',
-      body: JSON.stringify({ educational_levels }),
+      body: JSON.stringify({
+        educational_levels,
+        ...(options?.sync_modules !== undefined ? { sync_modules: options.sync_modules } : {}),
+        ...(options?.enabled_modules ? { enabled_modules: options.enabled_modules } : {}),
+      }),
     }),
   updateSchoolModule: (module_key: ModuleKey, enabled: boolean) =>
     request<School>('/api/school/modules', {
@@ -1223,4 +1325,51 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ language, translations }),
     }),
+
+  // Real-time Activity Feed (Last 5 significant events)
+  getRecentActivityFeed: () => request<RecentActivityEvent[]>('/api/activity-feed'),
+
+  // Universal Clean Data Import Studio
+  importCleanData: (payload: { category: DataImportCategory; rows: Array<Record<string, unknown>> }) =>
+    request<DataImportResult>('/api/data/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // School-Scoped Full Backup & Restore Suite
+  getAdminBackups: () => request<SchoolBackupsResponse>('/api/admin/backups'),
+  saveBackupSettings: (payload: Partial<SchoolBackupSettings>) =>
+    request<SchoolBackupSettings>('/api/admin/backup-settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  createServerBackup: (payload?: { backup_type?: 'Manual' | 'Automatic'; cloud_sync?: boolean }) =>
+    request<{ backup: SchoolBackupItem; message: string }>('/api/admin/backups/create', {
+      method: 'POST',
+      body: JSON.stringify(payload || { backup_type: 'Manual' }),
+    }),
+  downloadServerBackup: (backupId: number) =>
+    request<Record<string, unknown>>(`/api/admin/backups/${backupId}/download`),
+  verifyServerBackup: (backupId: number) =>
+    request<{ verified: boolean; checksum: string; expectedChecksum: string; totalRecords: number; message: string }>(
+      `/api/admin/backups/${backupId}/verify`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+  downloadBackupRecoveryKey: () =>
+    request<{ recoveryKey: string; schoolSlug: string; schoolName: string; generatedAt: string; instructions: string }>(
+      '/api/admin/backup-recovery-key'
+    ),
+  emailBackupNow: (payload?: { backup_id?: number; test_only?: boolean; recipient_emails?: string }) =>
+    request<{ sent: boolean; message: string }>('/api/admin/backups/email-now', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+
+  // Public License & One-Time Enterprise Negotiation Inquiry
+  submitLicenseInquiry: (payload: LicenseInquiryPayload) =>
+    request<LicenseInquiryResponse>('/api/public/license-inquiry', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };
+

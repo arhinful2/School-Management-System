@@ -2,14 +2,22 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  CheckCircle2,
+  Cloud,
   DatabaseBackup,
   Download,
+  FileCheck2,
+  FolderOpen,
   History,
   KeyRound,
   Layers,
   Lock,
+  Mail,
   Plus,
+  RefreshCw,
   Search,
+  Send,
+  Settings,
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
@@ -18,12 +26,16 @@ import {
   Users,
 } from 'lucide-react';
 import { api } from '../api';
+import { actionProgressBus } from '../context/ActionProgressContext';
 import {
   BUILT_IN_ROLES,
   GHANA_EDUCATION_LEVELS,
   PERMISSION_ACTIONS,
+  SCHOOL_TYPE_PROFILES,
+  type SchoolTypeProfile,
   SYSTEM_MODULES,
   createEmptyPermissions,
+  getRecommendedModulesForLevels,
 } from '../ghanaConfig';
 import type {
   AuditLogEntry,
@@ -33,6 +45,8 @@ import type {
   PermissionMatrix,
   PortalUserRecord,
   School,
+  SchoolBackupItem,
+  SchoolBackupSettings,
   SchoolClass,
   SchoolRole,
   Student,
@@ -42,7 +56,7 @@ import type {
 } from '../types';
 import { Modal } from './Modal';
 
-export type GovernanceTab = 'levels' | 'modules' | 'roles' | 'users' | 'audit';
+export type GovernanceTab = 'levels' | 'modules' | 'roles' | 'users' | 'backup' | 'audit';
 
 interface AdminGovernanceViewProps {
   school: School;
@@ -76,6 +90,8 @@ export function AdminGovernanceView({
 
   // Levels & Classes state
   const [selectedLevels, setSelectedLevels] = useState<EducationLevelKey[]>(school.educational_levels || ['primary']);
+  const [syncModulesOnSave, setSyncModulesOnSave] = useState(true);
+  const [selectedHostelPreset, setSelectedHostelPreset] = useState(Boolean(school.enabled_modules?.hostel));
   const [savingLevels, setSavingLevels] = useState(false);
   const [allClasses, setAllClasses] = useState<SchoolClass[]>([]);
   const [teachers, setTeachers] = useState<Teacher[]>([]);
@@ -133,6 +149,21 @@ export function AdminGovernanceView({
   const [auditModuleFilter, setAuditModuleFilter] = useState('All');
   const [auditQuery, setAuditQuery] = useState('');
   const [restoringBackup, setRestoringBackup] = useState(false);
+
+  // Full Backup & Restore Suite State
+  const [backupSettings, setBackupSettings] = useState<SchoolBackupSettings | null>(null);
+  const [savedBackups, setSavedBackups] = useState<SchoolBackupItem[]>([]);
+  const [recoveryKeyHint, setRecoveryKeyHint] = useState('');
+  const [loadingBackups, setLoadingBackups] = useState(false);
+  const [creatingBackup, setCreatingBackup] = useState(false);
+  const [uploadingCloud, setUploadingCloud] = useState(false);
+  const [savingBackupCfg, setSavingBackupCfg] = useState(false);
+  const [sendingBackupEmail, setSendingBackupEmail] = useState(false);
+  const [showAutoCfg, setShowAutoCfg] = useState(false);
+  const [restoreFileObj, setRestoreFileObj] = useState<{ name: string; content: string } | null>(null);
+  const [restoreKeyInput, setRestoreKeyInput] = useState('');
+  const [restoreConfirmWord, setRestoreConfirmWord] = useState('');
+  const [verifiedMap, setVerifiedMap] = useState<Record<number, { ok: boolean; message: string }>>({});
 
   useEffect(() => {
     setSelectedLevels(school.educational_levels || ['primary']);
@@ -196,12 +227,27 @@ export function AdminGovernanceView({
     }
   }, [auditModuleFilter, auditQuery]);
 
+  const loadBackupCenter = useCallback(async () => {
+    setLoadingBackups(true);
+    try {
+      const res = await api.getAdminBackups();
+      setBackupSettings(res.settings);
+      setSavedBackups(res.history || []);
+      setRecoveryKeyHint(res.recoveryKeyHint || '');
+    } catch (err: unknown) {
+      setBanner({ type: 'error', text: err instanceof Error ? err.message : 'Unable to load backup archive' });
+    } finally {
+      setLoadingBackups(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (tab === 'levels') loadClassesAndTeachers();
     if (tab === 'roles') loadRoles();
     if (tab === 'users') loadUsersAndStudents();
+    if (tab === 'backup') loadBackupCenter();
     if (tab === 'audit') loadAuditLogs();
-  }, [tab, loadClassesAndTeachers, loadRoles, loadUsersAndStudents, loadAuditLogs]);
+  }, [tab, loadClassesAndTeachers, loadRoles, loadUsersAndStudents, loadBackupCenter, loadAuditLogs]);
 
   function toggleLevelSelection(key: EducationLevelKey) {
     setSelectedLevels((prev) =>
@@ -209,17 +255,32 @@ export function AdminGovernanceView({
     );
   }
 
+  function applySchoolTypePreset(profile: SchoolTypeProfile) {
+    setSelectedLevels(profile.levels);
+    setSelectedHostelPreset(Boolean(profile.includeBoardingHostel));
+    setSyncModulesOnSave(true);
+  }
+
   async function handleSaveLevels() {
     setSavingLevels(true);
     setBanner(null);
     try {
-      const updated = await api.updateSchoolLevels(selectedLevels);
+      const recommended = getRecommendedModulesForLevels(selectedLevels, {
+        includeHostel: selectedHostelPreset,
+      });
+      const updated = await api.updateSchoolLevels(selectedLevels, {
+        sync_modules: syncModulesOnSave,
+        ...(syncModulesOnSave ? { enabled_modules: recommended } : {}),
+      });
       onSchoolUpdated(updated);
       await loadClassesAndTeachers();
       onClassesUpdated();
+      onRefreshSession?.();
       setBanner({
         type: 'success',
-        text: 'Educational levels updated safely. Classes and curriculum subjects synced without deleting historical records.',
+        text: syncModulesOnSave
+          ? `Educational levels and school-type modules updated (${Object.values(updated.enabled_modules).filter(Boolean).length}/26 modules opened). Historical records preserved.`
+          : 'Educational levels updated safely. Classes and curriculum subjects synced without deleting historical records.',
       });
     } catch (err: unknown) {
       setBanner({ type: 'error', text: err instanceof Error ? err.message : 'Failed to update levels' });
@@ -528,18 +589,193 @@ export function AdminGovernanceView({
 
   async function handleDownloadBackup() {
     setBanner(null);
+    const progId = actionProgressBus.start('Preparing Full Backup download...', 'Compressing school records');
     try {
       const data = await api.exportBackup();
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${school.slug}_backup_${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `${school.slug}_full_${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      setBanner({ type: 'success', text: 'Tenant JSON backup exported.' });
+      actionProgressBus.succeed(progId, 'Full Backup downloaded', 'Keep a copy in an external drive.');
+      setBanner({ type: 'success', text: 'Full school JSON backup downloaded.' });
     } catch (err: unknown) {
+      actionProgressBus.fail(progId, 'Backup download failed', err instanceof Error ? err.message : 'Unable to download backup.');
       setBanner({ type: 'error', text: err instanceof Error ? err.message : 'Failed to export backup' });
+    }
+  }
+
+  async function handleCreateServerBackup(cloudSync = false) {
+    if (cloudSync) setUploadingCloud(true);
+    else setCreatingBackup(true);
+    setBanner(null);
+    try {
+      const res = await api.createServerBackup({ backup_type: 'Manual', cloud_sync: cloudSync });
+      await loadBackupCenter();
+      setBanner({ type: 'success', text: res.message });
+    } catch (err: unknown) {
+      setBanner({ type: 'error', text: err instanceof Error ? err.message : 'Unable to create backup snapshot' });
+    } finally {
+      setCreatingBackup(false);
+      setUploadingCloud(false);
+    }
+  }
+
+  async function handleDownloadSavedBackup(item: SchoolBackupItem) {
+    setBanner(null);
+    const progId = actionProgressBus.start('Downloading backup archive...', item.file_name);
+    try {
+      const data = await api.downloadServerBackup(item.id);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = item.file_name;
+      a.click();
+      URL.revokeObjectURL(url);
+      actionProgressBus.succeed(progId, 'Backup file downloaded', item.file_name);
+    } catch (err: unknown) {
+      actionProgressBus.fail(progId, 'Download failed', err instanceof Error ? err.message : 'Error reading snapshot');
+      setBanner({ type: 'error', text: err instanceof Error ? err.message : 'Unable to download saved backup' });
+    }
+  }
+
+  async function handleVerifyBackup(item: SchoolBackupItem) {
+    setBanner(null);
+    try {
+      const res = await api.verifyServerBackup(item.id);
+      setVerifiedMap((prev) => ({
+        ...prev,
+        [item.id]: {
+          ok: res.verified,
+          message: res.verified ? `SHA-256 Verified (${res.checksum.slice(0, 10)})` : 'Checksum mismatch',
+        },
+      }));
+      setBanner({
+        type: res.verified ? 'success' : 'error',
+        text: res.verified
+          ? `Backup ${item.file_name} passed SHA-256 integrity verification (${res.totalRecords} records).`
+          : `Integrity verification failed for ${item.file_name}.`,
+      });
+    } catch (err: unknown) {
+      setBanner({ type: 'error', text: err instanceof Error ? err.message : 'Verification failed' });
+    }
+  }
+
+  async function handleDownloadRecoveryKey() {
+    setBanner(null);
+    const progId = actionProgressBus.start('Generating Recovery Key...', 'HMAC-SHA256 tenant key');
+    try {
+      const res = await api.downloadBackupRecoveryKey();
+      const body = [
+        '============================================================',
+        `SCHOOL BACKUP RECOVERY KEY — ${res.schoolName}`,
+        '============================================================',
+        `School Code : ${res.schoolSlug}`,
+        `Issued At   : ${res.generatedAt}`,
+        `Recovery Key: ${res.recoveryKey}`,
+        '',
+        'NOTE: Keep this recovery key safely in cloud storage or email.',
+        '============================================================',
+      ].join('\n');
+      const blob = new Blob([body], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${res.schoolSlug}_recovery_key.key`;
+      a.click();
+      URL.revokeObjectURL(url);
+      actionProgressBus.succeed(progId, 'Recovery Key downloaded', 'Store securely offline or in cloud.');
+      setBanner({ type: 'success', text: 'Backup Recovery Key downloaded. Store it separately from backup files.' });
+    } catch (err: unknown) {
+      actionProgressBus.fail(progId, 'Key download failed', err instanceof Error ? err.message : 'Unable to fetch key');
+      setBanner({ type: 'error', text: err instanceof Error ? err.message : 'Unable to download recovery key' });
+    }
+  }
+
+  async function handleSaveBackupSettings(patch?: Partial<SchoolBackupSettings>) {
+    if (!backupSettings && !patch) return;
+    setSavingBackupCfg(true);
+    setBanner(null);
+    try {
+      const payload = { ...(backupSettings || {}), ...(patch || {}) };
+      const updated = await api.saveBackupSettings(payload);
+      setBackupSettings(updated);
+      setBanner({ type: 'success', text: 'Automatic, Cloud & Email backup settings saved.' });
+    } catch (err: unknown) {
+      setBanner({ type: 'error', text: err instanceof Error ? err.message : 'Failed to update backup settings' });
+    } finally {
+      setSavingBackupCfg(false);
+    }
+  }
+
+  async function handleEmailBackup(testOnly: boolean) {
+    setSendingBackupEmail(true);
+    setBanner(null);
+    try {
+      const res = await api.emailBackupNow({
+        recipient_emails: backupSettings?.recipient_emails || '',
+        test_only: testOnly,
+      });
+      await loadBackupCenter();
+      setBanner({ type: 'success', text: res.message });
+    } catch (err: unknown) {
+      setBanner({ type: 'error', text: err instanceof Error ? err.message : 'Unable to dispatch email backup' });
+    } finally {
+      setSendingBackupEmail(false);
+    }
+  }
+
+  async function handleRestoreBackupFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    setRestoreFileObj({ name: file.name, content: text });
+    e.target.value = '';
+  }
+
+  async function handleRecoveryKeyFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const match = text.match(/Recovery Key:\s*(SBA-KEY-[A-Z0-9-]+|SBK-[A-Z0-9-]+)/i);
+    setRestoreKeyInput(match ? match[1].trim() : text.trim());
+    e.target.value = '';
+  }
+
+  async function handleExecuteRestore() {
+    if (!restoreFileObj) {
+      setBanner({ type: 'error', text: 'Choose a valid JSON backup file first.' });
+      return;
+    }
+    if (restoreConfirmWord.trim() !== 'RESTORE') {
+      setBanner({ type: 'error', text: 'Type RESTORE in uppercase to confirm replacing configuration.' });
+      return;
+    }
+    setRestoringBackup(true);
+    setBanner(null);
+    try {
+      const parsed = JSON.parse(restoreFileObj.content) as Record<string, unknown>;
+      const res = await api.restoreBackup({
+        ...parsed,
+        ...(restoreKeyInput.trim() ? { recovery_key: restoreKeyInput.trim() } : {}),
+      });
+      onSchoolUpdated(res.school);
+      onClassesUpdated();
+      setRestoreFileObj(null);
+      setRestoreConfirmWord('');
+      setRestoreKeyInput('');
+      await Promise.all([loadBackupCenter(), loadAuditLogs()]);
+      setBanner({
+        type: 'success',
+        text: 'Backup restored cleanly! An automatic Pre-Restore safety snapshot was also archived.',
+      });
+    } catch (err: unknown) {
+      setBanner({ type: 'error', text: err instanceof Error ? err.message : 'Invalid backup file or recovery key' });
+    } finally {
+      setRestoringBackup(false);
     }
   }
 
@@ -554,7 +790,7 @@ export function AdminGovernanceView({
       const res = await api.restoreBackup(parsed);
       onSchoolUpdated(res.school);
       onClassesUpdated();
-      await loadAuditLogs();
+      await Promise.all([loadAuditLogs(), loadBackupCenter()]);
       setBanner({ type: 'success', text: 'School configuration backup restored safely.' });
     } catch (err: unknown) {
       setBanner({ type: 'error', text: err instanceof Error ? err.message : 'Invalid backup file' });
@@ -571,15 +807,16 @@ export function AdminGovernanceView({
   return (
     <div className="space-y-6">
       {/* Sub-navigation tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-3">
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-200 pb-3">
+        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
           {(
             [
               { id: 'levels', label: 'Levels & Classes', icon: Layers },
               { id: 'modules', label: '26 Modules', icon: SlidersHorizontal },
               { id: 'roles', label: 'Roles & Permissions', icon: ShieldCheck },
               { id: 'users', label: 'Users & Overrides', icon: Users },
-              { id: 'audit', label: 'Audit Logs & Backup', icon: History },
+              { id: 'backup', label: 'Backup & Restore', icon: DatabaseBackup },
+              { id: 'audit', label: 'Audit Logs', icon: History },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -603,7 +840,7 @@ export function AdminGovernanceView({
           })}
         </div>
 
-        <div className="text-xs text-slate-500 font-mono">
+        <div className="text-xs text-slate-500 font-mono shrink-0">
           {school.educational_levels.length} level(s) ·{' '}
           {Object.values(school.enabled_modules).filter(Boolean).length}/26 modules active
         </div>
@@ -647,9 +884,58 @@ export function AdminGovernanceView({
                   disabled={savingLevels}
                   className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap shrink-0 disabled:opacity-50"
                 >
-                  {savingLevels ? 'Updating...' : 'Save Educational Levels'}
+                  {savingLevels ? 'Updating...' : 'Save School Type & Levels'}
                 </button>
               )}
+            </div>
+
+            {/* Quick School Type Presets */}
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                    School Type Preset (Auto-Opens Relevant Modules)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Select your school type to automatically adjust which academic &amp; campus modules are open in navigation.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={!canEdit}
+                    checked={syncModulesOnSave}
+                    onChange={(e) => setSyncModulesOnSave(e.target.checked)}
+                    className="accent-[#047857]"
+                  />
+                  <span>Sync modules automatically when saving</span>
+                </label>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {SCHOOL_TYPE_PROFILES.map((profile) => {
+                  const matchesLevels =
+                    profile.levels.length === selectedLevels.length &&
+                    profile.levels.every((lv) => selectedLevels.includes(lv));
+                  return (
+                    <button
+                      key={profile.id}
+                      type="button"
+                      disabled={!canEdit}
+                      onClick={() => applySchoolTypePreset(profile)}
+                      className={`text-left p-3 rounded-lg border transition-colors ${
+                        matchesLevels
+                          ? 'bg-emerald-50 border-[#047857] shadow-2xs'
+                          : 'bg-white border-slate-200 hover:border-emerald-400'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-900">{profile.label}</span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1 line-clamp-2">{profile.description}</p>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -1152,7 +1438,519 @@ export function AdminGovernanceView({
         </section>
       )}
 
-      {/* TAB 5: AUDIT LOGS & TENANT BACKUP / RESTORE */}
+      {/* TAB 5: BACKUP & RESTORE SUITE (Matching Screenshot 2) */}
+      {tab === 'backup' && (
+        <div className="space-y-5">
+          {/* 1. Automatic Backup Banner Card */}
+          <section className="bg-sky-50/60 border border-sky-200 rounded-xl p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
+                  <RefreshCw className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h2 className="font-display text-sm font-bold text-slate-900">Automatic Backup</h2>
+                    <span
+                      className={`px-2 py-0.5 text-[11px] font-bold rounded-full ${
+                        backupSettings?.auto_backup_enabled !== false
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {backupSettings?.auto_backup_enabled !== false
+                        ? `ON — ${backupSettings?.backup_frequency || 'Every Day'}`
+                        : 'PAUSED'}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-600 mt-1.5 space-y-0.5">
+                    <p>
+                      <span className="font-semibold text-slate-800">Local Vault:</span>{' '}
+                      {backupSettings?.last_backup_at
+                        ? `Last backup at ${backupSettings.last_backup_at.replace('T', ' ').slice(0, 16)}`
+                        : 'Ready for first snapshot'}{' '}
+                      ({savedBackups.length} archived)
+                    </p>
+                    <p>
+                      <span className="font-semibold text-slate-800">Cloud Sync:</span>{' '}
+                      {backupSettings?.cloud_sync_enabled ? 'ON — Cloud Backup Enabled' : 'Manual cloud sync'}
+                    </p>
+                    <p>
+                      <span className="font-semibold text-slate-800">Email Dispatch:</span>{' '}
+                      {backupSettings?.email_backup_enabled
+                        ? `ON (${backupSettings.recipient_emails || school.email})`
+                        : 'OFF — configure below'}
+                    </p>
+                  </div>
+                  <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-amber-50 border border-amber-200 text-[11px] font-mono text-amber-900">
+                    <FolderOpen className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                    <span>Vault Folder: {backupSettings?.backup_folder_label || `${school.slug}_backups/`}</span>
+                  </div>
+                </div>
+              </div>
+
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => setShowAutoCfg((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg shrink-0"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  <span>Configure</span>
+                </button>
+              )}
+            </div>
+
+            {showAutoCfg && backupSettings && (
+              <div className="pt-3 border-t border-sky-200 flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={backupSettings.auto_backup_enabled}
+                    onChange={(e) => setBackupSettings({ ...backupSettings, auto_backup_enabled: e.target.checked })}
+                    className="accent-[#047857]"
+                  />
+                  <span>Enable Automatic Schedule</span>
+                </label>
+                <select
+                  value={backupSettings.backup_frequency}
+                  onChange={(e) =>
+                    setBackupSettings({
+                      ...backupSettings,
+                      backup_frequency: e.target.value as SchoolBackupSettings['backup_frequency'],
+                    })
+                  }
+                  className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                >
+                  <option value="Every Day">Every Day</option>
+                  <option value="Every 12 Hours">Every 12 Hours</option>
+                  <option value="Weekly">Weekly</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={savingBackupCfg}
+                  onClick={() => handleSaveBackupSettings()}
+                  className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg disabled:opacity-50"
+                >
+                  {savingBackupCfg ? 'Saving...' : 'Save Schedule'}
+                </button>
+              </div>
+            )}
+          </section>
+
+          {/* 2. Download Full Backup & Create Manual Backup Pair */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="bg-emerald-50/40 border border-emerald-200 rounded-xl p-5 flex flex-col justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                  <Download className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-sm font-bold text-slate-900">Download Full Backup</h3>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Fresh verified tenant backup right now — configuration, classes, modules, roles &amp; subjects. Keep a copy off-site.
+                  </p>
+                </div>
+              </div>
+              {canExport && (
+                <button
+                  type="button"
+                  onClick={handleDownloadBackup}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#059669] hover:bg-[#047857] rounded-lg"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Download Full Backup</span>
+                </button>
+              )}
+            </div>
+
+            <div className="bg-amber-50/40 border border-amber-200 rounded-xl p-5 flex flex-col justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-sm font-bold text-slate-900">Create Manual Backup</h3>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Save an encrypted-checksum snapshot of your school data directly inside Saved Backups history right now.
+                  </p>
+                </div>
+              </div>
+              {canEdit && (
+                <button
+                  type="button"
+                  disabled={creatingBackup}
+                  onClick={() => handleCreateServerBackup(false)}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg disabled:opacity-50"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{creatingBackup ? 'Creating Snapshot...' : 'Create Backup Now'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* 3. Restore Backup with Safety Snapshot & Type RESTORE Confirm */}
+          <section className="bg-rose-50/40 border border-rose-200 rounded-xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                  <DatabaseBackup className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="font-display text-sm font-bold text-slate-900">Restore Backup</h3>
+                    <span className="text-[11px] font-semibold text-rose-700 bg-rose-100 px-2 py-0.5 rounded">
+                      Replaces current configuration
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-1">
+                    A verified Pre-Restore safety snapshot of your current configuration is created automatically before overwriting anything. Cross-tenant backups are strictly rejected.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Upload className="w-4 h-4 text-slate-500 shrink-0" />
+                <div className="text-xs min-w-0">
+                  <span className="font-semibold text-slate-800 block">Choose Backup File (.json)</span>
+                  <span className="text-slate-500 font-mono truncate block">
+                    {restoreFileObj ? restoreFileObj.name : 'No file chosen'}
+                  </span>
+                </div>
+              </div>
+              <label className="px-3.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg cursor-pointer">
+                <span>Browse</span>
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleRestoreBackupFileSelect}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-amber-600" />
+                  <span>Recovery Key Verification (Optional on same computer, recommended for new device)</span>
+                </span>
+                <label className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer">
+                  <span>Load .key File</span>
+                  <input type="file" accept=".key,.txt,text/plain" onChange={handleRecoveryKeyFileSelect} className="hidden" />
+                </label>
+              </div>
+              <input
+                type="text"
+                value={restoreKeyInput}
+                onChange={(e) => setRestoreKeyInput(e.target.value)}
+                placeholder="Paste Recovery Key e.g. SBK-..."
+                className="w-full px-3 py-1.5 text-xs font-mono border border-slate-200 rounded-lg"
+              />
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+              <input
+                type="text"
+                value={restoreConfirmWord}
+                onChange={(e) => setRestoreConfirmWord(e.target.value)}
+                placeholder="Type RESTORE to confirm"
+                className="flex-1 px-3.5 py-2 text-xs font-mono border border-rose-200 bg-white rounded-lg"
+              />
+              {canEdit && (
+                <button
+                  type="button"
+                  disabled={restoringBackup || !restoreFileObj || restoreConfirmWord.trim() !== 'RESTORE'}
+                  onClick={handleExecuteRestore}
+                  className="inline-flex items-center justify-center gap-1.5 px-5 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg disabled:opacity-45 shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${restoringBackup ? 'animate-spin' : ''}`} />
+                  <span>{restoringBackup ? 'Restoring Safely...' : 'Restore Now'}</span>
+                </button>
+              )}
+            </div>
+          </section>
+
+          {/* 4. Backup Recovery Key Card */}
+          <section className="bg-amber-50/40 border border-amber-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                <KeyRound className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-display text-sm font-bold text-slate-900">Backup Recovery Key</h3>
+                <p className="text-xs text-slate-600 mt-0.5 max-w-2xl">
+                  All tenant backups are protected with a unique school recovery key ({recoveryKeyHint || 'HMAC-SHA256'}).
+                  Download it once and store it safely in cloud storage or email separately from your backup files.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleDownloadRecoveryKey}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg whitespace-nowrap shrink-0"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>Download Recovery Key</span>
+            </button>
+          </section>
+
+          {/* 5. Cloud Sync Backup Card */}
+          <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-200 text-sky-700 flex items-center justify-center shrink-0">
+                  <Cloud className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-sm font-bold text-slate-900">Cloud Backup Sync</h3>
+                  <p className="text-xs font-medium text-[#047857] mt-0.5">
+                    {backupSettings?.cloud_sync_enabled ? 'Connected to Cloud Backup Vault' : 'Ready for Cloud Snapshot Sync'}
+                  </p>
+                </div>
+              </div>
+              {canEdit && (
+                <button
+                  type="button"
+                  disabled={uploadingCloud}
+                  onClick={() => handleCreateServerBackup(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#059669] hover:bg-[#047857] rounded-lg whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                  <span>{uploadingCloud ? 'Syncing Snapshot...' : 'Upload Backup to Cloud'}</span>
+                </button>
+              )}
+            </div>
+
+            {backupSettings && (
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={backupSettings.cloud_sync_enabled}
+                  onChange={(e) => handleSaveBackupSettings({ cloud_sync_enabled: e.target.checked })}
+                  className="accent-[#047857]"
+                />
+                <span>Daily automatic backup to Cloud Storage (recommended)</span>
+              </label>
+            )}
+          </section>
+
+          {/* 6. Email Backup Card */}
+          {backupSettings && (
+            <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center shrink-0">
+                  <Mail className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-sm font-bold text-slate-900">Email Backup</h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Automatically dispatch verified school backup summaries &amp; checksums to leadership emails every day or on demand.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1">
+                    Sender Email
+                  </label>
+                  <input
+                    type="email"
+                    value={backupSettings.sender_email}
+                    onChange={(e) => setBackupSettings({ ...backupSettings, sender_email: e.target.value })}
+                    placeholder="school@gmail.com"
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1">
+                    Send Backup To
+                  </label>
+                  <input
+                    type="text"
+                    value={backupSettings.recipient_emails}
+                    onChange={(e) => setBackupSettings({ ...backupSettings, recipient_emails: e.target.value })}
+                    placeholder="owner@school.edu, head@school.edu"
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1">
+                    Mail Server
+                  </label>
+                  <input
+                    type="text"
+                    value={backupSettings.mail_server}
+                    onChange={(e) => setBackupSettings({ ...backupSettings, mail_server: e.target.value })}
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1">
+                    Port
+                  </label>
+                  <input
+                    type="number"
+                    value={backupSettings.mail_port}
+                    onChange={(e) => setBackupSettings({ ...backupSettings, mail_port: Number(e.target.value || 587) })}
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={backupSettings.email_backup_enabled}
+                    onChange={(e) => setBackupSettings({ ...backupSettings, email_backup_enabled: e.target.checked })}
+                    className="accent-[#047857]"
+                  />
+                  <span>Email the automatic backup every day</span>
+                </label>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingBackupCfg}
+                    onClick={() => handleSaveBackupSettings()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg disabled:opacity-50"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Save Settings</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sendingBackupEmail}
+                    onClick={() => handleEmailBackup(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Send Test Email</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sendingBackupEmail}
+                    onClick={() => handleEmailBackup(false)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#059669] hover:bg-[#047857] rounded-lg disabled:opacity-50"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    <span>{sendingBackupEmail ? 'Sending...' : 'Email Backup Now'}</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* 7. Saved Backups Table */}
+          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <FileCheck2 className="w-4 h-4 text-[#047857]" />
+                <h3 className="font-display text-sm font-bold text-slate-900">
+                  Saved Backups ({savedBackups.length})
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={loadBackupCenter}
+                disabled={loadingBackups}
+                className="text-xs font-medium text-slate-600 hover:text-slate-900 inline-flex items-center gap-1"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingBackups ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    <th className="py-2.5 px-4">#</th>
+                    <th className="py-2.5 px-4">File Name &amp; Breakdown</th>
+                    <th className="py-2.5 px-4">Date</th>
+                    <th className="py-2.5 px-4">Size</th>
+                    <th className="py-2.5 px-4 text-right">Download / Verify</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 text-xs">
+                  {savedBackups.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-8 text-center text-slate-500">
+                        Click Create Backup Now above to generate your first verifiable school snapshot.
+                      </td>
+                    </tr>
+                  ) : (
+                    savedBackups.map((bk, idx) => {
+                      const verified = verifiedMap[bk.id];
+                      return (
+                        <tr key={bk.id} className="hover:bg-slate-50/70">
+                          <td className="py-3 px-4 font-mono text-slate-500">{idx + 1}</td>
+                          <td className="py-3 px-4 space-y-1">
+                            <p className="font-mono font-semibold text-slate-900">{bk.file_name}</p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200 rounded">
+                                {bk.backup_type}
+                              </span>
+                              {bk.cloud_synced && (
+                                <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-sky-50 text-sky-800 border border-sky-200 rounded">
+                                  Cloud Synced
+                                </span>
+                              )}
+                              <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 rounded">
+                                Checksummed
+                              </span>
+                              {verified && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-600 text-white rounded">
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  <span>{verified.message}</span>
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-500">{bk.record_summary}</p>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">
+                            {bk.created_at.replace('T', ' ').slice(0, 16)}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">
+                            {(Math.max(1024, bk.size_bytes) / 1024).toFixed(1)} KB
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadSavedBackup(bk)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>Download</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleVerifyBackup(bk)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-md"
+                              >
+                                <Search className="w-3.5 h-3.5" />
+                                <span>Verify</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* TAB 6: AUDIT LOGS */}
       {tab === 'audit' && (
         <div className="space-y-6">
           <section className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -1165,10 +1963,18 @@ export function AdminGovernanceView({
               </div>
               <p className="text-xs text-slate-500 mt-1">
                 Export or restore this school&apos;s educational levels, 26 module flags, classes, roles, fee structures,
-                and subjects as verified JSON. Cross-tenant restores are strictly blocked.
+                and subjects as verified JSON, or open the full Backup &amp; Restore vault.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setTab('backup')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#047857] bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg whitespace-nowrap"
+              >
+                <DatabaseBackup className="w-4 h-4" />
+                <span>Open Backup Center</span>
+              </button>
               {canExport && (
                 <button
                   type="button"

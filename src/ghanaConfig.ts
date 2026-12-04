@@ -676,6 +676,103 @@ export function getDefaultEnabledModules(): Record<ModuleKey, boolean> {
   return res;
 }
 
+export interface SchoolTypeProfile {
+  id: 'early_childhood' | 'preschool' | 'primary' | 'jhs' | 'basic_full' | 'boarding_campus' | 'all_levels';
+  label: string;
+  shortLabel: string;
+  description: string;
+  levels: EducationLevelKey[];
+  includeBoardingHostel?: boolean;
+}
+
+export const SCHOOL_TYPE_PROFILES: SchoolTypeProfile[] = [
+  {
+    id: 'early_childhood',
+    label: 'Creche & Daycare Center',
+    shortLabel: 'Creche & Daycare',
+    description: 'Opens care attendance, parent updates, fee ledger, transport & staff payroll (hides 30/70 exams & hostel).',
+    levels: ['creche', 'daycare'],
+  },
+  {
+    id: 'preschool',
+    label: 'Pre-School (Nursery & KG 1–2)',
+    shortLabel: 'Nursery & KG',
+    description: 'Opens early literacy subjects, timetable, activity homework, library, attendance & fees.',
+    levels: ['nursery', 'kindergarten'],
+  },
+  {
+    id: 'primary',
+    label: 'Primary School (Basic 1–6)',
+    shortLabel: 'Primary Only',
+    description: 'Opens full NaCCA Primary modules including 30/70 SBA assessments, terminal reports, library & homework.',
+    levels: ['primary'],
+  },
+  {
+    id: 'basic_full',
+    label: 'Basic School (Primary & JHS 1–3)',
+    shortLabel: 'Primary & JHS',
+    description: 'Opens full academic suite, BECE readiness, exam seating, class broadsheets, finance & payroll.',
+    levels: ['primary', 'jhs'],
+  },
+  {
+    id: 'boarding_campus',
+    label: 'Boarding Campus (KG – JHS 3)',
+    shortLabel: 'Boarding School',
+    description: 'Opens all 26 modules including Hostel / Dormitory Management, dining/transport & full academics.',
+    levels: ['kindergarten', 'primary', 'jhs'],
+    includeBoardingHostel: true,
+  },
+  {
+    id: 'all_levels',
+    label: 'Complete Academy (Creche – JHS 3)',
+    shortLabel: 'All Levels',
+    description: 'Opens every class level from Creche through JHS 3 with the complete campus management suite.',
+    levels: ['creche', 'daycare', 'nursery', 'kindergarten', 'primary', 'jhs'],
+    includeBoardingHostel: true,
+  },
+];
+
+export function getRecommendedModulesForLevels(
+  levels: EducationLevelKey[],
+  options?: { includeHostel?: boolean; overrides?: Partial<Record<ModuleKey, boolean>> }
+): Record<ModuleKey, boolean> {
+  const hasPrimaryOrJhs = levels.includes('primary') || levels.includes('jhs');
+  const hasNurseryOrKg = levels.includes('nursery') || levels.includes('kindergarten');
+  const isEarlyChildhoodOnly =
+    levels.length > 0 && levels.every((l) => l === 'creche' || l === 'daycare');
+
+  const base = getDefaultEnabledModules();
+
+  if (isEarlyChildhoodOnly) {
+    base.examination_assessment = false;
+    base.results_reports = false;
+    base.homework_assignments = false;
+    base.timetable = false;
+    base.library = false;
+    base.hostel = false;
+  } else if (!hasPrimaryOrJhs && hasNurseryOrKg) {
+    base.examination_assessment = false;
+    base.results_reports = false;
+    base.homework_assignments = true;
+    base.timetable = true;
+    base.library = true;
+    base.hostel = false;
+  } else {
+    base.examination_assessment = true;
+    base.results_reports = true;
+    base.homework_assignments = true;
+    base.timetable = true;
+    base.library = true;
+    base.hostel = Boolean(options?.includeHostel);
+  }
+
+  return {
+    ...base,
+    ...(options?.overrides || {}),
+    school_settings: true,
+  };
+}
+
 export function getClassesForLevels(levels: EducationLevelKey[]): string[] {
   const validLevels = new Set(levels);
   const classes: string[] = [];

@@ -40,6 +40,57 @@ export interface IdCardDesign {
   show_signature: boolean;
 }
 
+export type PdfSignatoryCategory =
+  | 'academic_reports'
+  | 'fee_receipt'
+  | 'payroll_payslip'
+  | 'campus_ops'
+  | 'exam_proctor'
+  | 'general_executive';
+
+export interface PdfSignatoryRule {
+  category: PdfSignatoryCategory;
+  label: string;
+  description: string;
+  headmaster_required: true;
+  headmaster_label: string;
+  headmaster_name: string;
+  headmaster_staff_id: number | null;
+  secondary_enabled: boolean;
+  secondary_role_label: string;
+  secondary_staff_id: number | null;
+  secondary_name: string;
+  secondary_signature_url?: string;
+}
+
+export type PdfSignatoryConfig = Record<PdfSignatoryCategory, PdfSignatoryRule>;
+
+export interface ResolvedPdfSigner {
+  roleLabel: string;
+  name: string;
+  designation: string;
+  signatureUrl: string;
+  source: string;
+}
+
+export interface ResolvedPdfSignatoryPair {
+  category: PdfSignatoryCategory;
+  headmaster: ResolvedPdfSigner;
+  secondary: ResolvedPdfSigner | null;
+}
+
+export interface StaffSignatoryCandidate {
+  id: number;
+  employee_code: string;
+  full_name: string;
+  staff_type: string;
+  department: string;
+  designation: string;
+  email: string;
+  has_signature: boolean;
+  signature_url: string;
+}
+
 export interface School {
   id: number;
   name: string;
@@ -60,10 +111,18 @@ export interface School {
   currency?: string;
   class_teacher_signature_url?: string;
   head_teacher_signature_url?: string;
+  pdf_signatories?: PdfSignatoryConfig;
+  resolved_signatories?: Record<PdfSignatoryCategory, ResolvedPdfSignatoryPair>;
   id_card_design?: IdCardDesign;
   r2_folder_prefix?: string;
   email_sender_name?: string;
   email_verified?: number;
+  class_weight_pct?: number;
+  exam_weight_pct?: number;
+  paystack_public_key?: string;
+  paystack_secret_key?: string;
+  paystack_webhook_secret?: string;
+  paystack_enabled?: boolean;
   educational_levels: EducationLevelKey[];
   enabled_modules: Record<ModuleKey, boolean>;
 }
@@ -78,6 +137,7 @@ export interface AuthUser {
   fullName: string;
   email: string;
   avatar_url?: string;
+  signature_url?: string;
   linkedStudentId: number | null;
   linkedStudentIds: number[];
   permissions: PermissionMatrix;
@@ -211,6 +271,7 @@ export interface Teacher {
   hire_date: string;
   status: TeacherStatus;
   photo_url?: string;
+  signature_url?: string;
   courses_count?: number;
 }
 
@@ -413,6 +474,8 @@ export interface AssessmentSheetResponse {
     teacher_id: number | null;
   };
   term: string;
+  class_weight_pct?: number;
+  exam_weight_pct?: number;
   assessmentsCount: number;
   rows: AssessmentSheetRow[];
 }
@@ -555,6 +618,7 @@ export interface OverviewData {
     honorRollCount: number;
   };
   notifications: NotificationItem[];
+  recentActivity?: RecentActivityEvent[];
   analyticsCharts?: {
     enrollmentByClass: Array<{ name: string; students: number; capacity: number }>;
     teacherStudentRatios: Array<{ name: string; teachers: number; students: number; ratio: number }>;
@@ -1029,6 +1093,8 @@ export interface ClassResultStudent {
 export interface ClassResultsResponse {
   grade_level: string;
   term: string;
+  class_weight_pct?: number;
+  exam_weight_pct?: number;
   ranking_policy: string;
   subjects: Array<{ id: number; course_code: string; title: string }>;
   rows: ClassResultStudent[];
@@ -1151,6 +1217,8 @@ export interface GlobalAnalyticsExportResponse {
     academicYear: string;
     currentTerm: string;
     district: string;
+    classWeightPct?: number;
+    examWeightPct?: number;
   };
   executiveMetrics: {
     totalStudents: number;
@@ -1251,6 +1319,71 @@ export interface TranscriptRequestItem {
   requested_at: string;
 }
 
+export interface OfficialTranscriptCourse {
+  courseCode: string;
+  courseTitle: string;
+  classScore: number;
+  examScore: number;
+  totalScore: number;
+  letterGrade: string;
+  gradePoint: number;
+  status: 'Pass' | 'Fail';
+}
+
+export interface OfficialTranscriptTerm {
+  term: string;
+  academicYear: string;
+  courses: OfficialTranscriptCourse[];
+  termAverage: number;
+  termGpa: number;
+  creditsCount: number;
+}
+
+export interface OfficialTranscriptRecord {
+  student: {
+    id: number;
+    student_code: string;
+    admission_form_no: string;
+    first_name: string;
+    last_name: string;
+    date_of_birth: string;
+    gender: string;
+    grade_level: string;
+    section: string;
+    enrollment_date: string;
+    status: string;
+    is_alumni: boolean;
+  };
+  request?: TranscriptRequestItem | null;
+  school: {
+    id: number;
+    name: string;
+    slug: string;
+    district: string;
+    address: string;
+    phone: string;
+    email: string;
+    motto: string;
+    academic_year: string;
+    current_term: string;
+    crest_url?: string;
+    logo_url?: string;
+    head_teacher_signature_url?: string;
+    class_weight_pct?: number;
+    exam_weight_pct?: number;
+  };
+  terms: OfficialTranscriptTerm[];
+  cumulative: {
+    totalCourses: number;
+    cumulativeAverage: number;
+    cumulativeGpa: number;
+    standing: string;
+    conductSummary: string;
+    issuedDate: string;
+    verificationCode: string;
+  };
+}
+
 export interface StaffEvaluationItem {
   id: number;
   teacher_id: number | null;
@@ -1317,6 +1450,40 @@ export type AiPersonaKey =
   | 'finance_analyst'
   | 'policy_writer';
 
+export interface AiNavigationLink {
+  label: string;
+  section: string;
+  description?: string;
+}
+
+export interface AiExportDataset {
+  title: string;
+  filename: string;
+  columns: string[];
+  rows: Array<Array<string | number>>;
+  rightAlignedCols?: number[];
+}
+
+export interface AiChartSeries {
+  key: string;
+  label: string;
+  color: string;
+}
+
+export interface AiChartData {
+  title: string;
+  subtitle?: string;
+  xKey: string;
+  series: AiChartSeries[];
+  data: Array<Record<string, string | number>>;
+}
+
+export interface AiRichMetadata {
+  navigationLinks?: AiNavigationLink[];
+  exportDataset?: AiExportDataset | null;
+  chartData?: AiChartData | null;
+}
+
 export interface AiChatSessionItem {
   id: number;
   title: string;
@@ -1333,6 +1500,7 @@ export interface AiChatMessageItem {
   model_used: string;
   mode: AiChatMode;
   content: string;
+  metadata?: AiRichMetadata | null;
   created_at: string;
 }
 
@@ -1341,6 +1509,7 @@ export interface AiChatResponse {
   modelUsed: string;
   persona: AiPersonaKey;
   reply: string;
+  metadata?: AiRichMetadata | null;
   messages: AiChatMessageItem[];
 }
 
@@ -1389,4 +1558,147 @@ export interface StudentVoiceReport {
   updated_at?: string;
 }
 
+export type RecentActivityCategory = 'admission' | 'payment' | 'exam' | 'attendance' | 'staff' | 'system';
 
+export interface RecentActivityEvent {
+  id: string;
+  category: RecentActivityCategory;
+  title: string;
+  detail: string;
+  actor: string;
+  timestamp: string;
+  targetSection: string;
+}
+
+export type DataImportCategory =
+  | 'students'
+  | 'payments'
+  | 'staff'
+  | 'courses'
+  | 'grades'
+  | 'expenses'
+  | 'library'
+  | 'enquiries';
+
+export interface DataImportResult {
+  category: DataImportCategory;
+  totalRows: number;
+  insertedCount: number;
+  updatedCount: number;
+  skippedCount: number;
+  warnings: string[];
+  summary: string;
+}
+
+export interface VisionScanResult {
+  detectedCategory: DataImportCategory;
+  confidenceScore: number;
+  summary: string;
+  headers: string[];
+  rows: Array<Record<string, unknown>>;
+  rawExtractedCount?: number;
+}
+
+export interface SchoolBackupSettings {
+  school_id: number;
+  auto_backup_enabled: boolean;
+  backup_frequency: 'Every Day' | 'Every 12 Hours' | 'Weekly';
+  cloud_sync_enabled: boolean;
+  email_backup_enabled: boolean;
+  sender_email: string;
+  recipient_emails: string;
+  mail_server: string;
+  mail_port: number;
+  backup_folder_label: string;
+  last_backup_at: string | null;
+}
+
+export interface SchoolBackupItem {
+  id: number;
+  file_name: string;
+  backup_type: 'Automatic' | 'Manual' | 'Pre-Restore';
+  record_summary: string;
+  total_records: number;
+  size_bytes: number;
+  checksum: string;
+  created_by_name: string;
+  cloud_synced: boolean;
+  emailed_at: string | null;
+  created_at: string;
+}
+
+export interface SchoolBackupsResponse {
+  settings: SchoolBackupSettings;
+  history: SchoolBackupItem[];
+  recoveryKeyHint: string;
+}
+
+export interface LicenseInquiryPayload {
+  school_name: string;
+  contact_name: string;
+  email: string;
+  phone: string;
+  country?: string;
+  student_count?: string;
+  edition: '30-Day Trial' | 'Starter' | 'Growth' | 'Cloud Termly' | 'Enterprise' | 'One-Time Lifetime';
+  preferred_channel?: 'WhatsApp' | 'Phone Call' | 'Email';
+  notes?: string;
+}
+
+export interface LicenseInquiryResponse {
+  ticket_code: string;
+  edition: string;
+  status: string;
+  message: string;
+}
+
+export type GraduationTemplateKey = 'diploma' | 'completion' | 'honours' | 'leadership';
+
+export interface GraduationCandidateItem {
+  student_id: number;
+  student_code: string;
+  first_name: string;
+  last_name: string;
+  grade_level: string;
+  section: string;
+  status: string;
+  photo_url?: string;
+  enrollment_date: string;
+  graded_subjects: number;
+  cumulative_average: number;
+  cumulative_gpa: number;
+  suggested_honours: string;
+  issued_certificates_count: number;
+}
+
+export interface GraduationCertificateItem {
+  id: number;
+  school_id: number;
+  student_id: number;
+  student_code: string;
+  student_name: string;
+  grade_level: string;
+  section: string;
+  student_status: string;
+  photo_url?: string;
+  certificate_no: string;
+  template_key: GraduationTemplateKey;
+  award_title: string;
+  honours_label: string;
+  graduation_year: string;
+  issued_date: string;
+  citation_text: string;
+  cumulative_average: number;
+  cumulative_gpa: number;
+  issued_by_name: string;
+  verification_hash: string;
+  created_at: string;
+}
+
+export interface VisionScanImportResponse {
+  category: string;
+  summary: string;
+  headers: string[];
+  rows: Array<Record<string, string>>;
+  warnings?: string[];
+}

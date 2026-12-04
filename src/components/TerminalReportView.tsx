@@ -4,7 +4,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { api } from '../api';
 import type { GradingScaleBand, Student, TerminalReportData } from '../types';
-import { drawFallbackSchoolCrest, drawSchoolPdfFooter, resolveImageForPdf } from '../utils/schoolPdf';
+import { drawFallbackSchoolCrest, drawSchoolPdfFooter, resolveEffectiveSignatoryPair, resolveImageForPdf } from '../utils/schoolPdf';
 import { Modal } from './Modal';
 
 const DEFAULT_GRADING_SCALE: GradingScaleBand[] = [
@@ -129,21 +129,25 @@ export function appendTerminalReportToDoc(doc: jsPDF, report: TerminalReportData
 
   // Signature Boxes
   const sigY = finalY + 106;
+  const { headmaster, secondary } = resolveEffectiveSignatoryPair(report.school, 'academic_reports');
+  const ctSigUrl = secondary?.signatureUrl || report.school.class_teacher_signature_url;
+  const htSigUrl = headmaster.signatureUrl || report.school.head_teacher_signature_url;
+
   doc.setDrawColor(203, 213, 225);
   doc.rect(40, sigY, 220, 42);
   doc.rect(pageW - 260, sigY, 220, 42);
-  if (report.school.class_teacher_signature_url?.startsWith('data:image/')) {
+  if (ctSigUrl?.startsWith('data:image/')) {
     try {
-      const fmt = report.school.class_teacher_signature_url.includes('image/png') ? 'PNG' : 'JPEG';
-      doc.addImage(report.school.class_teacher_signature_url, fmt, 95, sigY + 4, 110, 34);
+      const fmt = ctSigUrl.includes('image/png') ? 'PNG' : 'JPEG';
+      doc.addImage(ctSigUrl, fmt, 95, sigY + 4, 110, 34);
     } catch {
       // ignore invalid image
     }
   }
-  if (report.school.head_teacher_signature_url?.startsWith('data:image/')) {
+  if (htSigUrl?.startsWith('data:image/')) {
     try {
-      const fmt = report.school.head_teacher_signature_url.includes('image/png') ? 'PNG' : 'JPEG';
-      doc.addImage(report.school.head_teacher_signature_url, fmt, pageW - 205, sigY + 4, 110, 34);
+      const fmt = htSigUrl.includes('image/png') ? 'PNG' : 'JPEG';
+      doc.addImage(htSigUrl, fmt, pageW - 205, sigY + 4, 110, 34);
     } catch {
       // ignore invalid image
     }
@@ -151,23 +155,31 @@ export function appendTerminalReportToDoc(doc: jsPDF, report: TerminalReportData
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
   doc.setTextColor(51, 65, 85);
-  doc.text('CLASS TEACHER SIGNATURE', 150, sigY + 54, { align: 'center' });
-  doc.text('HEAD TEACHER SIGNATURE', pageW - 150, sigY + 54, { align: 'center' });
+  doc.text((secondary?.roleLabel || 'CLASS TEACHER SIGNATURE').toUpperCase(), 150, sigY + 54, { align: 'center' });
+  doc.text((headmaster.roleLabel || 'HEAD TEACHER SIGNATURE').toUpperCase(), pageW - 150, sigY + 54, { align: 'center' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.setTextColor(100, 116, 139);
+  if (secondary?.name) doc.text(secondary.name, 150, sigY + 63, { align: 'center' });
+  if (headmaster.name) doc.text(headmaster.name, pageW - 150, sigY + 63, { align: 'center' });
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
   doc.setTextColor(100, 116, 139);
   const scaleText = scale.map((b) => `${b.min_score}-${b.max_score} (${b.grade}) ${b.remark}`).join('  |  ');
   const wrappedScale = doc.splitTextToSize(`GRADING SCALE: ${scaleText}`, pageW - 80);
-  doc.text(wrappedScale, 40, sigY + 74);
+  doc.text(wrappedScale, 40, sigY + 76);
 }
 
 export async function appendTerminalReportToDocAsync(doc: jsPDF, report: TerminalReportData) {
+  const { headmaster, secondary } = resolveEffectiveSignatoryPair(report.school, 'academic_reports');
+  const rawCtSig = secondary?.signatureUrl || report.school.class_teacher_signature_url;
+  const rawHtSig = headmaster.signatureUrl || report.school.head_teacher_signature_url;
   const [logoImg, photoImg, ctSigImg, htSigImg] = await Promise.all([
     resolveImageForPdf(report.school.crest_url || report.school.logo_url),
     resolveImageForPdf(report.student.photo_url),
-    resolveImageForPdf(report.school.class_teacher_signature_url),
-    resolveImageForPdf(report.school.head_teacher_signature_url),
+    resolveImageForPdf(rawCtSig),
+    resolveImageForPdf(rawHtSig),
   ]);
   const hydrated: TerminalReportData = {
     ...report,
@@ -175,8 +187,26 @@ export async function appendTerminalReportToDocAsync(doc: jsPDF, report: Termina
       ...report.school,
       logo_url: logoImg?.dataUrl || report.school.logo_url,
       crest_url: logoImg?.dataUrl || report.school.crest_url,
-      class_teacher_signature_url: ctSigImg?.dataUrl || report.school.class_teacher_signature_url,
-      head_teacher_signature_url: htSigImg?.dataUrl || report.school.head_teacher_signature_url,
+      class_teacher_signature_url: ctSigImg?.dataUrl || rawCtSig,
+      head_teacher_signature_url: htSigImg?.dataUrl || rawHtSig,
+      resolved_signatories: report.school.resolved_signatories
+        ? {
+            ...report.school.resolved_signatories,
+            academic_reports: {
+              category: 'academic_reports',
+              headmaster: {
+                ...headmaster,
+                signatureUrl: htSigImg?.dataUrl || headmaster.signatureUrl,
+              },
+              secondary: secondary
+                ? {
+                    ...secondary,
+                    signatureUrl: ctSigImg?.dataUrl || secondary.signatureUrl,
+                  }
+                : null,
+            },
+          }
+        : undefined,
     },
     student: {
       ...report.student,
@@ -332,12 +362,16 @@ export function TerminalReportView({
       ? `<img src="${esc(report.student.photo_url)}" style="width:52px;height:52px;object-fit:cover;border-radius:4px;border:1px solid #047857;" />`
       : `<div style="width:52px;height:52px;border:1px solid #047857;border-radius:4px;display:flex;align-items:center;justify-content:center;font-weight:700;background:#fff;color:#047857;">${esc(report.student.first_name[0] || '')}${esc(report.student.last_name[0] || '')}</div>`;
 
-    const ctSig = report.school.class_teacher_signature_url
-      ? `<img src="${esc(report.school.class_teacher_signature_url)}" style="max-height:42px;object-fit:contain;margin:0 auto 4px;" />`
+    const resolvedPair = resolveEffectiveSignatoryPair(report.school, 'academic_reports');
+    const resolvedCtSigUrl = resolvedPair.secondary?.signatureUrl || report.school.class_teacher_signature_url;
+    const resolvedHtSigUrl = resolvedPair.headmaster.signatureUrl || report.school.head_teacher_signature_url;
+
+    const ctSig = resolvedCtSigUrl
+      ? `<img src="${esc(resolvedCtSigUrl)}" style="max-height:42px;object-fit:contain;margin:0 auto 4px;" />`
       : `<div style="height:38px;"></div>`;
 
-    const htSig = report.school.head_teacher_signature_url
-      ? `<img src="${esc(report.school.head_teacher_signature_url)}" style="max-height:42px;object-fit:contain;margin:0 auto 4px;" />`
+    const htSig = resolvedHtSigUrl
+      ? `<img src="${esc(resolvedHtSigUrl)}" style="max-height:42px;object-fit:contain;margin:0 auto 4px;" />`
       : `<div style="height:38px;"></div>`;
 
     const scaleItems = scale
@@ -793,40 +827,53 @@ export function TerminalReportView({
           </div>
 
           {/* Signature Boxes */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-4">
-            <div className="text-center">
-              <div className="h-14 border border-slate-300 bg-[#f8fafc] rounded flex items-center justify-center font-display italic text-slate-500 text-sm overflow-hidden px-2">
-                {report.school.class_teacher_signature_url ? (
-                  <img
-                    src={report.school.class_teacher_signature_url}
-                    alt="Class Teacher Signature"
-                    className="max-h-12 object-contain"
-                  />
-                ) : (
-                  'Class Teacher Verified'
-                )}
+          {(() => {
+            const pair = resolveEffectiveSignatoryPair(report.school, 'academic_reports');
+            const ctUrl = pair.secondary?.signatureUrl || report.school.class_teacher_signature_url;
+            const htUrl = pair.headmaster.signatureUrl || report.school.head_teacher_signature_url;
+            return (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-4">
+                <div className="text-center">
+                  <div className="h-14 border border-slate-300 bg-[#f8fafc] rounded flex items-center justify-center font-display italic text-slate-500 text-sm overflow-hidden px-2">
+                    {ctUrl ? (
+                      <img
+                        src={ctUrl}
+                        alt="Class Teacher Signature"
+                        className="max-h-12 object-contain"
+                      />
+                    ) : (
+                      pair.secondary?.name || 'Class Teacher Verified'
+                    )}
+                  </div>
+                  <p className="mt-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                    {(pair.secondary?.roleLabel || 'CLASS TEACHER SIGNATURE').toUpperCase()}
+                  </p>
+                  {pair.secondary?.name && (
+                    <p className="text-[11px] text-slate-500">{pair.secondary.name}</p>
+                  )}
+                </div>
+                <div className="text-center">
+                  <div className="h-14 border border-slate-300 bg-[#f8fafc] rounded flex items-center justify-center font-display italic text-slate-500 text-sm overflow-hidden px-2">
+                    {htUrl ? (
+                      <img
+                        src={htUrl}
+                        alt="Head Teacher Signature"
+                        className="max-h-12 object-contain"
+                      />
+                    ) : (
+                      pair.headmaster.name || 'Head Teacher Approved'
+                    )}
+                  </div>
+                  <p className="mt-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                    {(pair.headmaster.roleLabel || 'HEAD TEACHER SIGNATURE').toUpperCase()}
+                  </p>
+                  {pair.headmaster.name && (
+                    <p className="text-[11px] text-slate-500">{pair.headmaster.name}</p>
+                  )}
+                </div>
               </div>
-              <p className="mt-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-700">
-                CLASS TEACHER SIGNATURE
-              </p>
-            </div>
-            <div className="text-center">
-              <div className="h-14 border border-slate-300 bg-[#f8fafc] rounded flex items-center justify-center font-display italic text-slate-500 text-sm overflow-hidden px-2">
-                {report.school.head_teacher_signature_url ? (
-                  <img
-                    src={report.school.head_teacher_signature_url}
-                    alt="Head Teacher Signature"
-                    className="max-h-12 object-contain"
-                  />
-                ) : (
-                  'Head Teacher Approved'
-                )}
-              </div>
-              <p className="mt-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-700">
-                HEAD TEACHER SIGNATURE
-              </p>
-            </div>
-          </div>
+            );
+          })()}
 
           {/* Dynamic Grading Scale Footer */}
           <div className="border-t border-slate-200 pt-4 text-[11px] text-slate-600">

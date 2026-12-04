@@ -38,7 +38,7 @@ export function Modal({
       onClick={onClose}
     >
       <div
-        className={`w-full ${maxWidth} bg-white border border-slate-200 rounded-xl overflow-hidden max-h-[90vh] flex flex-col`}
+        className={`w-full ${maxWidth} bg-white border border-slate-200 rounded-xl overflow-hidden max-h-[90vh] flex flex-col shadow-xl animate-modal-enter`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-slate-200">
@@ -57,7 +57,7 @@ export function Modal({
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="px-6 py-5 overflow-y-auto">{children}</div>
+        <div className="px-6 py-5 overflow-y-auto app-scroll">{children}</div>
       </div>
     </div>
   );
@@ -92,7 +92,7 @@ export function Drawer({ open, onClose, title, subtitle, children }: DrawerProps
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl bg-white border-l border-slate-200 h-full flex flex-col"
+        className="w-full max-w-2xl bg-white border-l border-slate-200 h-full flex flex-col shadow-2xl animate-modal-enter"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4 px-6 py-5 border-b border-slate-200">
@@ -111,7 +111,7 @@ export function Drawer({ open, onClose, title, subtitle, children }: DrawerProps
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="px-6 py-5 overflow-y-auto flex-1">{children}</div>
+        <div className="px-6 py-5 overflow-y-auto flex-1 app-scroll">{children}</div>
       </div>
     </div>
   );
@@ -149,7 +149,7 @@ export function ImageZoomModal({
       aria-modal="true"
     >
       <div
-        className="w-full max-w-md bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xl flex flex-col"
+        className="w-full max-w-md bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xl flex flex-col animate-modal-enter"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-slate-50">

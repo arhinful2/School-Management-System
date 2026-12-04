@@ -187,18 +187,21 @@ export function AiAssistantView({ user, school }: { user: AuthUser; school: Scho
     });
   }
 
+  const enabledModuleCount = Object.values(school.enabled_modules || {}).filter(Boolean).length;
+  const levelsSummary = (school.educational_levels || []).join(', ') || 'All Levels';
+
   const starterPrompts = isStudentOrParent
     ? [
+        `Summarize my attendance, latest 30/70 marks, and fee balance at ${school.name}.`,
         'Build a 5-day revision schedule for my upcoming end-of-term exams.',
         'Explain how the 30% class SBA and 70% exam score grading works.',
-        'How do I book an appointment at UHS e-Health Services or request a transcript?',
-        'Help me summarize key study habits for Mathematics and Integrated Science.',
+        'How do I submit an anonymous Student Voice concern or Digital Lost & Found report?',
       ]
     : [
-        `Draft a warm Term ${school.current_term.replace('Term ', '')} reopening circular for ${school.name} parents.`,
-        'Create a structured weekly lesson & 30/70 SBA assessment plan for Basic 4 Mathematics.',
-        'Write a polite SMS and WhatsApp fee balance reminder template for guardians.',
-        'Outline practical interventions to raise daily class attendance above 96%.',
+        `Give me a full executive status report across all opened modules at ${school.name}.`,
+        'Summarize current student & staff attendance, fee arrears, payroll, and Student Voice alerts.',
+        'Which exam schedules and hall seating plans are coming up, and are there any safety alerts?',
+        `Draft a warm ${school.current_term} reopening & fee reminder notice for ${school.name} parents.`,
       ];
 
   const activePersonaMeta = availablePersonas.find((p) => p.id === persona) || availablePersonas[0];
@@ -324,7 +327,10 @@ export function AiAssistantView({ user, school }: { user: AuthUser; school: Scho
                   {activePersonaMeta.label}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  {activePersonaMeta.description} · Multi-turn memory enabled for {school.name}.
+                  {activePersonaMeta.description} · Live school-scoped context for {school.name}.
+                </p>
+                <p className="text-[11px] font-mono text-[#047857] dark:text-emerald-400 mt-1.5">
+                  {enabledModuleCount}/26 Modules Open · Levels: {levelsSummary} · Models: Fast / Balanced / Deep Analysis
                 </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full pt-2">

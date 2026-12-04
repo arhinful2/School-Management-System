@@ -30,6 +30,7 @@ import {
 } from './IdCardStudio';
 import { Drawer, ImageZoomModal, Modal } from './Modal';
 import { formatCurrency, readImageFileAsDataUrl } from '../utils/format';
+import { downloadStaffPayslipPdf } from '../utils/schoolPdf';
 
 function formatMoney(v: number): string {
   return formatCurrency(v, 'GHS', 2);
@@ -78,6 +79,7 @@ export function StaffManagementView({
     base_salary: '3200',
     status: 'Active' as TeacherStatus,
     photo_url: '',
+    signature_url: '',
   });
   const [submitting, setSubmitting] = useState(false);
 
@@ -177,6 +179,7 @@ export function StaffManagementView({
       base_salary: '3200',
       status: 'Active',
       photo_url: '',
+      signature_url: '',
     });
     setFormOpen(true);
   }
@@ -196,6 +199,7 @@ export function StaffManagementView({
       base_salary: String(t.base_salary || 3000),
       status: t.status,
       photo_url: t.photo_url || '',
+      signature_url: t.signature_url || '',
     });
     setFormOpen(true);
   }
@@ -216,6 +220,27 @@ export function StaffManagementView({
       setForm((prev) => ({ ...prev, photo_url: uploaded.url }));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Unable to upload staff photo.');
+    }
+  }
+
+  async function handleSignatureUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    try {
+      const dataUrl = await readImageFileAsDataUrl(file, 1.5 * 1024 * 1024);
+      const uploaded = await api
+        .uploadStorageAsset({
+          category: 'staff',
+          data_url: dataUrl,
+          file_name: file.name,
+        })
+        .catch(() => ({ url: dataUrl }));
+      setForm((prev) => ({ ...prev, signature_url: uploaded.url }));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to upload staff signature.');
+    } finally {
+      e.target.value = '';
     }
   }
 
@@ -263,7 +288,7 @@ export function StaffManagementView({
             />
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
             {(['All', 'Teaching', 'Non-Teaching'] as const).map((type) => (
               <button
                 key={type}
@@ -435,6 +460,49 @@ export function StaffManagementView({
                 />
               </label>
               <p className="text-[11px] text-slate-500">JPG, PNG or WebP · Max 2 MB</p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-slate-50 border border-slate-200 rounded-lg">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-28 h-12 rounded-md border border-slate-200 bg-white flex items-center justify-center px-2 shrink-0">
+                {form.signature_url ? (
+                  <img
+                    src={form.signature_url}
+                    alt="Staff signature preview"
+                    className="max-h-10 max-w-full object-contain"
+                  />
+                ) : (
+                  <span className="text-[10px] text-slate-400">No signature</span>
+                )}
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-slate-800">Official Digital Signature</p>
+                <p className="text-[11px] text-slate-500">
+                  Used on assigned receipts, payslips &amp; PDFs · PNG/JPG up to 1.5 MB
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-md cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                <span>{form.signature_url ? 'Change Signature' : 'Upload Signature'}</span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={handleSignatureUpload}
+                />
+              </label>
+              {form.signature_url && (
+                <button
+                  type="button"
+                  onClick={() => setForm((prev) => ({ ...prev, signature_url: '' }))}
+                  className="px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-md"
+                >
+                  Clear
+                </button>
+              )}
             </div>
           </div>
 
@@ -661,6 +729,18 @@ export function StaffManagementView({
                   <dd className="text-xs font-mono text-slate-900">{profileData.teacher.hire_date || '—'}</dd>
                 </div>
               </dl>
+              <div className="mt-3 p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                <span className="text-xs font-medium text-slate-600">Official Digital Signature</span>
+                {profileData.teacher.signature_url ? (
+                  <img
+                    src={profileData.teacher.signature_url}
+                    alt={`${profileData.teacher.first_name} signature`}
+                    className="h-10 max-w-[160px] object-contain bg-white border border-slate-200 rounded px-2 py-0.5"
+                  />
+                ) : (
+                  <span className="text-[11px] text-slate-400">Not uploaded yet</span>
+                )}
+              </div>
             </div>
 
             {profileData.homeroomClasses.length > 0 && (
@@ -862,10 +942,12 @@ export function PayrollView({
   isAdmin = false,
   canCreate,
   canApprove,
+  school,
 }: {
   isAdmin?: boolean;
   canCreate?: boolean;
   canApprove?: boolean;
+  school?: School | null;
 }) {
   const allowGenerate = canCreate ?? isAdmin;
   const allowPay = canApprove ?? isAdmin;
@@ -954,7 +1036,7 @@ export function PayrollView({
                   <th className="py-2.5 px-4 text-right">Deductions</th>
                   <th className="py-2.5 px-4 text-right">Net Pay</th>
                   <th className="py-2.5 px-4">Status</th>
-                  {allowPay && <th className="py-2.5 px-4 text-right">Action</th>}
+                  <th className="py-2.5 px-4 text-right">Payslip &amp; Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
@@ -998,9 +1080,18 @@ export function PayrollView({
                         </span>
                       )}
                     </td>
-                    {allowPay && (
-                      <td className="py-2.5 px-4 text-right">
-                        {rec.status !== 'Paid' && (
+                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5 justify-end">
+                        <button
+                          type="button"
+                          onClick={() => downloadStaffPayslipPdf(school, rec)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded"
+                          title="Export official staff payslip PDF with Headmaster & Payroll Officer signatures"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Payslip PDF</span>
+                        </button>
+                        {allowPay && rec.status !== 'Paid' && (
                           <button
                             type="button"
                             onClick={() => handlePay(rec.id)}
@@ -1009,8 +1100,8 @@ export function PayrollView({
                             Mark Paid
                           </button>
                         )}
-                      </td>
-                    )}
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>

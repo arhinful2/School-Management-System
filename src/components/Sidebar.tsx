@@ -87,6 +87,7 @@ export type NavSection =
   | 'notifications_log'
   | 'documents'
   | 'analytics'
+  | 'all_reports'
   | 'id_cards'
   | 'settings'
   | 'governance'
@@ -98,6 +99,7 @@ export type NavSection =
   | 'report_schedules'
   | 'matriculation_oath'
   | 'students_guide'
+  | 'student_voice'
   | 'campus_map'
   | 'ai_assistant';
 
@@ -133,8 +135,9 @@ const ALL_NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'home', label: 'Home Portal', icon: Home },
       { id: 'overview', label: 'Dashboard', icon: LayoutDashboard },
-      { id: 'ai_assistant', label: 'AI Campus Assistant', icon: Sparkles },
+      { id: 'all_reports', label: 'All Reports Hub', moduleKey: 'reports_analytics', staffOnly: true, icon: FileText },
       { id: 'analytics', label: 'Reports & Analytics', moduleKey: 'reports_analytics', icon: BarChart3 },
+      { id: 'ai_assistant', label: 'AI Campus Assistant', icon: Sparkles },
     ],
   },
   {
@@ -259,6 +262,7 @@ const ALL_NAV_GROUPS: NavGroup[] = [
       { id: 'assess_staff', label: 'Assess Lecturer', icon: Award },
       { id: 'matriculation_oath', label: 'Matriculation Oath', icon: GraduationCap },
       { id: 'students_guide', label: "Students' Guide", icon: BookOpen },
+      { id: 'student_voice', label: 'Student Voice & Safety', icon: ShieldAlert },
       { id: 'report_schedules', label: 'Report Scheduling', staffOnly: true, icon: CalendarClock },
     ],
   },
@@ -359,7 +363,7 @@ export function Sidebar({
       </div>
 
       {/* Grouped Dynamic Navigation */}
-      <nav className="flex-1 px-3 py-3 space-y-4 overflow-y-auto" aria-label="Primary navigation">
+      <nav className="flex-1 px-3 py-3 space-y-4 overflow-y-auto app-scroll" aria-label="Primary navigation">
         {navGroups.map((group) => (
           <div key={group.group} className="space-y-1">
             <p className="px-3 text-[10px] font-bold uppercase tracking-[0.14em] text-emerald-400/80">
@@ -429,11 +433,11 @@ export function Sidebar({
 
   return (
     <>
-      <aside className="hidden lg:block shrink-0">{content}</aside>
+      <aside className="hidden lg:block lg:sticky lg:top-0 lg:h-screen shrink-0">{content}</aside>
       {mobileOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden flex">
-          <div className="fixed inset-0 bg-slate-900/50" onClick={onCloseMobile} />
-          <aside className="relative z-10 h-full">{content}</aside>
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs" onClick={onCloseMobile} />
+          <aside className="relative z-10 h-full max-w-[85vw]">{content}</aside>
         </div>
       )}
     </>

@@ -1,9 +1,12 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
   Award,
+  BellRing,
+  BookOpen,
   CalendarClock,
+  Camera,
   Check,
   CheckCircle2,
   Clock,
@@ -18,12 +21,15 @@ import {
   Link2,
   Lock,
   MessageSquare,
+  PenLine,
   Plus,
   Printer,
+  QrCode,
   Receipt,
   RotateCcw,
   Search,
   Send,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   UserCheck,
@@ -31,6 +37,7 @@ import {
   Wallet,
   Zap,
 } from 'lucide-react';
+import jsQR from 'jsqr';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { api } from '../api';
@@ -58,7 +65,12 @@ import type {
   UserPreferences,
 } from '../types';
 import { downloadCsv, formatCurrency, readImageFileAsDataUrl } from '../utils/format';
-import { downloadExamSeatingPlanPdf, drawSchoolLetterhead, drawSchoolPdfFooter } from '../utils/schoolPdf';
+import {
+  downloadExamDeskStickersPdf,
+  downloadExamSeatingPlanPdf,
+  drawSchoolLetterhead,
+  drawSchoolPdfFooter,
+} from '../utils/schoolPdf';
 import { Avatar } from './Avatar';
 import { ImageZoomModal, Modal } from './Modal';
 import { downloadInvoiceReceiptPdf } from './FeesView';
@@ -1175,6 +1187,7 @@ export function ExamScheduleView({
 
   // Seating Engine State
   const [seatingPlans, setSeatingPlans] = useState<ExamSeatingPlanItem[]>([]);
+  const [students, setStudents] = useState<Student[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState<number | null>(null);
   const [loadingPlans, setLoadingPlans] = useState(false);
   const [generatingPlan, setGeneratingPlan] = useState(false);
@@ -1182,6 +1195,37 @@ export function ExamScheduleView({
   const [seatingSearch, setSeatingSearch] = useState('');
   const [seatingGradeFilter, setSeatingGradeFilter] = useState('All');
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportingStickers, setExportingStickers] = useState(false);
+  const [seatingNotice, setSeatingNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Extension: SMS/WhatsApp Seat Alerts Modal
+  const [smsModalOpen, setSmsModalOpen] = useState(false);
+  const [smsTarget, setSmsTarget] = useState<'both' | 'parents' | 'students'>('both');
+  const [sendingSms, setSendingSms] = useState(false);
+
+  // Extension: Live QR Desk Check-In Modal
+  const [qrCheckInOpen, setQrCheckInOpen] = useState(false);
+  const [qrManualInput, setQrManualInput] = useState('');
+  const [qrFeedback, setQrFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const qrVideoRef = useRef<HTMLVideoElement | null>(null);
+  const qrCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const qrStreamRef = useRef<MediaStream | null>(null);
+  const qrProcessingRef = useRef(false);
+
+  // Extension: Live Proctor Desk Logging Modal
+  const [proctorSeat, setProctorSeat] = useState<ExamSeatAssignment | null>(null);
+  const [proctorForm, setProctorForm] = useState<{
+    attendance_status: 'present' | 'absent' | 'late';
+    extra_booklets: number;
+    incident_severity: 'none' | 'minor' | 'disciplinary';
+    incident_notes: string;
+  }>({
+    attendance_status: 'present',
+    extra_booklets: 0,
+    incident_severity: 'none',
+    incident_notes: '',
+  });
+  const [savingProctor, setSavingProctor] = useState(false);
 
   // New Seating Plan Generation Form
   const [seatingForm, setSeatingForm] = useState({
@@ -1213,8 +1257,12 @@ export function ExamScheduleView({
   const loadSeatingPlans = useCallback(async () => {
     setLoadingPlans(true);
     try {
-      const list = await api.getExamSeatingPlans();
+      const [list, studentList] = await Promise.all([
+        api.getExamSeatingPlans(),
+        api.getStudents().catch(() => [] as Student[]),
+      ]);
       setSeatingPlans(list);
+      setStudents(studentList);
       if (list.length > 0) {
         setSelectedPlanId((prev) => (prev && list.some((p) => p.id === prev) ? prev : list[0].id));
       } else {
@@ -1250,10 +1298,11 @@ export function ExamScheduleView({
   async function handleGenerateSeatingPlan(e: React.FormEvent) {
     e.preventDefault();
     if (seatingForm.selectedClasses.length === 0) {
-      alert('Please select at least one class grade to assign desks.');
+      setSeatingNotice({ type: 'error', text: 'Please select at least one class grade to assign desks.' });
       return;
     }
     setGeneratingPlan(true);
+    setSeatingNotice(null);
     try {
       const res = await api.generateExamSeatingPlan({
         title: seatingForm.title,
@@ -1274,20 +1323,21 @@ export function ExamScheduleView({
         setSelectedPlanId(res.plan.id);
       }
       setSeatingModalOpen(false);
-    } catch (err: any) {
-      alert(err.message || 'Failed to generate seating plan.');
+      setSeatingNotice({ type: 'success', text: `Generated seating plan "${seatingForm.title}".` });
+    } catch (err: unknown) {
+      setSeatingNotice({ type: 'error', text: err instanceof Error ? err.message : 'Failed to generate seating plan.' });
     } finally {
       setGeneratingPlan(false);
     }
   }
 
   async function handleDeletePlan(id: number) {
-    if (!confirm('Are you sure you want to delete this exam seating plan?')) return;
     try {
       await api.deleteExamSeatingPlan(id);
+      setSeatingNotice({ type: 'success', text: 'Seating plan removed.' });
       await loadSeatingPlans();
-    } catch (err: any) {
-      alert(err.message || 'Failed to delete seating plan.');
+    } catch (err: unknown) {
+      setSeatingNotice({ type: 'error', text: err instanceof Error ? err.message : 'Failed to delete seating plan.' });
     }
   }
 
@@ -1300,11 +1350,211 @@ export function ExamScheduleView({
       await downloadExamSeatingPlanPdf(school, currentPlan);
     } catch (err) {
       console.error('Failed to export seating plan PDF', err);
-      alert('Unable to generate seating plan PDF. Please try again.');
+      setSeatingNotice({ type: 'error', text: 'Unable to generate seating plan PDF. Please try again.' });
     } finally {
       setExportingPdf(false);
     }
   }
+
+  async function handleExportQrStickersPdf() {
+    if (!currentPlan) return;
+    setExportingStickers(true);
+    try {
+      await downloadExamDeskStickersPdf(school, currentPlan, students);
+      setSeatingNotice({ type: 'success', text: 'Printable QR desk stickers PDF downloaded.' });
+    } catch (err) {
+      console.error('Failed to export QR desk stickers PDF', err);
+      setSeatingNotice({ type: 'error', text: 'Unable to generate QR desk stickers PDF.' });
+    } finally {
+      setExportingStickers(false);
+    }
+  }
+
+  async function handleBroadcastSeatAlerts() {
+    if (!currentPlan) return;
+    setSendingSms(true);
+    try {
+      const res = await api.broadcastExamSeatingAlerts(currentPlan.id, smsTarget);
+      setSmsModalOpen(false);
+      setSeatingNotice({ type: 'success', text: res.message });
+    } catch (err: unknown) {
+      setSeatingNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to queue seat alerts.',
+      });
+    } finally {
+      setSendingSms(false);
+    }
+  }
+
+  function openProctorDeskModal(seat: ExamSeatAssignment) {
+    setProctorSeat(seat);
+    setProctorForm({
+      attendance_status: seat.attendance_status || 'present',
+      extra_booklets: Number(seat.extra_booklets || 0),
+      incident_severity: seat.incident_severity || 'none',
+      incident_notes: seat.incident_notes || '',
+    });
+  }
+
+  async function handleSaveProctorSeat(e: React.FormEvent) {
+    e.preventDefault();
+    if (!currentPlan || !proctorSeat) return;
+    setSavingProctor(true);
+    try {
+      const res = await api.updateExamSeatLiveStatus(currentPlan.id, proctorSeat.desk_number, proctorForm);
+      setSeatingPlans((prev) =>
+        prev.map((p) =>
+          p.id !== currentPlan.id
+            ? p
+            : {
+                ...p,
+                assignments: p.assignments.map((a) =>
+                  a.desk_number === proctorSeat.desk_number ? { ...a, ...res.assignment } : a
+                ),
+              }
+        )
+      );
+      setProctorSeat(null);
+      setSeatingNotice({
+        type: 'success',
+        text: `Logged Desk ${proctorSeat.desk_number} (${proctorSeat.student_name}): ${proctorForm.attendance_status}.`,
+      });
+    } catch (err: unknown) {
+      setSeatingNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to update desk proctor log.',
+      });
+    } finally {
+      setSavingProctor(false);
+    }
+  }
+
+  const handleQrPayloadCheckIn = useCallback(
+    async (rawCode: string) => {
+      if (!currentPlan || qrProcessingRef.current) return;
+      const clean = rawCode.trim();
+      if (!clean) return;
+
+      // Accepts "EXAMSEAT:planId:deskNumber:studentCode", desk number ("D-01"), or student code ("STU-101")
+      let targetDesk = '';
+      if (clean.toUpperCase().startsWith('EXAMSEAT:')) {
+        const parts = clean.split(':');
+        targetDesk = parts[2] || '';
+      }
+
+      const matched = currentPlan.assignments.find(
+        (a) =>
+          (targetDesk && a.desk_number.toUpperCase() === targetDesk.toUpperCase()) ||
+          a.desk_number.toUpperCase() === clean.toUpperCase() ||
+          a.student_code.toUpperCase() === clean.toUpperCase()
+      );
+
+      if (!matched) {
+        setQrFeedback({ type: 'error', text: `No candidate or desk matching "${clean}" in ${currentPlan.room_name}.` });
+        return;
+      }
+
+      qrProcessingRef.current = true;
+      try {
+        const res = await api.updateExamSeatLiveStatus(currentPlan.id, matched.desk_number, {
+          attendance_status: 'present',
+        });
+        setSeatingPlans((prev) =>
+          prev.map((p) =>
+            p.id !== currentPlan.id
+              ? p
+              : {
+                  ...p,
+                  assignments: p.assignments.map((a) =>
+                    a.desk_number === matched.desk_number ? { ...a, ...res.assignment } : a
+                  ),
+                }
+          )
+        );
+        setQrFeedback({
+          type: 'success',
+          text: `Checked In: Desk ${matched.desk_number} · ${matched.student_name} (${matched.student_code})`,
+        });
+        setQrManualInput('');
+      } catch (err: unknown) {
+        setQrFeedback({
+          type: 'error',
+          text: err instanceof Error ? err.message : 'Check-in update failed.',
+        });
+      } finally {
+        setTimeout(() => {
+          qrProcessingRef.current = false;
+        }, 900);
+      }
+    },
+    [currentPlan]
+  );
+
+  useEffect(() => {
+    if (!qrCheckInOpen) {
+      if (qrStreamRef.current) {
+        qrStreamRef.current.getTracks().forEach((t) => t.stop());
+        qrStreamRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    let rafId = 0;
+    let lastDecode = 0;
+
+    async function initCamera() {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'environment' },
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        qrStreamRef.current = stream;
+        if (qrVideoRef.current) {
+          qrVideoRef.current.srcObject = stream;
+          await qrVideoRef.current.play();
+        }
+        const scanLoop = () => {
+          if (cancelled) return;
+          const now = Date.now();
+          if (now - lastDecode > 250 && qrVideoRef.current && qrCanvasRef.current && qrVideoRef.current.readyState >= 2) {
+            lastDecode = now;
+            const w = qrVideoRef.current.videoWidth || 320;
+            const h = qrVideoRef.current.videoHeight || 240;
+            qrCanvasRef.current.width = w;
+            qrCanvasRef.current.height = h;
+            const ctx = qrCanvasRef.current.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(qrVideoRef.current, 0, 0, w, h);
+              const imgData = ctx.getImageData(0, 0, w, h);
+              const decoded = jsQR(imgData.data, w, h, { inversionAttempts: 'dontInvert' });
+              if (decoded?.data) {
+                handleQrPayloadCheckIn(decoded.data);
+              }
+            }
+          }
+          rafId = requestAnimationFrame(scanLoop);
+        };
+        rafId = requestAnimationFrame(scanLoop);
+      } catch {
+        // Camera unavailable in desktop/headless preview; manual quick-scan remains ready
+      }
+    }
+
+    initCamera();
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+      if (qrStreamRef.current) {
+        qrStreamRef.current.getTracks().forEach((t) => t.stop());
+        qrStreamRef.current = null;
+      }
+    };
+  }, [qrCheckInOpen, handleQrPayloadCheckIn]);
 
   // Filtered candidate list for the roster table
   const filteredAssignments = (currentPlan?.assignments || []).filter((seat) => {
@@ -1391,22 +1641,53 @@ export function ExamScheduleView({
               <button
                 type="button"
                 onClick={() => setSeatingModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap shadow-sm"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap shrink-0 shadow-sm"
               >
                 <Plus className="w-4 h-4" />
                 <span>Generate Seating Plan</span>
               </button>
             )}
             {currentPlan && (
-              <button
-                type="button"
-                onClick={handleExportPdf}
-                disabled={exportingPdf}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap shadow-sm disabled:opacity-50"
-              >
-                <Printer className="w-4 h-4 text-slate-600" />
-                <span>{exportingPdf ? 'Exporting PDF...' : 'Print Proctor PDF'}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handleExportPdf}
+                  disabled={exportingPdf}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0 shadow-sm disabled:opacity-50"
+                >
+                  <Printer className="w-4 h-4 text-slate-600" />
+                  <span>{exportingPdf ? 'Exporting...' : 'Proctor Roster PDF'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportQrStickersPdf}
+                  disabled={exportingStickers}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg whitespace-nowrap shrink-0 shadow-sm disabled:opacity-50"
+                >
+                  <QrCode className="w-4 h-4 text-emerald-700" />
+                  <span>{exportingStickers ? 'Generating...' : 'QR Desk Stickers PDF'}</span>
+                </button>
+                {canCreate && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setQrCheckInOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0 shadow-sm"
+                    >
+                      <Camera className="w-4 h-4 text-slate-600" />
+                      <span>Live QR Check-In</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSmsModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0 shadow-sm"
+                    >
+                      <BellRing className="w-4 h-4 text-amber-600" />
+                      <span>Send Seat Alerts</span>
+                    </button>
+                  </>
+                )}
+              </>
             )}
           </div>
         )}
@@ -1562,46 +1843,72 @@ export function ExamScheduleView({
             </div>
           ) : (
             <div className="space-y-5">
-              {/* Plan Metadata & Metrics Cards */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {seatingNotice && (
+                <div
+                  className={`p-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 ${
+                    seatingNotice.type === 'success'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-red-50 border-red-200 text-red-900'
+                  }`}
+                >
+                  <span>{seatingNotice.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setSeatingNotice(null)}
+                    className="text-[11px] font-semibold underline shrink-0"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
+              {/* Plan Metadata & Live Proctor Telemetry Cards */}
+              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
                 <div className="bg-white p-3.5 border border-slate-200 rounded-xl">
-                  <div className="text-[11px] font-medium text-slate-500">Total Hall Desks</div>
-                  <div className="mt-1 text-xl font-bold text-slate-900">
-                    {currentPlan.rows_count * currentPlan.cols_count}
+                  <div className="text-[11px] font-medium text-slate-500">Hall Desks &amp; Seated</div>
+                  <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900">
+                    {currentPlan.assignments.length} / {currentPlan.rows_count * currentPlan.cols_count}
                   </div>
                   <div className="text-[10px] text-slate-500">
-                    {currentPlan.rows_count} rows × {currentPlan.cols_count} columns
+                    {currentPlan.rows_count} rows × {currentPlan.cols_count} cols
                   </div>
                 </div>
 
                 <div className="bg-white p-3.5 border border-slate-200 rounded-xl">
-                  <div className="text-[11px] font-medium text-slate-500">Candidates Seated</div>
-                  <div className="mt-1 text-xl font-bold text-emerald-700">
-                    {currentPlan.assignments.length}
+                  <div className="text-[11px] font-medium text-slate-500">Checked-In / Present</div>
+                  <div className="mt-1 text-xl font-bold font-mono tabular-nums text-emerald-700">
+                    {currentPlan.assignments.filter((a) => a.attendance_status === 'present' || a.attendance_status === 'late').length}
                   </div>
                   <div className="text-[10px] text-slate-500">
-                    Across {planGrades.join(', ') || 'grades'}
+                    {currentPlan.assignments.filter((a) => a.attendance_status === 'absent').length} absent ·{' '}
+                    {currentPlan.assignments.filter((a) => !a.attendance_status).length} pending
                   </div>
                 </div>
 
                 <div className="bg-white p-3.5 border border-slate-200 rounded-xl">
-                  <div className="text-[11px] font-medium text-slate-500">Anti-Cheating Strategy</div>
-                  <div className="mt-1 text-sm font-bold text-slate-800 capitalize">
-                    {currentPlan.seating_strategy === 'interleaved_grades'
-                      ? 'Interleaved Grades'
-                      : currentPlan.seating_strategy === 'checkerboard'
-                      ? '2D Checkerboard'
-                      : currentPlan.seating_strategy}
+                  <div className="text-[11px] font-medium text-slate-500">Extra Booklets Issued</div>
+                  <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900">
+                    {currentPlan.assignments.reduce((sum, a) => sum + Number(a.extra_booklets || 0), 0)}
                   </div>
-                  <div className="text-[10px] text-emerald-600 font-medium">Adjacent Separation Active</div>
+                  <div className="text-[10px] text-slate-500">Logged across hall desks</div>
                 </div>
 
                 <div className="bg-white p-3.5 border border-slate-200 rounded-xl">
-                  <div className="text-[11px] font-medium text-slate-500">Proctor &amp; Invigilation</div>
+                  <div className="text-[11px] font-medium text-slate-500">Proctor Incidents</div>
+                  <div className="mt-1 text-xl font-bold font-mono tabular-nums text-rose-700">
+                    {currentPlan.assignments.filter((a) => a.incident_severity && a.incident_severity !== 'none').length}
+                  </div>
+                  <div className="text-[10px] text-slate-500">Click any desk below to log</div>
+                </div>
+
+                <div className="bg-white p-3.5 border border-slate-200 rounded-xl col-span-2 lg:col-span-1">
+                  <div className="text-[11px] font-medium text-slate-500">Proctor &amp; Strategy</div>
                   <div className="mt-1 text-xs font-bold text-slate-800 truncate" title={currentPlan.invigilator}>
-                    {currentPlan.invigilator || 'Unassigned'}
+                    {currentPlan.invigilator || 'Staff Invigilator'}
                   </div>
-                  <div className="text-[10px] text-slate-500">Signature roster prepared</div>
+                  <div className="text-[10px] text-emerald-700 font-medium capitalize">
+                    {currentPlan.seating_strategy.replace(/_/g, ' ')}
+                  </div>
                 </div>
               </div>
 
@@ -1629,16 +1936,16 @@ export function ExamScheduleView({
                   <div>
                     <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                       <LayoutGrid className="w-4 h-4 text-emerald-700" />
-                      <span>Hall Desk Layout Visualization</span>
+                      <span>Interactive Hall Desk Floor Plan &amp; Proctor Console</span>
                     </h4>
                     <p className="text-xs text-slate-500">
-                      Interactive birds-eye view of candidates at assigned desks ({currentPlan.room_name})
+                      Tap any candidate desk on tablet/mobile to mark Present/Absent, issue extra booklets, or log an exam incident.
                     </p>
                   </div>
 
                   {/* Legend */}
                   <div className="flex items-center gap-2 flex-wrap text-[11px]">
-                    <span className="font-semibold text-slate-600">Cohort Legend:</span>
+                    <span className="font-semibold text-slate-600">Cohorts:</span>
                     {planGrades.map((grade) => (
                       <span
                         key={grade}
@@ -1660,7 +1967,7 @@ export function ExamScheduleView({
                   <div
                     className="grid gap-3 min-w-[620px]"
                     style={{
-                      gridTemplateColumns: `repeat(${currentPlan.cols_count}, minmax(130px, 1fr))`,
+                      gridTemplateColumns: `repeat(${currentPlan.cols_count}, minmax(135px, 1fr))`,
                     }}
                   >
                     {Array.from({ length: currentPlan.rows_count }).flatMap((_, rIndex) => {
@@ -1672,14 +1979,39 @@ export function ExamScheduleView({
                           (a) => a.row === rowNum && a.col === colNum
                         );
 
+                        const hasDisciplinary = assignment?.incident_severity === 'disciplinary';
+                        const isAbsent = assignment?.attendance_status === 'absent';
+                        const isPresent = assignment?.attendance_status === 'present' || assignment?.attendance_status === 'late';
+
                         return (
                           <div
                             key={`desk-${rowNum}-${colNum}`}
-                            className={`p-2.5 rounded-xl border transition-all text-left relative flex flex-col justify-between min-h-[110px] ${
+                            onClick={() => {
+                              if (assignment && canCreate) {
+                                openProctorDeskModal(assignment);
+                              }
+                            }}
+                            role={assignment && canCreate ? 'button' : undefined}
+                            tabIndex={assignment && canCreate ? 0 : undefined}
+                            onKeyDown={(e) => {
+                              if ((e.key === 'Enter' || e.key === ' ') && assignment && canCreate) {
+                                e.preventDefault();
+                                openProctorDeskModal(assignment);
+                              }
+                            }}
+                            className={`p-2.5 rounded-xl border transition-all text-left relative flex flex-col justify-between min-h-[118px] ${
                               assignment
-                                ? assignment.has_conflict
-                                  ? 'bg-amber-50/70 border-amber-300 shadow-sm'
-                                  : 'bg-slate-50/80 border-slate-200 hover:border-emerald-500 hover:shadow-md'
+                                ? `${canCreate ? 'cursor-pointer hover:border-emerald-600 hover:shadow-md' : ''} ${
+                                    hasDisciplinary
+                                      ? 'bg-rose-50 border-rose-300 shadow-sm'
+                                      : isAbsent
+                                      ? 'bg-slate-100 border-slate-300 opacity-80'
+                                      : assignment.has_conflict
+                                      ? 'bg-amber-50/70 border-amber-300 shadow-sm'
+                                      : isPresent
+                                      ? 'bg-emerald-50/60 border-emerald-300'
+                                      : 'bg-slate-50/80 border-slate-200'
+                                  }`
                                 : 'bg-slate-50/30 border-dashed border-slate-200 text-slate-400'
                             }`}
                           >
@@ -1688,9 +2020,23 @@ export function ExamScheduleView({
                               <span className="font-bold text-slate-700 bg-white px-1.5 py-0.5 rounded border border-slate-200">
                                 {assignment?.desk_number || deskNum}
                               </span>
-                              <span className="text-slate-400">
-                                R{rowNum} C{colNum}
-                              </span>
+                              {assignment?.attendance_status ? (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded font-sans font-semibold text-[9px] uppercase ${
+                                    assignment.attendance_status === 'present'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : assignment.attendance_status === 'late'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-rose-100 text-rose-800'
+                                  }`}
+                                >
+                                  {assignment.attendance_status}
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">
+                                  R{rowNum} C{colNum}
+                                </span>
+                              )}
                             </div>
 
                             {/* Candidate Content */}
@@ -1702,7 +2048,7 @@ export function ExamScheduleView({
                                 <div className="font-mono text-[10px] text-slate-500 font-medium">
                                   {assignment.student_code}
                                 </div>
-                                <div className="pt-1">
+                                <div className="pt-1 flex items-center justify-between gap-1 flex-wrap">
                                   <span
                                     className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold border ${getGradeBadgeClass(
                                       assignment.grade_level
@@ -1710,8 +2056,19 @@ export function ExamScheduleView({
                                   >
                                     {assignment.grade_level}
                                   </span>
+                                  {(assignment.extra_booklets || 0) > 0 && (
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-800 text-white text-[9px] font-mono">
+                                      <BookOpen className="w-2.5 h-2.5" />+{assignment.extra_booklets}
+                                    </span>
+                                  )}
                                 </div>
-                                {assignment.has_conflict && (
+                                {assignment.incident_severity && assignment.incident_severity !== 'none' && (
+                                  <div className="text-[9px] text-rose-700 font-semibold flex items-center gap-1 mt-1">
+                                    <ShieldAlert className="w-2.5 h-2.5 shrink-0" />
+                                    <span className="truncate">{assignment.incident_notes || assignment.incident_severity}</span>
+                                  </div>
+                                )}
+                                {assignment.has_conflict && (!assignment.incident_severity || assignment.incident_severity === 'none') && (
                                   <div className="text-[9px] text-amber-700 font-semibold flex items-center gap-1 mt-1">
                                     <AlertTriangle className="w-2.5 h-2.5" />
                                     <span>Adjacent same grade</span>
@@ -2163,6 +2520,235 @@ export function ExamScheduleView({
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* MODAL 3: BROADCAST SEAT ASSIGNMENT ALERTS */}
+      <Modal
+        open={smsModalOpen}
+        onClose={() => setSmsModalOpen(false)}
+        title="Dispatch Exam Seat Assignment Alerts (SMS / WhatsApp)"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-slate-600 leading-relaxed">
+            Queue personalized desk assignment notices for <span className="font-semibold text-slate-900">{currentPlan?.title}</span> ({currentPlan?.room_name} on {currentPlan?.exam_date}) including exact Desk Number, Room Venue, and arrival instructions.
+          </p>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">Alert Recipients</label>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'both', label: 'Parents & Students' },
+                  { id: 'parents', label: 'Parents Only' },
+                  { id: 'students', label: 'Students Only' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setSmsTarget(opt.id)}
+                  className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                    smsTarget === opt.id
+                      ? 'bg-[#047857] text-white border-[#047857]'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+            <button
+              type="button"
+              onClick={() => setSmsModalOpen(false)}
+              className="px-4 py-2 text-xs text-slate-700 hover:bg-slate-100 rounded-lg"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleBroadcastSeatAlerts}
+              disabled={sendingSms}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg shadow-sm disabled:opacity-50"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>{sendingSms ? 'Queueing Alerts...' : 'Send Seat Alerts Now'}</span>
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* MODAL 4: LIVE PROCTOR QR DESK CHECK-IN */}
+      <Modal
+        open={qrCheckInOpen}
+        onClose={() => setQrCheckInOpen(false)}
+        title={`Live Hall QR Check-In · ${currentPlan?.room_name || ''}`}
+      >
+        <div className="space-y-4">
+          <div className="rounded-xl overflow-hidden bg-slate-900 aspect-video relative flex items-center justify-center">
+            <video ref={qrVideoRef} className="w-full h-full object-cover" muted playsInline />
+            <canvas ref={qrCanvasRef} className="hidden" />
+            <div className="absolute bottom-2 left-2 right-2 bg-slate-950/75 text-white text-[11px] px-3 py-1.5 rounded-lg text-center">
+              Hold a Desk Tag QR code in front of the camera or enter Desk # / Student ID below
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleQrPayloadCheckIn(qrManualInput);
+            }}
+            className="flex gap-2"
+          >
+            <input
+              type="text"
+              value={qrManualInput}
+              onChange={(e) => setQrManualInput(e.target.value)}
+              placeholder="Scan or type Desk # (e.g. D-01) or Student Code..."
+              className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg font-mono"
+            />
+            <button
+              type="submit"
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap shrink-0"
+            >
+              Check In
+            </button>
+          </form>
+
+          {qrFeedback && (
+            <div
+              className={`p-3 rounded-lg text-xs font-semibold border ${
+                qrFeedback.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-red-50 border-red-200 text-red-900'
+              }`}
+            >
+              {qrFeedback.text}
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      {/* MODAL 5: PROCTOR DESK INCIDENT & ATTENDANCE LOGGER */}
+      <Modal
+        open={proctorSeat !== null}
+        onClose={() => setProctorSeat(null)}
+        title={proctorSeat ? `Proctor Desk Log · ${proctorSeat.desk_number} (${proctorSeat.student_name})` : 'Proctor Log'}
+      >
+        {proctorSeat && (
+          <form onSubmit={handleSaveProctorSeat} className="space-y-4">
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs flex items-center justify-between">
+              <div>
+                <div className="font-bold text-slate-900">{proctorSeat.student_name}</div>
+                <div className="font-mono text-slate-500">
+                  {proctorSeat.student_code} · {proctorSeat.grade_level}
+                </div>
+              </div>
+              <span className="px-2.5 py-1 rounded bg-slate-900 text-white font-mono font-bold">
+                {proctorSeat.desk_number}
+              </span>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">Candidate Hall Attendance</label>
+              <div className="grid grid-cols-3 gap-2">
+                {(['present', 'late', 'absent'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setProctorForm({ ...proctorForm, attendance_status: st })}
+                    className={`py-2.5 px-3 text-xs font-semibold rounded-lg border capitalize transition-colors ${
+                      proctorForm.attendance_status === st
+                        ? st === 'present'
+                          ? 'bg-[#047857] text-white border-[#047857]'
+                          : st === 'late'
+                          ? 'bg-amber-600 text-white border-amber-600'
+                          : 'bg-rose-700 text-white border-rose-700'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">Extra Answer Booklets Issued</label>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setProctorForm({ ...proctorForm, extra_booklets: Math.max(0, proctorForm.extra_booklets - 1) })
+                    }
+                    className="w-9 h-9 rounded-lg border border-slate-200 bg-white font-bold text-slate-700 hover:bg-slate-50"
+                  >
+                    -
+                  </button>
+                  <span className="w-12 text-center font-mono text-base font-bold text-slate-900">
+                    {proctorForm.extra_booklets}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setProctorForm({ ...proctorForm, extra_booklets: Math.min(20, proctorForm.extra_booklets + 1) })
+                    }
+                    className="w-9 h-9 rounded-lg border border-slate-200 bg-white font-bold text-slate-700 hover:bg-slate-50"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">Incident / Irregularity Level</label>
+                <select
+                  value={proctorForm.incident_severity}
+                  onChange={(e) =>
+                    setProctorForm({
+                      ...proctorForm,
+                      incident_severity: e.target.value as 'none' | 'minor' | 'disciplinary',
+                    })
+                  }
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+                >
+                  <option value="none">No Incident (Clear)</option>
+                  <option value="minor">Minor Notice (Toilet / Stationery)</option>
+                  <option value="disciplinary">Disciplinary Incident Log</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Proctor Remarks &amp; Notes</label>
+              <textarea
+                rows={2}
+                value={proctorForm.incident_notes}
+                onChange={(e) => setProctorForm({ ...proctorForm, incident_notes: e.target.value })}
+                placeholder="Optional note on booklet serial numbers, toilet exit times, or malpractice warning..."
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setProctorSeat(null)}
+                className="px-4 py-2 text-xs text-slate-700 hover:bg-slate-100 rounded-lg"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingProctor}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg shadow-sm disabled:opacity-50"
+              >
+                {savingProctor ? 'Saving...' : 'Save Proctor Log'}
+              </button>
+            </div>
+          </form>
+        )}
       </Modal>
     </div>
   );
@@ -2845,7 +3431,9 @@ export function UserProfileView({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [saving, setSaving] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [uploadingSig, setUploadingSig] = useState(false);
   const [photoMessage, setPhotoMessage] = useState<string | null>(null);
+  const [sigMessage, setSigMessage] = useState<string | null>(null);
   const [prefMessage, setPrefMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -2885,6 +3473,53 @@ export function UserProfileView({
     } finally {
       setUploadingPhoto(false);
       e.target.value = '';
+    }
+  }
+
+  async function handleSignatureUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingSig(true);
+    setError(null);
+    setSigMessage(null);
+    try {
+      const dataUrl = await readImageFileAsDataUrl(file, 1.5 * 1024 * 1024);
+      const uploaded = await api
+        .uploadStorageAsset({
+          category: 'staff',
+          data_url: dataUrl,
+          file_name: file.name,
+        })
+        .catch(() => ({ url: dataUrl }));
+      const res = await api.updateProfile({
+        full_name: user.fullName,
+        signature_url: uploaded.url,
+      });
+      onUserUpdated?.(res.user, res.school);
+      setSigMessage('Official document signature saved and synced across assigned school PDFs.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to upload signature image.');
+    } finally {
+      setUploadingSig(false);
+      e.target.value = '';
+    }
+  }
+
+  async function handleClearSignature() {
+    setUploadingSig(true);
+    setError(null);
+    setSigMessage(null);
+    try {
+      const res = await api.updateProfile({
+        full_name: user.fullName,
+        signature_url: '',
+      });
+      onUserUpdated?.(res.user, res.school);
+      setSigMessage('Personal signature cleared.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to clear signature.');
+    } finally {
+      setUploadingSig(false);
     }
   }
 
@@ -3223,6 +3858,67 @@ export function UserProfileView({
                       : ' · Strict tenant guard'}
                   </p>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {(user.role === 'admin' || user.role === 'staff') && (
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <PenLine className="w-4 h-4 text-[#047857] dark:text-emerald-400" />
+                  <div>
+                    <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                      Official Document Signature
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Used automatically beside the Headmaster/Principal on receipts, report cards, payslips &amp; operational PDFs matched to your role ({user.roleName || user.role}).
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-md transition-colors">
+                    <span>{uploadingSig ? 'Saving...' : user.signature_url ? 'Replace Signature' : 'Upload Signature'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={handleSignatureUpload}
+                      disabled={uploadingSig}
+                      className="hidden"
+                    />
+                  </label>
+                  {user.signature_url && (
+                    <button
+                      type="button"
+                      onClick={handleClearSignature}
+                      disabled={uploadingSig}
+                      className="px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-md"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {sigMessage && (
+                <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-[#047857] dark:text-emerald-300 text-xs px-3 py-2 rounded-lg flex items-center gap-1.5">
+                  <Check className="w-4 h-4 shrink-0" />
+                  <span>{sigMessage}</span>
+                </div>
+              )}
+
+              <div className="h-20 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 flex items-center justify-center p-2">
+                {user.signature_url ? (
+                  <img
+                    src={user.signature_url}
+                    alt={`${user.fullName} digital signature`}
+                    className="max-h-16 max-w-full object-contain"
+                  />
+                ) : (
+                  <p className="text-xs text-slate-400">
+                    No personal digital signature uploaded yet · Upload a transparent PNG or scan (max 1.5 MB)
+                  </p>
+                )}
               </div>
             </div>
           )}

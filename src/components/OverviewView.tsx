@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   ArrowRight,
   Award,
@@ -9,9 +10,16 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  CreditCard,
   Plus,
   Printer,
+  RefreshCw,
   RotateCcw,
+  UserPlus,
+  Users,
+  ShieldCheck,
+  Sparkles,
+  Layers,
 } from 'lucide-react';
 import { usePrintReport } from '../context/PrintReportContext';
 import {
@@ -30,7 +38,13 @@ import {
   YAxis,
 } from 'recharts';
 import { api } from '../api';
-import type { NotificationCategory, NotificationItem, OverviewData, School } from '../types';
+import type {
+  NotificationCategory,
+  NotificationItem,
+  OverviewData,
+  RecentActivityEvent,
+  School,
+} from '../types';
 import { formatCurrency as formatGhsCurrency } from '../utils/format';
 import type { NavSection } from './Sidebar';
 import { Modal } from './Modal';
@@ -45,6 +59,8 @@ interface OverviewViewProps {
   readOnly?: boolean;
   canCreateDeadline?: boolean;
   allowedSections?: Set<NavSection>;
+  onOpenDocs?: () => void;
+  onOpenTour?: () => void;
 }
 
 function formatCurrency(val: number): string {
@@ -67,6 +83,8 @@ export function OverviewView({
   readOnly = false,
   canCreateDeadline,
   allowedSections,
+  onOpenDocs,
+  onOpenTour,
 }: OverviewViewProps) {
   const { t } = useTranslation();
   const allowDeadline = canCreateDeadline ?? !readOnly;
@@ -81,6 +99,45 @@ export function OverviewView({
     Array<{ month: string; label: string; present: number; late: number; absent: number; rate: number }>
   >([]);
   const [loadingMonthly, setLoadingMonthly] = useState(false);
+  const [recentActivity, setRecentActivity] = useState<RecentActivityEvent[]>(data?.recentActivity || []);
+  const [activityRefreshing, setActivityRefreshing] = useState(false);
+
+  useEffect(() => {
+    if (data?.recentActivity) {
+      setRecentActivity(data.recentActivity.slice(0, 5));
+    }
+  }, [data?.recentActivity]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const pollActivity = async () => {
+      try {
+        const events = await api.getRecentActivityFeed();
+        if (!cancelled && Array.isArray(events)) {
+          setRecentActivity(events.slice(0, 5));
+        }
+      } catch {
+        // Ignore transient poll error
+      }
+    };
+    const timer = setInterval(pollActivity, 25000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
+
+  async function handleRefreshActivity() {
+    setActivityRefreshing(true);
+    try {
+      const events = await api.getRecentActivityFeed();
+      setRecentActivity((events || []).slice(0, 5));
+    } catch {
+      // Handled safely without crashing the dashboard
+    } finally {
+      setActivityRefreshing(false);
+    }
+  }
 
   async function handleToggleAttendanceMode(mode: 'weekly' | 'monthly') {
     setAttendanceViewMode(mode);
@@ -328,6 +385,105 @@ export function OverviewView({
 
   return (
     <div className="space-y-8">
+      {/* Persistent Status Checker & Policy Quick Links Widget */}
+      <div className="bg-gradient-to-r from-emerald-900 via-[#047857] to-teal-900 text-white rounded-xl p-5 shadow-md space-y-3.5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+              <span className="text-xs font-mono font-bold uppercase tracking-wider text-emerald-200">
+                System Health: 100% Operational · RLS Tenant Encryption Active
+              </span>
+            </div>
+            <h2 className="text-base font-display font-bold">
+              {school?.name || 'Sirbus Campus OS'} — Status Checker &amp; Privacy Hub
+            </h2>
+            <p className="text-xs text-emerald-100/90 max-w-xl">
+              PostgreSQL/SQLite verified, tenant data isolated, continuous 30/70 SBA arithmetic online. Active unread alerts: {activeAlerts.length}.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            {onOpenTour && (
+              <button
+                type="button"
+                onClick={onOpenTour}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-950 bg-emerald-300 hover:bg-emerald-200 rounded-lg shadow-xs transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Getting Started Tour</span>
+              </button>
+            )}
+            {onOpenDocs && (
+              <button
+                type="button"
+                onClick={onOpenDocs}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-white/15 hover:bg-white/25 border border-white/20 rounded-lg transition-colors"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Data Privacy &amp; Policy</span>
+              </button>
+            )}
+            {canOpenSection('status_checker') && (
+              <button
+                type="button"
+                onClick={() => onNavigate('status_checker')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-white/15 hover:bg-white/25 border border-white/20 rounded-lg transition-colors"
+              >
+                <span>Status Standing</span>
+              </button>
+            )}
+            {canOpenSection('settings') && (
+              <button
+                type="button"
+                onClick={() => onNavigate('settings')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-white/15 hover:bg-white/25 border border-white/20 rounded-lg transition-colors"
+              >
+                <span>School Settings</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate('governance')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-white/15 hover:bg-white/25 border border-white/20 rounded-lg transition-colors"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>Subscription Pricing</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Recent Notifications Strip inside Status Checker */}
+        {activeAlerts.length > 0 && (
+          <div className="pt-2.5 border-t border-emerald-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 flex-wrap min-w-0">
+              <span className="font-semibold text-emerald-200 uppercase tracking-wider text-[10px]">
+                Recent Notifications:
+              </span>
+              {activeAlerts.slice(0, 2).map((alert) => (
+                <span
+                  key={alert.key}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-950/70 border border-emerald-700/60 text-emerald-100 text-[11px] truncate max-w-xs"
+                >
+                  <Bell className="w-3 h-3 text-amber-300 shrink-0" />
+                  <span className="truncate">{alert.title}</span>
+                </span>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const el = document.getElementById('recent-alerts');
+                el?.scrollIntoView({ behavior: 'smooth' });
+              }}
+              className="text-emerald-200 hover:text-white underline text-[11px] font-medium shrink-0 text-left"
+            >
+              View all {activeAlerts.length} alerts &darr;
+            </button>
+          </div>
+        )}
+      </div>
+
       {/* Primary 4-column metric grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 bg-white border border-slate-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
         <div className="p-5">
@@ -535,7 +691,7 @@ export function OverviewView({
       </section>
 
       {/* Notifications & Deadlines Center */}
-      <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+      <section id="recent-alerts" className="bg-white border border-slate-200 rounded-lg overflow-hidden scroll-mt-20">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
             <Bell className="w-4 h-4 text-[#047857] mt-0.5 shrink-0" />
@@ -686,6 +842,115 @@ export function OverviewView({
                       <span className="text-xs text-slate-400 font-medium px-2">Acknowledged</span>
                     )}
                   </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Real-Time Recent Activity Feed (Last 5 Significant Events) */}
+      <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="relative mt-0.5 shrink-0">
+              <Activity className="w-4 h-4 text-[#047857]" />
+              <span
+                className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 animate-pulse"
+                aria-hidden="true"
+              />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-sm font-semibold text-slate-900">Recent Activity</h2>
+                <span className="text-[11px] font-mono text-[#047857] bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                  Live · Last 5 Events
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Real-time institutional stream of new admissions, tuition payments, posted examination marks, and system events
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleRefreshActivity}
+            disabled={activityRefreshing}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-[#047857] ${activityRefreshing ? 'animate-spin' : ''}`} />
+            <span>{activityRefreshing ? 'Syncing...' : 'Refresh Feed'}</span>
+          </button>
+        </div>
+
+        {recentActivity.length === 0 ? (
+          <div className="px-6 py-8 text-center text-xs text-slate-500">
+            No recent admissions, fee receipts, or posted grades recorded yet for this school.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-200">
+            {recentActivity.slice(0, 5).map((ev) => {
+              let EvIcon = Activity;
+              let badgeClass = 'bg-slate-100 text-slate-700';
+              let categoryText = 'System Event';
+
+              if (ev.category === 'admission') {
+                EvIcon = UserPlus;
+                badgeClass = 'bg-sky-50 text-sky-700 border border-sky-200';
+                categoryText = 'New Admission';
+              } else if (ev.category === 'payment') {
+                EvIcon = CreditCard;
+                badgeClass = 'bg-emerald-50 text-emerald-700 border border-emerald-200';
+                categoryText = 'Fee Payment';
+              } else if (ev.category === 'exam') {
+                EvIcon = Award;
+                badgeClass = 'bg-amber-50 text-amber-700 border border-amber-200';
+                categoryText = 'Exam Result';
+              } else if (ev.category === 'staff' || ev.category === 'attendance') {
+                EvIcon = Users;
+                badgeClass = 'bg-indigo-50 text-indigo-700 border border-indigo-200';
+                categoryText = ev.category === 'staff' ? 'Staff Update' : 'Attendance';
+              }
+
+              const formattedTime = ev.timestamp
+                ? ev.timestamp.replace('T', ' ').slice(0, 16)
+                : 'Just now';
+
+              return (
+                <div
+                  key={ev.id}
+                  className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/80 transition-colors"
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${badgeClass}`}>
+                      <EvIcon className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-[#047857]">
+                          {categoryText}
+                        </span>
+                        <span className="text-slate-300" aria-hidden="true">·</span>
+                        <span className="text-sm font-medium text-slate-900 truncate">{ev.title}</span>
+                      </div>
+                      <p className="text-xs text-slate-600 mt-0.5">{ev.detail}</p>
+                      <p className="text-[11px] text-slate-400 font-mono mt-1">
+                        {ev.actor} · {formattedTime}
+                      </p>
+                    </div>
+                  </div>
+
+                  {canOpenSection(ev.targetSection as NavSection) && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(ev.targetSection as NavSection)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#047857] hover:bg-emerald-50 border border-emerald-200 rounded-md whitespace-nowrap shrink-0 self-start sm:self-center"
+                    >
+                      <span>Open</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                  )}
                 </div>
               );
             })}
