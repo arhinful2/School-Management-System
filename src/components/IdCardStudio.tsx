@@ -1004,7 +1004,7 @@ export function IdCardStudioView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
             <button
               type="button"
               onClick={() => setTargetType('student')}

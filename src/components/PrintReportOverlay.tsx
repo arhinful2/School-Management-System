@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { usePrintReport, type PrintReportPayload } from '../context/PrintReportContext';
+import { usePrintReport } from '../context/PrintReportContext';
+import { drawSchoolLetterhead, drawSchoolPdfFooter, resolveImageForPdf } from '../utils/schoolPdf';
 
 export function PrintReportOverlay() {
   const { isOpen, payload, closePrintReport } = usePrintReport();
@@ -46,8 +47,12 @@ export function PrintReportOverlay() {
 
   if (!isOpen || !payload) return null;
 
-  const schoolName = payload.schoolName || 'Apex Academy';
-  const schoolDistrict = payload.schoolDistrict || 'Greater Accra Region, Ghana';
+  const schoolName = payload.schoolName || 'School Management System';
+  const schoolDistrict = payload.schoolDistrict || 'Ghana';
+  const schoolAddress = payload.schoolAddress || '';
+  const schoolPhone = payload.schoolPhone || '';
+  const schoolEmail = payload.schoolEmail || '';
+  const schoolLogoUrl = payload.schoolLogoUrl || '';
   const schoolMotto = payload.schoolMotto || 'Knowledge, Integrity, Excellence';
   const academicYear = payload.academicYear || '2025/2026 Academic Session';
   const term = payload.term || 'Term 3';
@@ -70,33 +75,19 @@ export function PrintReportOverlay() {
       iframe.style.border = '0';
       document.body.appendChild(iframe);
 
-      const printContent = document.getElementById('print-document-root')?.innerHTML || '';
+      const printRoot = document.getElementById('print-document-root');
       const doc = iframe.contentDocument || iframe.contentWindow?.document;
+      const safeTitle = `${payload.title} - ${schoolName}`
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
 
-      if (doc) {
+      if (doc && printRoot) {
         doc.open();
-        doc.write(`
-          <!DOCTYPE html>
-          <html>
-            <head>
-              <title>${payload.title} - ${schoolName}</title>
-              <style>
-                @page { size: A4 ${orientation}; margin: 12mm; }
-                * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-                body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 0; background: #fff; color: #0f172a; font-size: 11px; }
-                table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-                th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
-                th { background-color: ${colorMode === 'color' ? '#047857' : '#334155'}; color: #fff; font-weight: 700; }
-                .kpi-box { border: 1px solid #cbd5e1; padding: 10px; border-radius: 6px; background: #f8fafc; }
-                .no-break { page-break-inside: avoid; }
-              </style>
-            </head>
-            <body>
-              ${printContent}
-            </body>
-          </html>
-        `);
+        doc.write(`<!DOCTYPE html><html><head><title>${safeTitle}</title><style>@page { size: A4 ${orientation === 'landscape' ? 'landscape' : 'portrait'}; margin: 12mm; } * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; } body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 0; background: #fff; color: #0f172a; font-size: 11px; } table { width: 100%; border-collapse: collapse; margin-top: 10px; } th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; } th { background-color: ${colorMode === 'color' ? '#047857' : '#334155'}; color: #fff; font-weight: 700; } .kpi-box { border: 1px solid #cbd5e1; padding: 10px; border-radius: 6px; background: #f8fafc; } .no-break { page-break-inside: avoid; }</style></head><body></body></html>`);
         doc.close();
+        const cloned = doc.importNode(printRoot, true);
+        doc.body.appendChild(cloned);
 
         setTimeout(() => {
           try {
@@ -145,50 +136,28 @@ export function PrintReportOverlay() {
       const primaryRgb: [number, number, number] = colorMode === 'color' ? [4, 120, 87] : [30, 41, 59];
       const accentRgb: [number, number, number] = colorMode === 'color' ? [16, 185, 129] : [71, 85, 105];
 
-      // Top Header Banner
-      doc.setFillColor(...primaryRgb);
-      doc.rect(margin, currentY, pageWidth - margin * 2, 4, 'F');
-      currentY += 16;
-
-      // School Crest & Header
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(14);
-      doc.setTextColor(...primaryRgb);
-      doc.text(schoolName.toUpperCase(), margin, currentY);
-
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(9);
-      doc.setTextColor(100, 116, 139);
-      doc.text(`${schoolDistrict} · ${academicYear} (${term})`, margin, currentY + 12);
-      doc.text(`Official Document Ref: ${referenceCode} · Generated: ${dateStr}`, margin, currentY + 23);
-
-      doc.setFont('helvetica', 'italic');
-      doc.setFontSize(8);
-      doc.setTextColor(148, 163, 184);
-      doc.text(`Motto: "${schoolMotto}"`, pageWidth - margin, currentY + 12, { align: 'right' });
-      doc.text('POSTGRESQL RLS ENFORCED', pageWidth - margin, currentY + 23, { align: 'right' });
-
-      currentY += 36;
-      doc.setDrawColor(226, 232, 240);
-      doc.setLineWidth(1);
-      doc.line(margin, currentY, pageWidth - margin, currentY);
-      currentY += 16;
-
-      // Report Title
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(13);
-      doc.setTextColor(15, 23, 42);
-      doc.text(payload.title.toUpperCase(), margin, currentY);
-
-      if (payload.subtitle) {
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(9);
-        doc.setTextColor(71, 85, 105);
-        doc.text(payload.subtitle, margin, currentY + 12);
-        currentY += 24;
-      } else {
-        currentY += 16;
-      }
+      // Official School Letterhead with Logo / Crest & Full School Details
+      currentY = await drawSchoolLetterhead(
+        doc,
+        {
+          name: schoolName,
+          district: schoolDistrict,
+          address: schoolAddress || schoolDistrict,
+          phone: schoolPhone,
+          email: schoolEmail,
+          motto: schoolMotto,
+          academic_year: academicYear,
+          current_term: term,
+          crest_url: schoolLogoUrl,
+          logo_url: schoolLogoUrl,
+        },
+        {
+          title: payload.title,
+          subtitle: payload.subtitle,
+          referenceCode,
+          rightNote: `Ref: ${referenceCode} · ${dateStr}`,
+        }
+      );
 
       // Executive KPIs
       if (showKpis && payload.kpis && payload.kpis.length > 0) {
@@ -333,21 +302,7 @@ export function PrintReportOverlay() {
           alternateRowStyles: {
             fillColor: [248, 250, 252],
           },
-          margin: { left: margin, right: margin },
-          didDrawPage: (data) => {
-            // Footer on every page
-            doc.setFont('helvetica', 'normal');
-            doc.setFontSize(7.5);
-            doc.setTextColor(148, 163, 184);
-            doc.text(
-              `${schoolName} ERP System · Page ${doc.getNumberOfPages()} · Confidential Document`,
-              margin,
-              pageHeight - 20
-            );
-            doc.text(`Verification Ref: ${referenceCode}`, pageWidth - margin, pageHeight - 20, {
-              align: 'right',
-            });
-          },
+          margin: { left: margin, right: margin, bottom: 48 },
         });
 
         // Update currentY after table
@@ -395,8 +350,19 @@ export function PrintReportOverlay() {
           doc.text(sig.name, sigX + sigWidth / 2, currentY + 44, { align: 'center' });
         });
 
+        // Official Head Signature image if configured
+        const headSig = await resolveImageForPdf(payload.headSignatureUrl);
+        if (headSig) {
+          try {
+            const headSigX = margin + 2 * (sigWidth + 20) + sigWidth / 2 - 36;
+            doc.addImage(headSig.dataUrl, headSig.format, headSigX, currentY + 2, 72, 20);
+          } catch {
+            // ignore optional signature image failure
+          }
+        }
+
         // Official Seal Circle Stamp
-        const sealX = pageWidth - margin - 50;
+        const sealX = pageWidth - margin - 36;
         const sealY = currentY + 22;
         doc.setDrawColor(...accentRgb);
         doc.setLineWidth(1.5);
@@ -405,11 +371,23 @@ export function PrintReportOverlay() {
         doc.setFontSize(5.5);
         doc.setTextColor(...primaryRgb);
         doc.text('OFFICIAL SEAL', sealX, sealY - 4, { align: 'center' });
-        doc.text('VERIFIED RLS', sealX, sealY + 4, { align: 'center' });
-        doc.text('APEX ACADEMY', sealX, sealY + 11, { align: 'center' });
+        doc.text('VERIFIED', sealX, sealY + 3, { align: 'center' });
+        doc.text(schoolName.slice(0, 16).toUpperCase(), sealX, sealY + 10, { align: 'center' });
 
         currentY += 56;
       }
+
+      drawSchoolPdfFooter(
+        doc,
+        {
+          name: schoolName,
+          district: schoolDistrict,
+          address: schoolAddress,
+          phone: schoolPhone,
+          email: schoolEmail,
+        },
+        referenceCode
+      );
 
       // Trigger direct PDF blob download
       const safeFileName = `${payload.title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${referenceCode}.pdf`;
@@ -680,15 +658,28 @@ export function PrintReportOverlay() {
             />
 
             {/* School Letterhead */}
-            <div className="flex items-start justify-between gap-4 pb-3 border-b border-slate-200">
+            <div className="flex items-start justify-between gap-4 pb-3 border-b-2 border-slate-300">
               <div className="flex items-center gap-3.5">
-                <div
-                  className={`w-12 h-12 rounded-xl flex items-center justify-center font-display font-extrabold text-white text-lg shrink-0 shadow-sm ${
-                    colorMode === 'color' ? 'bg-[#047857]' : 'bg-slate-900'
-                  }`}
-                >
-                  {schoolName.slice(0, 2).toUpperCase()}
-                </div>
+                {schoolLogoUrl ? (
+                  <img
+                    src={schoolLogoUrl}
+                    alt={`${schoolName} crest`}
+                    className="w-14 h-14 rounded-full object-contain border border-slate-200 bg-white p-0.5 shrink-0 shadow-xs"
+                  />
+                ) : (
+                  <div
+                    className={`w-14 h-14 rounded-full border-2 border-amber-500 flex items-center justify-center font-display font-extrabold text-white text-lg shrink-0 shadow-sm ${
+                      colorMode === 'color' ? 'bg-[#047857]' : 'bg-slate-900'
+                    }`}
+                  >
+                    {schoolName
+                      .split(/\s+/)
+                      .slice(0, 2)
+                      .map((w) => w[0] || '')
+                      .join('')
+                      .toUpperCase()}
+                  </div>
+                )}
                 <div>
                   <h1
                     className={`font-display text-base font-bold tracking-tight uppercase ${
@@ -697,19 +688,26 @@ export function PrintReportOverlay() {
                   >
                     {schoolName}
                   </h1>
-                  <p className="text-xs text-slate-600 font-medium">
-                    {schoolDistrict} · Republic of Ghana
+                  <p className="text-xs text-slate-700 font-semibold">
+                    {[schoolAddress, schoolDistrict].filter((v, i, a) => v && a.indexOf(v) === i).join(' · ')}
                   </p>
+                  {(schoolPhone || schoolEmail) && (
+                    <p className="text-[11px] text-slate-600">
+                      {[schoolPhone ? `Tel: ${schoolPhone}` : '', schoolEmail ? `Email: ${schoolEmail}` : '']
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  )}
                   <p className="text-[11px] text-slate-400 italic">
-                    "{schoolMotto}" · Academic Session: {academicYear} ({term})
+                    &ldquo;{schoolMotto}&rdquo; · {academicYear} ({term})
                   </p>
                 </div>
               </div>
 
               <div className="text-right text-xs space-y-0.5">
-                <div className="inline-flex items-center gap-1 font-mono text-[10px] px-2 py-0.5 bg-slate-100 rounded text-slate-600">
+                <div className="inline-flex items-center gap-1 font-mono text-[10px] px-2 py-0.5 bg-slate-100 rounded text-slate-700">
                   <ShieldCheck className="w-3 h-3 text-[#047857]" />
-                  <span>POSTGRES RLS VERIFIED</span>
+                  <span>OFFICIAL SCHOOL RECORD</span>
                 </div>
                 <p className="font-mono text-slate-500 text-[11px]">Ref: {referenceCode}</p>
                 <p className="text-slate-500 text-[11px]">Date: {dateStr}</p>
@@ -919,7 +917,7 @@ export function PrintReportOverlay() {
                     Official Verification &amp; Authorized Signatures
                   </h4>
                   <span className="text-[10px] font-mono text-slate-400">
-                    Apex School ERP Security Stamp
+                    {schoolName} Official Stamp
                   </span>
                 </div>
 
@@ -950,7 +948,11 @@ export function PrintReportOverlay() {
 
                   <div className="space-y-4 text-center">
                     <div className="h-8 flex items-center justify-center font-script text-slate-600 text-sm italic">
-                      Headteacher
+                      {payload.headSignatureUrl ? (
+                        <img src={payload.headSignatureUrl} alt="Headteacher Signature" className="max-h-8 object-contain" />
+                      ) : (
+                        'Headteacher'
+                      )}
                     </div>
                     <div className="border-t border-slate-400 border-dashed pt-1.5">
                       <p className="text-xs font-bold text-slate-900">
@@ -963,8 +965,8 @@ export function PrintReportOverlay() {
 
                 {/* Footer Security Watermark */}
                 <div className="mt-6 pt-3 border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-400 font-mono">
-                  <span>CONFIDENTIAL · APEX ACADEMY ENTERPRISE ERP</span>
-                  <span>ENFORCED WITH POSTGRESQL ROW-LEVEL SECURITY</span>
+                  <span>{schoolName.toUpperCase()} · OFFICIAL RECORD</span>
+                  <span>{[schoolAddress || schoolDistrict, schoolPhone].filter(Boolean).join(' · ')}</span>
                   <span>PAGE 1 OF 1</span>
                 </div>
               </div>

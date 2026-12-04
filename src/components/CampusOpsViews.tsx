@@ -5,6 +5,7 @@ import {
   BookMarked,
   Bus,
   CheckCircle2,
+  MapPin,
   Minus,
   Package,
   Plus,
@@ -409,10 +410,12 @@ export function TransportView({
   isStudentOrParent = false,
   canCreate = false,
   canDelete = false,
+  onOpenMap,
 }: {
   isStudentOrParent?: boolean;
   canCreate?: boolean;
   canDelete?: boolean;
+  onOpenMap?: () => void;
 }) {
   const [routes, setRoutes] = useState<TransportRoute[]>([]);
   const [assignments, setAssignments] = useState<TransportAssignment[]>([]);
@@ -481,33 +484,47 @@ export function TransportView({
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <p className="text-sm text-slate-600">School bus routes, drivers, term transport fees, and rider allocations.</p>
-        {!isStudentOrParent && canCreate && (
-          <div className="flex items-center gap-2">
+        <p className="text-sm text-slate-600 dark:text-slate-400">
+          School bus routes, drivers, term transport fees, and rider allocations.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenMap && (
             <button
               type="button"
-              onClick={() => {
-                setAssignForm({
-                  route_id: routes[0] ? String(routes[0].id) : '',
-                  student_id: students[0] ? String(students[0].id) : '',
-                  pickup_stop: '',
-                });
-                setAssignModal(true);
-              }}
-              className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+              onClick={onOpenMap}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#047857] dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 rounded-lg whitespace-nowrap"
             >
-              Assign Student Rider
+              <MapPin className="w-3.5 h-3.5" />
+              <span>Live Bus Route Map</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setRouteModal(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add Bus Route</span>
-            </button>
-          </div>
-        )}
+          )}
+          {!isStudentOrParent && canCreate && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setAssignForm({
+                    route_id: routes[0] ? String(routes[0].id) : '',
+                    student_id: students[0] ? String(students[0].id) : '',
+                    pickup_stop: '',
+                  });
+                  setAssignModal(true);
+                }}
+                className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+              >
+                Assign Student Rider
+              </button>
+              <button
+                type="button"
+                onClick={() => setRouteModal(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Bus Route</span>
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {error && <div className="bg-red-50 border border-red-200 text-red-800 text-sm px-4 py-3 rounded-lg">{error}</div>}

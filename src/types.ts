@@ -40,6 +40,57 @@ export interface IdCardDesign {
   show_signature: boolean;
 }
 
+export type PdfSignatoryCategory =
+  | 'academic_reports'
+  | 'fee_receipt'
+  | 'payroll_payslip'
+  | 'campus_ops'
+  | 'exam_proctor'
+  | 'general_executive';
+
+export interface PdfSignatoryRule {
+  category: PdfSignatoryCategory;
+  label: string;
+  description: string;
+  headmaster_required: true;
+  headmaster_label: string;
+  headmaster_name: string;
+  headmaster_staff_id: number | null;
+  secondary_enabled: boolean;
+  secondary_role_label: string;
+  secondary_staff_id: number | null;
+  secondary_name: string;
+  secondary_signature_url?: string;
+}
+
+export type PdfSignatoryConfig = Record<PdfSignatoryCategory, PdfSignatoryRule>;
+
+export interface ResolvedPdfSigner {
+  roleLabel: string;
+  name: string;
+  designation: string;
+  signatureUrl: string;
+  source: string;
+}
+
+export interface ResolvedPdfSignatoryPair {
+  category: PdfSignatoryCategory;
+  headmaster: ResolvedPdfSigner;
+  secondary: ResolvedPdfSigner | null;
+}
+
+export interface StaffSignatoryCandidate {
+  id: number;
+  employee_code: string;
+  full_name: string;
+  staff_type: string;
+  department: string;
+  designation: string;
+  email: string;
+  has_signature: boolean;
+  signature_url: string;
+}
+
 export interface School {
   id: number;
   name: string;
@@ -55,14 +106,25 @@ export interface School {
   is_demo: number;
   motto?: string;
   logo_url?: string;
+  crest_url?: string;
   primary_color?: string;
   currency?: string;
   class_teacher_signature_url?: string;
   head_teacher_signature_url?: string;
+  pdf_signatories?: PdfSignatoryConfig;
+  resolved_signatories?: Record<PdfSignatoryCategory, ResolvedPdfSignatoryPair>;
   id_card_design?: IdCardDesign;
   r2_folder_prefix?: string;
   email_sender_name?: string;
   email_verified?: number;
+  class_weight_pct?: number;
+  exam_weight_pct?: number;
+  paystack_public_key?: string;
+  paystack_secret_key?: string;
+  paystack_webhook_secret?: string;
+  paystack_secret_configured?: boolean;
+  paystack_webhook_secret_configured?: boolean;
+  paystack_enabled?: boolean;
   educational_levels: EducationLevelKey[];
   enabled_modules: Record<ModuleKey, boolean>;
 }
@@ -76,6 +138,8 @@ export interface AuthUser {
   staffType: string;
   fullName: string;
   email: string;
+  avatar_url?: string;
+  signature_url?: string;
   linkedStudentId: number | null;
   linkedStudentIds: number[];
   permissions: PermissionMatrix;
@@ -209,7 +273,48 @@ export interface Teacher {
   hire_date: string;
   status: TeacherStatus;
   photo_url?: string;
+  signature_url?: string;
   courses_count?: number;
+}
+
+export interface PayrollAttendanceSummary {
+  month?: string;
+  attendance_logs_count?: number;
+  days_worked?: number;
+  overtime_hours?: number;
+  overtime_hourly_rate?: number;
+  overtime_pay?: number;
+  standard_allowance?: number;
+  statutory_deduction?: number;
+  late_days?: number;
+  late_penalty_per_day?: number;
+  late_deduction?: number;
+  absent_days?: number;
+  absent_daily_rate?: number;
+  absent_deduction?: number;
+  approved_leave_days?: number;
+}
+
+export interface PayrollAttendancePreviewRow {
+  teacher_id: number;
+  employee_code: string;
+  staff_name: string;
+  staff_type: StaffType;
+  department: string;
+  designation: string;
+  basic_salary: number;
+  allowances: number;
+  deductions: number;
+  net_pay: number;
+  overtime_hours: number;
+  overtime_pay: number;
+  late_days: number;
+  late_deduction: number;
+  absent_days: number;
+  absent_deduction: number;
+  approved_leave_days: number;
+  attendance_days_worked: number;
+  attendance_summary: PayrollAttendanceSummary;
 }
 
 export interface PayrollRecord {
@@ -226,6 +331,15 @@ export interface PayrollRecord {
   allowances: number;
   deductions: number;
   net_pay: number;
+  overtime_hours?: number;
+  overtime_pay?: number;
+  late_days?: number;
+  late_deduction?: number;
+  absent_days?: number;
+  absent_deduction?: number;
+  approved_leave_days?: number;
+  attendance_days_worked?: number;
+  attendance_summary?: PayrollAttendanceSummary;
   status: 'Paid' | 'Pending';
   paid_at: string | null;
   is_archived?: number;
@@ -260,6 +374,51 @@ export interface AttendanceRecord {
   remarks: string;
 }
 
+export type StaffAttendanceStatus = 'Present' | 'Late' | 'Absent' | 'On Leave' | 'Excused';
+
+export interface StaffAttendanceRow {
+  id?: number | null;
+  teacher_id: number;
+  employee_code: string;
+  first_name: string;
+  last_name: string;
+  staff_type: StaffType;
+  department: string;
+  designation: string;
+  photo_url?: string;
+  staff_status?: TeacherStatus;
+  date: string;
+  status: StaffAttendanceStatus | null;
+  check_in_time: string;
+  check_out_time: string;
+  sign_method: string;
+  remarks: string;
+}
+
+export interface StaffAttendanceResponse {
+  date: string;
+  canManage: boolean;
+  myStaffRecord: Teacher | null;
+  myAttendance: StaffAttendanceRow | null;
+  records: StaffAttendanceRow[];
+}
+
+export interface StaffAttendanceReportRow {
+  teacher_id: number;
+  employee_code: string;
+  staff_name: string;
+  staff_type: StaffType;
+  department: string;
+  designation: string;
+  present: number;
+  late: number;
+  absent: number;
+  on_leave: number;
+  excused: number;
+  total: number;
+  attendance_rate: number;
+}
+
 export interface GradeRecord {
   id: number;
   student_id: number;
@@ -278,6 +437,49 @@ export interface GradeRecord {
   letter_grade: string;
   recorded_at: string;
   is_archived?: number;
+}
+
+export interface AssessmentSheetCaBreakdown {
+  homework_id: number;
+  title: string;
+  assessment_type: string;
+  score: number;
+  max_points: number;
+}
+
+export interface AssessmentSheetRow {
+  student_id: number;
+  student_code: string;
+  student_name: string;
+  grade_level: string;
+  section: string;
+  ca_breakdown: AssessmentSheetCaBreakdown[];
+  ca_raw_earned: number;
+  ca_raw_max: number;
+  suggested_class_score: number;
+  suggested_exam_score: number;
+  grade_id: number | null;
+  class_score: number;
+  exam_score: number;
+  total_score: number;
+  letter_grade: string;
+  remark: string;
+  synced: boolean;
+}
+
+export interface AssessmentSheetResponse {
+  course: {
+    id: number;
+    course_code: string;
+    title: string;
+    grade_level: string;
+    teacher_id: number | null;
+  };
+  term: string;
+  class_weight_pct?: number;
+  exam_weight_pct?: number;
+  assessmentsCount: number;
+  rows: AssessmentSheetRow[];
 }
 
 export interface GradingScaleBand {
@@ -418,6 +620,7 @@ export interface OverviewData {
     honorRollCount: number;
   };
   notifications: NotificationItem[];
+  recentActivity?: RecentActivityEvent[];
   analyticsCharts?: {
     enrollmentByClass: Array<{ name: string; students: number; capacity: number }>;
     teacherStudentRatios: Array<{ name: string; teachers: number; students: number; ratio: number }>;
@@ -553,6 +756,44 @@ export interface TimetableEntry {
   room: string;
 }
 
+export type AssessmentQuestionType = 'mcq' | 'true_false' | 'short_answer' | 'theory';
+
+export interface StructuredQuestion {
+  id: string;
+  type: AssessmentQuestionType;
+  prompt: string;
+  options: string[];
+  correct_answer?: string;
+  model_answer?: string;
+  points: number;
+  required?: boolean;
+}
+
+export type AssessmentType = 'Assignment' | 'Class Test' | 'Quiz' | 'Midterm' | 'Final Exam';
+
+export interface QuestionScoreDetail {
+  score: number;
+  max_points: number;
+  correct?: boolean;
+  feedback?: string;
+}
+
+export interface QuestionBankItem {
+  id: number;
+  school_id: number;
+  title: string;
+  topic: string;
+  class_name: string;
+  course_id: number | null;
+  course_title?: string;
+  course_code?: string;
+  teacher_id: number | null;
+  teacher_name?: string;
+  questions: StructuredQuestion[];
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface HomeworkItem {
   id: number;
   school_id: number;
@@ -561,11 +802,46 @@ export interface HomeworkItem {
   class_name: string;
   course_id: number | null;
   course_title?: string;
+  course_code?: string;
   teacher_id: number | null;
   teacher_name?: string;
   due_date: string;
   max_points: number;
   status: 'Active' | 'Closed';
+  assessment_type?: AssessmentType;
+  term?: string;
+  form_mode?: 'Structured' | 'Text';
+  questions?: StructuredQuestion[];
+  time_limit_minutes?: number;
+  seb_required?: boolean;
+  auto_grade?: boolean;
+  shuffle_questions?: boolean;
+  shuffle_options?: boolean;
+  show_score_immediately?: boolean;
+  question_bank_id?: number | null;
+  question_bank_title?: string;
+  draw_count?: number;
+  timetable_id?: number | null;
+  scheduled_start_at?: string;
+  scheduled_end_at?: string;
+  enforce_time_window?: boolean;
+  window_status?: 'open' | 'upcoming' | 'closed';
+  window_label?: string;
+  timetable_label?: string;
+  my_submission?: {
+    homework_id: number;
+    student_id: number;
+    status: 'Submitted' | 'Graded';
+    score: number | null;
+    auto_score?: number | null;
+    manual_score?: number | null;
+    feedback?: string;
+    ended_reason?: string;
+    lockdown_confirmed?: number;
+    submitted_at?: string;
+    answers?: Record<string, string>;
+    question_scores?: Record<string, QuestionScoreDetail>;
+  } | null;
   submission_count?: number;
   created_at: string;
 }
@@ -579,6 +855,17 @@ export interface HomeworkSubmission {
   submission_text: string;
   submitted_at: string;
   score: number | null;
+  auto_score?: number | null;
+  manual_score?: number | null;
+  answers?: Record<string, string>;
+  assigned_questions?: StructuredQuestion[];
+  question_scores?: Record<string, QuestionScoreDetail>;
+  lockdown_confirmed?: number;
+  started_at?: string | null;
+  ended_reason?: string;
+  tab_switches?: number;
+  fullscreen_exits?: number;
+  seb_verified?: number;
   feedback: string;
   status: 'Submitted' | 'Graded';
 }
@@ -677,6 +964,16 @@ export interface AnnouncementItem {
   published_at: string;
 }
 
+export interface SchoolAlertSettings {
+  notify_on_assessment_complete: boolean;
+  notify_on_report_card: boolean;
+  notify_on_student_absent: boolean;
+  notify_supervisor_daily_summary: boolean;
+  default_alert_channel: 'WhatsApp' | 'SMS' | 'Both';
+  supervisor_phone: string;
+  supervisor_email: string;
+}
+
 export interface NotificationLogItem {
   id: number;
   recipient: string;
@@ -685,6 +982,13 @@ export interface NotificationLogItem {
   message: string;
   status: string;
   preview_html?: string;
+  metadata?: {
+    event_type?: string;
+    phone?: string;
+    email?: string;
+    wa_url?: string;
+    sms_url?: string;
+  };
   sent_at: string;
 }
 
@@ -718,6 +1022,48 @@ export interface ExamScheduleItem {
   invigilator: string;
 }
 
+export type SeatingStrategyType = 'interleaved_grades' | 'checkerboard' | 'alphabetical' | 'random';
+
+export interface ExamSeatAssignment {
+  desk_number: string;
+  row: number;
+  col: number;
+  student_id: number;
+  student_code: string;
+  student_name: string;
+  grade_level: string;
+  section?: string;
+  course_title?: string;
+  course_code?: string;
+  exam_name?: string;
+  has_conflict?: boolean;
+  conflict_reason?: string;
+  attendance_status?: 'present' | 'absent' | 'late';
+  extra_booklets?: number;
+  incident_notes?: string;
+  incident_severity?: 'none' | 'minor' | 'disciplinary';
+  qr_code_payload?: string;
+}
+
+export interface ExamSeatingPlanItem {
+  id: number;
+  school_id: number;
+  title: string;
+  room_name: string;
+  exam_date: string;
+  session_time: string;
+  rows_count: number;
+  cols_count: number;
+  seating_strategy: SeatingStrategyType;
+  assignments: ExamSeatAssignment[];
+  invigilator: string;
+  notes: string;
+  created_at: string;
+  updated_at?: string;
+  assigned_count?: number;
+  conflicts_count?: number;
+}
+
 export interface ClassSubjectMappingItem {
   id: number;
   school_id: number;
@@ -749,6 +1095,8 @@ export interface ClassResultStudent {
 export interface ClassResultsResponse {
   grade_level: string;
   term: string;
+  class_weight_pct?: number;
+  exam_weight_pct?: number;
   ranking_policy: string;
   subjects: Array<{ id: number; course_code: string; title: string }>;
   rows: ClassResultStudent[];
@@ -819,4 +1167,540 @@ export interface AnalyticsSummary {
     homeworkCount: number;
     announcementsCount: number;
   };
+}
+
+export interface ClassCensusRow {
+  className: string;
+  levelKey: string;
+  capacity: number;
+  classTeacher: string;
+  totalStudents: number;
+  boys: number;
+  girls: number;
+  occupancyPercent: number;
+}
+
+export interface StudentCensusResponse {
+  totals: {
+    totalStudents: number;
+    totalBoys: number;
+    totalGirls: number;
+    boysPercent: number;
+    girlsPercent: number;
+    genderRatio: string;
+    totalClasses: number;
+  };
+  classes: ClassCensusRow[];
+  liveCounts: {
+    enquiriesTotal: number;
+    enquiriesPending: number;
+    enquiriesAdmitted: number;
+    attendancePresent: number;
+    attendanceLate: number;
+    attendanceAbsent: number;
+    invoicesBilled: number;
+    invoicesCollected: number;
+    payrollTotal: number;
+    staffCount: number;
+    booksCount: number;
+    activeLoans: number;
+    transportRiders: number;
+    hostelBoarders: number;
+    inventoryItems: number;
+    announcementsCount: number;
+    documentsCount: number;
+  };
+}
+
+export interface GlobalAnalyticsExportResponse {
+  generatedAt: string;
+  school: {
+    name: string;
+    academicYear: string;
+    currentTerm: string;
+    district: string;
+    classWeightPct?: number;
+    examWeightPct?: number;
+  };
+  executiveMetrics: {
+    totalStudents: number;
+    totalBoys: number;
+    totalGirls: number;
+    genderRatio: string;
+    totalClasses: number;
+    activeStaff: number;
+    activeSubjects: number;
+    attendanceRatePct: number;
+    academicAveragePct: number;
+    honorRollMarks: number;
+    totalFeesBilled: number;
+    totalFeesCollected: number;
+    totalFeesOutstanding: number;
+    feeCollectionRatePct: number;
+    totalOperatingExpenses: number;
+    totalPayrollNet: number;
+  };
+  classPerformance: Array<{
+    className: string;
+    levelKey: string;
+    classTeacher: string;
+    totalStudents: number;
+    boys: number;
+    girls: number;
+    capacity: number;
+    occupancyPct: number;
+    attendanceMarked: number;
+    attendancePresent: number;
+    attendanceRatePct: number;
+    averageGradePct: number;
+    feesBilled: number;
+    feesCollected: number;
+  }>;
+  subjectPerformance: Array<{
+    courseCode: string;
+    title: string;
+    department: string;
+    gradeLevel: string;
+    teacherName: string;
+    gradedCount: number;
+    avgClassScore30: number;
+    avgExamScore70: number;
+    avgTotalPct: number;
+    passRatePct: number;
+    honorCount: number;
+  }>;
+  studentMetrics: Array<{
+    studentCode: string;
+    fullName: string;
+    gradeLevel: string;
+    section: string;
+    gender: string;
+    status: string;
+    attendancePresent: number;
+    attendanceTotal: number;
+    attendanceRatePct: number;
+    gradedSubjects: number;
+    averageScorePct: number;
+    feesBilled: number;
+    feesPaid: number;
+    feesBalance: number;
+  }>;
+}
+
+export type AppLanguage = string;
+
+export interface UserPreferences {
+  theme: 'default' | 'light' | 'dark';
+  home_layout: 'standard' | 'spacious' | 'compact';
+  pinned_actions: string[];
+  language: AppLanguage;
+}
+
+export interface HealthRecordItem {
+  id: number;
+  student_name: string;
+  grade_level: string;
+  visit_type: 'Appointment' | 'Clinic Visit' | 'Allergy Flag' | 'Health Screening';
+  symptoms: string;
+  treatment: string;
+  nurse_name: string;
+  status: 'Scheduled' | 'Treated' | 'Referred' | 'Active Flag';
+  visit_date: string;
+  created_at: string;
+}
+
+export interface TranscriptRequestItem {
+  id: number;
+  requester_name: string;
+  student_code: string;
+  document_type: 'Official Transcript' | 'Enrollment Attestation' | 'Transfer Certificate' | 'Fee Clearance Letter';
+  destination: string;
+  delivery_method: 'PDF Download' | 'Sealed Hardcopy' | 'Email Dispatch';
+  status: 'Pending' | 'Processing' | 'Ready' | 'Issued';
+  notes: string;
+  requested_at: string;
+}
+
+export interface OfficialTranscriptCourse {
+  courseCode: string;
+  courseTitle: string;
+  classScore: number;
+  examScore: number;
+  totalScore: number;
+  letterGrade: string;
+  gradePoint: number;
+  status: 'Pass' | 'Fail';
+}
+
+export interface OfficialTranscriptTerm {
+  term: string;
+  academicYear: string;
+  courses: OfficialTranscriptCourse[];
+  termAverage: number;
+  termGpa: number;
+  creditsCount: number;
+}
+
+export interface OfficialTranscriptRecord {
+  student: {
+    id: number;
+    student_code: string;
+    admission_form_no: string;
+    first_name: string;
+    last_name: string;
+    date_of_birth: string;
+    gender: string;
+    grade_level: string;
+    section: string;
+    enrollment_date: string;
+    status: string;
+    is_alumni: boolean;
+  };
+  request?: TranscriptRequestItem | null;
+  school: {
+    id: number;
+    name: string;
+    slug: string;
+    district: string;
+    address: string;
+    phone: string;
+    email: string;
+    motto: string;
+    academic_year: string;
+    current_term: string;
+    crest_url?: string;
+    logo_url?: string;
+    head_teacher_signature_url?: string;
+    class_weight_pct?: number;
+    exam_weight_pct?: number;
+  };
+  terms: OfficialTranscriptTerm[];
+  cumulative: {
+    totalCourses: number;
+    cumulativeAverage: number;
+    cumulativeGpa: number;
+    standing: string;
+    conductSummary: string;
+    issuedDate: string;
+    verificationCode: string;
+  };
+}
+
+export interface StaffEvaluationItem {
+  id: number;
+  teacher_id: number | null;
+  teacher_name: string;
+  subject_or_department: string;
+  clarity_rating: number;
+  punctuality_rating: number;
+  mastery_rating: number;
+  overall_rating: number;
+  comments: string;
+  submitted_by_role: string;
+  created_at: string;
+}
+
+export interface ReportScheduleItem {
+  id: number;
+  title: string;
+  module_key: string;
+  frequency: 'Daily' | 'Weekly' | 'Monthly' | 'End of Term';
+  format: 'PDF' | 'CSV';
+  recipient_email: string;
+  is_active: number;
+  last_run_at: string | null;
+  next_run_at: string;
+  created_at: string;
+}
+
+export interface MatriculationOathRecord {
+  id: number;
+  user_id: number;
+  signer_name: string;
+  role_label: string;
+  oath_statement: string;
+  signed_at: string;
+}
+
+export interface StatusCheckerSummary {
+  accountName: string;
+  roleName: string;
+  academicYear: string;
+  currentTerm: string;
+  enrollmentStanding: string;
+  feeClearanceStatus: string;
+  attendanceStanding: string;
+  oathSigned: boolean;
+  oathSignedAt: string | null;
+  linkedStudents: Array<{
+    id: number;
+    student_code: string;
+    name: string;
+    grade_level: string;
+    section: string;
+    status: string;
+    outstanding_balance: number;
+  }>;
+}
+
+export type AiChatMode = 'fast' | 'general' | 'reasoning';
+
+export type AiPersonaKey =
+  | 'campus_copilot'
+  | 'academic_advisor'
+  | 'study_tutor'
+  | 'finance_analyst'
+  | 'policy_writer';
+
+export interface AiNavigationLink {
+  label: string;
+  section: string;
+  description?: string;
+}
+
+export interface AiExportDataset {
+  title: string;
+  filename: string;
+  columns: string[];
+  rows: Array<Array<string | number>>;
+  rightAlignedCols?: number[];
+}
+
+export interface AiChartSeries {
+  key: string;
+  label: string;
+  color: string;
+}
+
+export interface AiChartData {
+  title: string;
+  subtitle?: string;
+  xKey: string;
+  series: AiChartSeries[];
+  data: Array<Record<string, string | number>>;
+}
+
+export interface AiRichMetadata {
+  navigationLinks?: AiNavigationLink[];
+  exportDataset?: AiExportDataset | null;
+  chartData?: AiChartData | null;
+}
+
+export interface AiChatSessionItem {
+  id: number;
+  title: string;
+  persona: AiPersonaKey;
+  model: string;
+  updated_at: string;
+  created_at: string;
+}
+
+export interface AiChatMessageItem {
+  id: number;
+  session_id: number;
+  role: 'user' | 'model';
+  model_used: string;
+  mode: AiChatMode;
+  content: string;
+  metadata?: AiRichMetadata | null;
+  created_at: string;
+}
+
+export interface AiChatResponse {
+  sessionId: number;
+  modelUsed: string;
+  persona: AiPersonaKey;
+  reply: string;
+  metadata?: AiRichMetadata | null;
+  messages: AiChatMessageItem[];
+}
+
+export type StudentVoiceCategory =
+  | 'bullying'
+  | 'safety'
+  | 'academic'
+  | 'wellbeing'
+  | 'lost_found'
+  | 'suggestion'
+  | 'other';
+
+export type StudentVoiceUrgency = 'low' | 'medium' | 'high' | 'critical';
+
+export type StudentVoiceStatus =
+  | 'open'
+  | 'investigating'
+  | 'action_taken'
+  | 'resolved'
+  | 'dismissed';
+
+export interface StudentVoiceReport {
+  id: number;
+  school_id: number;
+  ticket_code: string;
+  category: StudentVoiceCategory;
+  urgency: StudentVoiceUrgency;
+  title: string;
+  description: string;
+  location?: string;
+  incident_date?: string;
+  is_anonymous: boolean;
+  reporter_name?: string;
+  reporter_role?: string;
+  reporter_grade?: string;
+  reporter_student_id?: number | null;
+  status: StudentVoiceStatus;
+  admin_notes?: string;
+  action_taken?: string;
+  resolved_by_name?: string;
+  resolved_at?: string;
+  lost_found_item_type?: 'lost' | 'found';
+  lost_found_item_name?: string;
+  lost_found_status?: 'reported' | 'claimed' | 'handed_over';
+  created_at: string;
+  updated_at?: string;
+}
+
+export type RecentActivityCategory = 'admission' | 'payment' | 'exam' | 'attendance' | 'staff' | 'system';
+
+export interface RecentActivityEvent {
+  id: string;
+  category: RecentActivityCategory;
+  title: string;
+  detail: string;
+  actor: string;
+  timestamp: string;
+  targetSection: string;
+}
+
+export type DataImportCategory =
+  | 'students'
+  | 'payments'
+  | 'staff'
+  | 'courses'
+  | 'grades'
+  | 'expenses'
+  | 'library'
+  | 'enquiries';
+
+export interface DataImportResult {
+  category: DataImportCategory;
+  totalRows: number;
+  insertedCount: number;
+  updatedCount: number;
+  skippedCount: number;
+  warnings: string[];
+  summary: string;
+}
+
+export interface VisionScanResult {
+  detectedCategory: DataImportCategory;
+  confidenceScore: number;
+  summary: string;
+  headers: string[];
+  rows: Array<Record<string, unknown>>;
+  rawExtractedCount?: number;
+}
+
+export interface SchoolBackupSettings {
+  school_id: number;
+  auto_backup_enabled: boolean;
+  backup_frequency: 'Every Day' | 'Every 12 Hours' | 'Weekly';
+  cloud_sync_enabled: boolean;
+  email_backup_enabled: boolean;
+  sender_email: string;
+  recipient_emails: string;
+  mail_server: string;
+  mail_port: number;
+  backup_folder_label: string;
+  last_backup_at: string | null;
+}
+
+export interface SchoolBackupItem {
+  id: number;
+  file_name: string;
+  backup_type: 'Automatic' | 'Manual' | 'Pre-Restore';
+  record_summary: string;
+  total_records: number;
+  size_bytes: number;
+  checksum: string;
+  created_by_name: string;
+  cloud_synced: boolean;
+  emailed_at: string | null;
+  created_at: string;
+}
+
+export interface SchoolBackupsResponse {
+  settings: SchoolBackupSettings;
+  history: SchoolBackupItem[];
+  recoveryKeyHint: string;
+}
+
+export interface LicenseInquiryPayload {
+  school_name: string;
+  contact_name: string;
+  email: string;
+  phone: string;
+  country?: string;
+  student_count?: string;
+  edition: '30-Day Trial' | 'Starter' | 'Growth' | 'Cloud Termly' | 'Enterprise' | 'One-Time Lifetime';
+  preferred_channel?: 'WhatsApp' | 'Phone Call' | 'Email';
+  notes?: string;
+}
+
+export interface LicenseInquiryResponse {
+  ticket_code: string;
+  edition: string;
+  status: string;
+  message: string;
+}
+
+export type GraduationTemplateKey = 'diploma' | 'completion' | 'honours' | 'leadership';
+
+export interface GraduationCandidateItem {
+  student_id: number;
+  student_code: string;
+  first_name: string;
+  last_name: string;
+  grade_level: string;
+  section: string;
+  status: string;
+  photo_url?: string;
+  enrollment_date: string;
+  graded_subjects: number;
+  cumulative_average: number;
+  cumulative_gpa: number;
+  suggested_honours: string;
+  issued_certificates_count: number;
+}
+
+export interface GraduationCertificateItem {
+  id: number;
+  school_id: number;
+  student_id: number;
+  student_code: string;
+  student_name: string;
+  grade_level: string;
+  section: string;
+  student_status: string;
+  photo_url?: string;
+  certificate_no: string;
+  template_key: GraduationTemplateKey;
+  award_title: string;
+  honours_label: string;
+  graduation_year: string;
+  issued_date: string;
+  citation_text: string;
+  cumulative_average: number;
+  cumulative_gpa: number;
+  issued_by_name: string;
+  verification_hash: string;
+  created_at: string;
+}
+
+export interface VisionScanImportResponse {
+  category: string;
+  summary: string;
+  headers: string[];
+  rows: Array<Record<string, string>>;
+  warnings?: string[];
 }

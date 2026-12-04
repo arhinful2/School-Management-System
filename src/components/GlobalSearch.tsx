@@ -3,6 +3,7 @@ import { BookOpen, GraduationCap, Search, Users, X } from 'lucide-react';
 import { api } from '../api';
 import type { GlobalSearchResults } from '../types';
 import { Avatar } from './Avatar';
+import { useTranslation } from '../i18n';
 
 export type SearchSelection =
   | { type: 'student'; id: number; label: string }
@@ -14,6 +15,7 @@ interface GlobalSearchProps {
 }
 
 export function GlobalSearch({ onSelectResult }: GlobalSearchProps) {
+  const { t } = useTranslation();
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -158,7 +160,7 @@ export function GlobalSearch({ onSelectResult }: GlobalSearchProps) {
   let runningIndex = 0;
 
   return (
-    <div ref={containerRef} className="relative flex-1 max-w-md">
+    <div ref={containerRef} className="relative flex-1 min-w-0 max-w-[200px] lg:max-w-[230px] xl:max-w-[280px] hidden sm:block">
       <div className="relative">
         <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
         <input
@@ -171,11 +173,11 @@ export function GlobalSearch({ onSelectResult }: GlobalSearchProps) {
             setOpen(true);
           }}
           onKeyDown={handleKeyDown}
-          placeholder="Search students, faculty, or courses by name or ID..."
+          placeholder={t('ui.searchPlaceholder')}
           aria-label="Global search for students, faculty, or courses"
           aria-expanded={showDropdown}
           aria-autocomplete="list"
-          className="w-full pl-9 pr-14 py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900 transition-colors"
+          className="w-full min-w-0 pl-9 pr-10 py-1.5 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white placeholder:text-slate-400 focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-[#047857] transition-colors"
         />
         {query ? (
           <button
@@ -185,12 +187,12 @@ export function GlobalSearch({ onSelectResult }: GlobalSearchProps) {
               inputRef.current?.focus();
             }}
             aria-label="Clear search"
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700 rounded"
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded"
           >
             <X className="w-3.5 h-3.5" />
           </button>
         ) : (
-          <kbd className="hidden sm:inline-block absolute right-2.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 text-[11px] font-mono text-slate-400 bg-white border border-slate-200 rounded pointer-events-none">
+          <kbd className="hidden xl:inline-block absolute right-2 top-1/2 -translate-y-1/2 px-1.5 py-0.5 text-[10px] font-mono text-slate-400 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded pointer-events-none">
             ⌘K
           </kbd>
         )}
@@ -199,7 +201,7 @@ export function GlobalSearch({ onSelectResult }: GlobalSearchProps) {
       {showDropdown && (
         <div
           role="listbox"
-          className="absolute left-0 right-0 mt-1.5 bg-white border border-slate-200 rounded-lg shadow-lg overflow-hidden z-50 max-h-[70vh] overflow-y-auto"
+          className="absolute left-0 right-0 mt-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg overflow-hidden z-50 max-h-[70vh] overflow-y-auto min-w-[260px]"
         >
           {loading ? (
             <div className="px-4 py-3 text-xs text-slate-500">Searching records...</div>

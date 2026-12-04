@@ -1,88 +1,152 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  Fingerprint,
-  BookOpen,
-  GraduationCap,
-  FileText,
-  Bed,
-  CheckSquare,
-  Award,
-  CreditCard,
-  RefreshCw,
-  Video,
-  FileSpreadsheet,
-  Users,
-  HeartPulse,
-  CalendarClock,
-  Bus,
-  Package,
-  Printer,
-  Sparkles,
+  AlertCircle,
   ArrowRight,
-  ShieldCheck,
-  Search,
-  BookMarked,
-  Layers,
+  Award,
   BarChart3,
+  Bed,
+  BookMarked,
+  BookOpen,
   Building,
-  ClipboardList,
+  Bus,
+  CalendarClock,
+  Check,
+  CheckSquare,
+  CreditCard,
+  FileSpreadsheet,
+  FileText,
+  Fingerprint,
+  GraduationCap,
+  HeartPulse,
+  Layers,
+  MapPin,
+  Package,
+  PencilRuler,
+  Pin,
+  Printer,
+  QrCode,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  Sparkles,
   UserPlus,
+  Users,
+  Video,
+  ShieldCheck,
 } from 'lucide-react';
 import type { NavSection } from './Sidebar';
-import type { AuthUser, School } from '../types';
+import type { AppLanguage, AuthUser, ModuleKey, School, UserPreferences } from '../types';
+import { Modal } from './Modal';
+import { useTranslation } from '../i18n';
 
-interface FeatureCardItem {
+export interface FeatureCardItem {
   id: string;
   title: string;
   description: string;
-  section: NavSection;
+  section?: NavSection | null;
+  studentSection?: NavSection | null;
+  moduleKey?: ModuleKey;
+  staffOnly?: boolean;
+  fallbackMessage?: string;
   icon: React.ComponentType<{ className?: string }>;
   category: 'academic' | 'student' | 'finance' | 'campus' | 'admin';
-  badge?: string;
-  isPopular?: boolean;
 }
 
+interface ModuleRouteDescriptor {
+  section: NavSection | null;
+  studentSection?: NavSection | null;
+  moduleKey?: ModuleKey;
+  staffOnly?: boolean;
+  fallbackMessage?: string;
+}
+
+/**
+ * Canonical module path registry so feature cards automatically resolve
+ * their internal navigation targets across staff, admin, student, and parent views.
+ */
+const MODULE_ROUTE_REGISTRY: Record<string, ModuleRouteDescriptor> = {
+  ai_campus_assistant: { section: 'ai_assistant' },
+  campus_map: { section: 'campus_map' },
+  status_checker: { section: 'status_checker' },
+  course_registration: { section: 'courses', moduleKey: 'subject_management' },
+  matriculation_oath: { section: 'matriculation_oath' },
+  registration_slip: { section: 'id_cards', studentSection: 'status_checker', moduleKey: 'student_management' },
+  hostel_accommodation: { section: 'hostel', moduleKey: 'hostel' },
+  check_results: { section: 'class_results', studentSection: 'terminal_report', moduleKey: 'results_reports' },
+  assess_lecturer: { section: 'assess_staff' },
+  bill_payments: { section: 'fees', moduleKey: 'fees_financial' },
+  option_change: { section: 'promotion', studentSection: 'courses', moduleKey: 'student_management' },
+  virtual_classroom: { section: 'homework', moduleKey: 'homework_assignments' },
+  graduation: { section: 'passed_out', studentSection: 'status_checker', moduleKey: 'student_management' },
+  transcript_request: { section: 'transcript_requests' },
+  alumni_details: { section: 'passed_out', staffOnly: true, moduleKey: 'student_management' },
+  students_guide: { section: 'students_guide' },
+  uhs_ehealth: { section: 'health_clinic' },
+  lectures_timetable: { section: 'timetable', moduleKey: 'timetable' },
+  transport_services: { section: 'transport', moduleKey: 'transport' },
+  inventory_supplies: { section: 'inventory', staffOnly: true, moduleKey: 'inventory' },
+  reports_analytics: { section: 'analytics', moduleKey: 'reports_analytics' },
+  all_reports_hub: { section: 'all_reports', staffOnly: true, moduleKey: 'reports_analytics' },
+  student_voice: { section: 'student_voice' },
+  new_admission: { section: 'new_admission', staffOnly: true, moduleKey: 'admissions_enrolment' },
+  report_scheduling: { section: 'report_schedules', staffOnly: true },
+  classes_levels: { section: 'classes', staffOnly: true, moduleKey: 'class_department' },
+  school_settings: { section: 'settings', staffOnly: true, moduleKey: 'school_settings' },
+  quick_fee_collect: { section: 'quick_fee', staffOnly: true, moduleKey: 'fees_financial' },
+  qr_scanner: { section: 'attendance', studentSection: 'status_checker', moduleKey: 'attendance' },
+  staff_attendance: { section: 'staff_attendance', staffOnly: true },
+};
+
+const DEFAULT_FALLBACK_MESSAGE =
+  'This feature card is not currently linked to an active module or is unavailable for your current role permissions.';
+
 const FEATURE_CARDS: FeatureCardItem[] = [
+  {
+    id: 'ai_campus_assistant',
+    title: 'AI Campus Assistant',
+    description: 'Multi-turn Gemini chatbot for lesson planning, study tutoring, circular drafting, and campus insights.',
+    icon: Sparkles,
+    category: 'academic',
+  },
+  {
+    id: 'campus_map',
+    title: 'Campus & Bus Route Map',
+    description: 'Interactive Google Maps locator for campus landmarks, pickup stops, and school bus transit routes.',
+    icon: MapPin,
+    category: 'campus',
+  },
   {
     id: 'status_checker',
     title: 'Status Checker',
     description: 'Discover your academic standing, enrollment validity, and fee clearance for the current academic year.',
-    section: 'user_profile',
     icon: Fingerprint,
     category: 'student',
-    isPopular: true,
   },
   {
     id: 'course_registration',
     title: 'Course Registration',
-    description: 'Register for semester and elective courses with curriculum subjects and class assignment module.',
-    section: 'courses',
+    description: 'Register for semester and elective courses with our curriculum subjects and class assignment module.',
     icon: BookOpen,
     category: 'academic',
-    isPopular: true,
   },
   {
     id: 'matriculation_oath',
     title: 'Matriculation Oath',
-    description: 'The official oath taken by students upon enrollment, affirming their commitment to uphold the institution values.',
-    section: 'enquiries',
+    description: 'The official oath taken by students upon enrollment, affirming their commitment to uphold institutional values and integrity.',
     icon: GraduationCap,
     category: 'student',
   },
   {
     id: 'registration_slip',
     title: 'Registration Slip',
-    description: 'A summary of course registration and enrollment details with QR badge studio to view and download.',
-    section: 'id_cards',
+    description: 'A summary of enrollment details and official QR ID cards for students and faculty to view and download.',
     icon: FileText,
     category: 'student',
-    isPopular: true,
   },
   {
     id: 'hostel_accommodation',
     title: 'Hostel Accommodation',
     description: 'Search, select, and book student boarding residence in just a few steps with room allocation oversight.',
-    section: 'hostel',
     icon: Bed,
     category: 'campus',
   },
@@ -90,33 +154,27 @@ const FEATURE_CARDS: FeatureCardItem[] = [
     id: 'check_results',
     title: 'Check Results',
     description: 'Check Results module displays class broadsheets, 30/70 SBA trails, and term grade reports for students.',
-    section: 'class_results',
     icon: CheckSquare,
     category: 'academic',
-    isPopular: true,
   },
   {
     id: 'assess_lecturer',
     title: 'Assess Lecturer',
-    description: 'Provide feedback and ratings on teaching staff and faculty to improve teaching quality and curriculum delivery.',
-    section: 'staff',
+    description: 'Provide feedback and ratings on lecturers and teachers to improve teaching quality and curriculum delivery.',
     icon: Award,
     category: 'academic',
   },
   {
     id: 'bill_payments',
     title: 'Bill and Payments',
-    description: 'Manage tuition invoices, fee structures, payment receipts, and balance reminders conveniently.',
-    section: 'fees',
+    description: 'Manage tuition payments, view bills, inspect fee structures, and download official receipts conveniently.',
     icon: CreditCard,
     category: 'finance',
-    isPopular: true,
   },
   {
     id: 'option_change',
     title: 'Option Change',
-    description: 'Module for batch-promoting students across active Ghana educational levels and modifying class sections.',
-    section: 'promotion',
+    description: 'Module for promoting students across active Ghana educational levels and modifying academic class sections.',
     icon: RefreshCw,
     category: 'student',
   },
@@ -124,106 +182,110 @@ const FEATURE_CARDS: FeatureCardItem[] = [
     id: 'virtual_classroom',
     title: 'Virtual Classroom',
     description: 'Class timetable scheduling, period allocations, homework assignments, and teacher lecture rooms.',
-    section: 'timetable',
     icon: Video,
     category: 'academic',
   },
   {
     id: 'graduation',
     title: 'Graduation',
-    description: 'Graduation and alumni module helps students track and fulfill graduation requirements and SHS placements.',
-    section: 'passed_out',
+    description: 'Graduation module helps students track and fulfill graduation requirements and view passed-out placement records.',
     icon: GraduationCap,
     category: 'student',
   },
   {
     id: 'transcript_request',
     title: 'Transcript Request',
-    description: 'Transcript request and verified document repository allows students and staff to request official records.',
-    section: 'documents',
+    description: 'Transcript request module allows students and staff to request official verified academic transcripts and letters.',
     icon: FileSpreadsheet,
     category: 'admin',
   },
   {
     id: 'alumni_details',
     title: 'Alumni Details',
-    description: 'Provide information on alumni such as their bio, secondary school placement history, and achievements.',
-    section: 'passed_out',
+    description: 'Provide information on alumni such as their bio, SHS placement history, and institutional achievements.',
+    staffOnly: true,
     icon: Users,
     category: 'student',
   },
   {
     id: 'students_guide',
     title: "Students' Guide",
-    description: 'Official school handbook, academic policy files, PTA circulars, and campus-wide noticeboard bulletins.',
-    section: 'announcements',
+    description: 'Document outlining rules, academic standards, campus safety protocols, and expectations for student behaviour.',
     icon: BookMarked,
     category: 'admin',
   },
   {
     id: 'uhs_ehealth',
     title: 'UHS e-Health Services',
-    description: 'A unified system for online health appointment, medical records, allergy flags, and clinic first aid logs.',
-    section: 'analytics',
+    description: 'A unified system for online health appointments, mandatory health screening, and infirmary clinical logs.',
     icon: HeartPulse,
     category: 'campus',
   },
   {
     id: 'lectures_timetable',
     title: 'Lectures Timetable',
-    description: 'View and manage class period schedules in a structured format to stay organized and prepared every day.',
-    section: 'timetable',
+    description: 'View and manage class schedules in a structured format to stay organized and prepared every day.',
     icon: CalendarClock,
     category: 'academic',
-    isPopular: true,
   },
   {
     id: 'transport_services',
     title: 'Transport & Fleet',
-    description: 'Bus transit routes, pickup locations, driver credentials, and fleet scheduling across Accra districts.',
-    section: 'transport',
+    description: 'Bus transit routes, pickup locations, driver contacts, and termly school transport assignments.',
     icon: Bus,
     category: 'campus',
   },
   {
     id: 'inventory_supplies',
     title: 'Inventory & Supplies',
-    description: 'Textbook stocks, science lab reagents, stationery replenishment, and sports equipment inventory.',
-    section: 'inventory',
+    description: 'Textbook stocks, science lab reagents, stationery replenishment, and campus store inventory.',
+    staffOnly: true,
     icon: Package,
     category: 'campus',
   },
   {
     id: 'reports_analytics',
     title: 'Reports & Analytics Hub',
-    description: 'Enterprise intelligence workspace with 27-module exploration, period-over-period comparison, and charts.',
-    section: 'analytics',
+    description: 'Enterprise intelligence workspace with 27-module exploration, period-over-period trends, and school census.',
     icon: BarChart3,
     category: 'admin',
-    isPopular: true,
+  },
+  {
+    id: 'all_reports_hub',
+    title: 'All Reports Hub (PDF & CSV)',
+    description: 'One-click executive tiles & categorized PDF/CSV exports across fees, attendance, broadsheets, staff & operations.',
+    staffOnly: true,
+    icon: FileText,
+    category: 'admin',
+  },
+  {
+    id: 'student_voice',
+    title: 'Student Voice & Safeguarding',
+    description: 'Anonymous bullying & campus safety reporting, private ticket tracking, lost & found, and admin triage queue.',
+    icon: ShieldAlert,
+    category: 'student',
   },
   {
     id: 'new_admission',
     title: 'New Admission Register',
     description: 'Formal student admission registration with guardian details, emergency contacts, and class placement.',
-    section: 'new_admission',
+    staffOnly: true,
     icon: UserPlus,
     category: 'student',
   },
   {
-    id: 'print_studio',
-    title: 'Global Print & PDF Studio',
-    description: 'Print-ready A4 document preview and vector PDF engine that reliably outputs reports without popup restrictions.',
-    section: 'analytics',
+    id: 'report_scheduling',
+    title: 'Automated Report Scheduling',
+    description: 'Schedule recurring PDF and CSV analytics deliveries for attendance, student census, and fee collection.',
+    staffOnly: true,
     icon: Printer,
     category: 'admin',
-    isPopular: true,
   },
   {
     id: 'classes_levels',
     title: 'Classes & Ghana Levels',
-    description: 'Configure active Creche, Nursery, Kindergarten, Primary, and JHS classes with class teachers.',
-    section: 'classes',
+    description: 'Configure active Creche, Nursery, Kindergarten, Primary, and JHS classes with assigned class teachers.',
+    staffOnly: true,
     icon: Layers,
     category: 'academic',
   },
@@ -231,34 +293,154 @@ const FEATURE_CARDS: FeatureCardItem[] = [
     id: 'school_settings',
     title: 'School Settings & Branding',
     description: 'Custom crest emblem, authorized signatures, academic terms, and institution identity configuration.',
-    section: 'settings',
+    staffOnly: true,
     icon: Building,
     category: 'admin',
   },
   {
     id: 'quick_fee_collect',
     title: 'Quick Fee POS Counter',
-    description: 'Instant counter fee collection with instant receipt generation, balance updates, and payment logs.',
-    section: 'quick_fee',
+    description: 'Instant counter fee collection with immediate GH₵ PDF receipt generation and live ledger balance updates.',
+    staffOnly: true,
     icon: CreditCard,
     category: 'finance',
   },
+  {
+    id: 'qr_scanner',
+    title: 'QR ID Attendance Scanner',
+    description: 'Open the camera QR ID scanner to verify student badges and record real-time roll-call attendance.',
+    icon: QrCode,
+    category: 'campus',
+  },
+  {
+    id: 'staff_attendance',
+    title: 'Staff & Worker Attendance',
+    description: 'Daily clock-in/out register, QR badge check-in, and roll-call tracking for teaching and non-teaching staff.',
+    staffOnly: true,
+    icon: Fingerprint,
+    category: 'admin',
+  },
 ];
+
+export interface ResolvedCardTarget {
+  resolvedSection: NavSection | null;
+  isLinked: boolean;
+  fallbackMessage: string;
+}
+
+export function resolveCardNavigation(
+  card: FeatureCardItem,
+  options: {
+    isStudentOrParent: boolean;
+    school: School | null;
+    allowedSections?: Set<NavSection>;
+  }
+): ResolvedCardTarget {
+  const { isStudentOrParent, school, allowedSections } = options;
+  const registryEntry = MODULE_ROUTE_REGISTRY[card.id];
+  const primarySection = card.section !== undefined ? card.section : registryEntry?.section ?? null;
+  const studentOverride =
+    card.studentSection !== undefined ? card.studentSection : registryEntry?.studentSection;
+  const targetSection =
+    isStudentOrParent && studentOverride !== undefined ? studentOverride : primarySection;
+  const moduleKey = card.moduleKey ?? registryEntry?.moduleKey;
+  const fallbackMessage =
+    card.fallbackMessage || registryEntry?.fallbackMessage || DEFAULT_FALLBACK_MESSAGE;
+
+  if (!targetSection) {
+    return {
+      resolvedSection: null,
+      isLinked: false,
+      fallbackMessage,
+    };
+  }
+
+  if (moduleKey && school?.enabled_modules?.[moduleKey] === false) {
+    return {
+      resolvedSection: targetSection,
+      isLinked: false,
+      fallbackMessage: `The "${card.title}" module is currently turned off in Admin Settings & RBAC.`,
+    };
+  }
+
+  if (allowedSections && !allowedSections.has(targetSection)) {
+    return {
+      resolvedSection: targetSection,
+      isLinked: false,
+      fallbackMessage,
+    };
+  }
+
+  return {
+    resolvedSection: targetSection,
+    isLinked: true,
+    fallbackMessage,
+  };
+}
 
 export function HomePortalView({
   onNavigate,
+  onOpenQrScanner,
   school,
   user,
+  allowedSections,
+  preferences,
+  onSavePreferences,
+  onThemeChange,
+  onOpenTour,
+  onOpenDocs,
 }: {
   onNavigate: (section: NavSection) => void;
+  onOpenQrScanner?: () => boolean;
   school: School | null;
   user: AuthUser | null;
+  allowedSections?: Set<NavSection>;
+  preferences: UserPreferences;
+  onSavePreferences: (next: Partial<UserPreferences>) => Promise<void> | void;
+  onThemeChange: (nextTheme: 'default' | 'light' | 'dark') => void;
+  onOpenTour?: () => void;
+  onOpenDocs?: () => void;
 }) {
+  const { language, currentLanguageMeta, setLanguage, languages, t } = useTranslation();
   const [searchQuery, setSearchQuery] = useState('');
+  const [languageSearch, setLanguageSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<'all' | 'student' | 'academic' | 'finance' | 'campus' | 'admin'>('all');
   const [activeCardId, setActiveCardId] = useState<string>('graduation');
+  const [quickActionsModalOpen, setQuickActionsModalOpen] = useState(false);
+  const [layoutModalOpen, setLayoutModalOpen] = useState(false);
+  const [fallbackNotice, setFallbackNotice] = useState<{
+    title: string;
+    message: string;
+  } | null>(null);
 
-  const filteredCards = FEATURE_CARDS.filter((card) => {
+  const isStudentOrParent = user?.role === 'student' || user?.role === 'parent';
+
+  const visibleCards = useMemo(() => {
+    return FEATURE_CARDS.filter((card) => {
+      const staffRestricted = Boolean(card.staffOnly ?? MODULE_ROUTE_REGISTRY[card.id]?.staffOnly);
+      if (isStudentOrParent && staffRestricted) return false;
+      return true;
+    }).map((card) => {
+      const localizedTitle = t(`home.card.${card.id}.title`, card.title);
+      const localizedDescription = t(`home.card.${card.id}.desc`, card.description);
+      const resolution = resolveCardNavigation(
+        { ...card, title: localizedTitle, description: localizedDescription },
+        {
+          isStudentOrParent,
+          school,
+          allowedSections,
+        }
+      );
+      return {
+        ...card,
+        title: localizedTitle,
+        description: localizedDescription,
+        ...resolution,
+      };
+    });
+  }, [isStudentOrParent, school, allowedSections, t]);
+
+  const filteredCards = visibleCards.filter((card) => {
     const matchesCategory = selectedCategory === 'all' || card.category === selectedCategory;
     const matchesSearch =
       card.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -266,167 +448,586 @@ export function HomePortalView({
     return matchesCategory && matchesSearch;
   });
 
-  const schoolName = school?.name || 'Apex Academy';
+  const pinnedCards = visibleCards.filter((c) => preferences.pinned_actions.includes(c.id));
+
+  const gridClass =
+    preferences.home_layout === 'spacious'
+      ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5'
+      : preferences.home_layout === 'compact'
+      ? 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3'
+      : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4';
+
+  const schoolName = school?.name || 'Sirbus Campus OS';
   const academicYear = school?.academic_year || '2025/2026';
-  const currentTerm = school?.current_term || 'Term 3';
+  const currentTerm = school?.current_term || 'Term 2';
+
+  function handleCardNavigate(card: {
+    id: string;
+    title: string;
+    resolvedSection: NavSection | null;
+    isLinked: boolean;
+    fallbackMessage: string;
+  }) {
+    setActiveCardId(card.id);
+    if (card.id === 'qr_scanner' && onOpenQrScanner) {
+      if (onOpenQrScanner()) {
+        setFallbackNotice(null);
+        return;
+      }
+    }
+    if (card.isLinked && card.resolvedSection) {
+      setFallbackNotice(null);
+      onNavigate(card.resolvedSection);
+      return;
+    }
+    setFallbackNotice({
+      title: card.title,
+      message: card.fallbackMessage || DEFAULT_FALLBACK_MESSAGE,
+    });
+  }
+
+  function handleTriggerQrSpotlight() {
+    if (onOpenQrScanner && onOpenQrScanner()) {
+      setFallbackNotice(null);
+      return;
+    }
+    handleSpotlightNavigate(
+      t('home.addQrScanner', 'Add QR scanner'),
+      isStudentOrParent ? 'status_checker' : 'attendance'
+    );
+  }
+
+  function handleSpotlightNavigate(title: string, targetSection: NavSection) {
+    if (!allowedSections || allowedSections.has(targetSection)) {
+      setFallbackNotice(null);
+      onNavigate(targetSection);
+      return;
+    }
+    setFallbackNotice({
+      title,
+      message: `The "${title}" module is currently not linked or enabled for your account permissions.`,
+    });
+  }
+
+  function togglePinnedAction(id: string) {
+    const current = new Set(preferences.pinned_actions);
+    if (current.has(id)) {
+      current.delete(id);
+    } else {
+      current.add(id);
+    }
+    onSavePreferences({ pinned_actions: Array.from(current) });
+  }
 
   return (
     <div className="space-y-6">
-      {/* Top Welcome Banner with Search & Spotlight */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div className="space-y-1.5 max-w-xl">
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-[#047857] bg-emerald-50 px-2 py-0.5 rounded-md">
-                Enterprise Portal Home
-              </span>
-              <span className="text-slate-300">·</span>
-              <span className="text-xs text-slate-500 font-medium">
-                {academicYear} · {currentTerm}
+      {/* Spotlight Quick-Action Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+        {onOpenTour && (
+          <button
+            type="button"
+            onClick={onOpenTour}
+            className="text-left rounded-xl p-5 bg-gradient-to-br from-emerald-900 to-teal-900 hover:from-emerald-800 hover:to-teal-800 border border-emerald-700/70 text-white relative overflow-hidden transition-all shadow-sm group cursor-pointer"
+          >
+            <div className="relative z-10 flex flex-col justify-between h-full min-h-[112px]">
+              <h3 className="font-display font-medium text-lg text-white">Getting Started Tour</h3>
+              <span className="self-start inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-emerald-600/80 text-xs font-semibold text-emerald-100 bg-emerald-800/60 group-hover:border-emerald-300 transition-colors">
+                <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
+                <span>Interactive Guide</span>
               </span>
             </div>
-            <h2 className="text-2xl font-display font-bold text-slate-900 tracking-tight">
-              Welcome to {schoolName}
-            </h2>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Quick access directory for all academic, student, finance, and campus services.
-              Select any feature card below to navigate directly into the system module.
-            </p>
-          </div>
+          </button>
+        )}
+        {onOpenDocs && (
+          <button
+            type="button"
+            onClick={onOpenDocs}
+            className="text-left rounded-xl p-5 bg-gradient-to-br from-slate-800 to-slate-900 hover:from-slate-700 hover:to-slate-800 border border-slate-700 text-white relative overflow-hidden transition-all shadow-sm group cursor-pointer"
+          >
+            <div className="relative z-10 flex flex-col justify-between h-full min-h-[112px]">
+              <h3 className="font-display font-medium text-lg text-white">System Docs &amp; Privacy</h3>
+              <span className="self-start inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-slate-600 text-xs font-semibold text-slate-200 bg-slate-800 group-hover:border-slate-400 transition-colors">
+                <ShieldCheck className="w-3.5 h-3.5 text-teal-400" />
+                <span>Policy &amp; Terms</span>
+              </span>
+            </div>
+          </button>
+        )}
 
-          {/* Feature Spotlight Card (matching user reference attachment) */}
-          <div className="bg-slate-900 text-white rounded-xl p-4 sm:p-5 w-full lg:w-80 shadow-md border border-slate-800 shrink-0 relative overflow-hidden">
-            <div className="relative z-10 space-y-3">
-              <div className="space-y-1">
-                <h3 className="font-display font-semibold text-sm text-white">
-                  Automate report scheduling &amp; period comparisons
-                </h3>
-                <div className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-slate-800 border border-slate-700 rounded text-[10px] text-slate-300 font-medium">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  <span>New feature</span>
-                </div>
-              </div>
+        <button
+          type="button"
+          onClick={() => setQuickActionsModalOpen(true)}
+          className="text-left rounded-xl p-5 bg-[#1f2430] hover:bg-[#252b39] border border-slate-700/70 text-white relative overflow-hidden transition-all shadow-sm group cursor-pointer"
+        >
+          <div className="relative z-10 flex flex-col justify-between h-full min-h-[112px]">
+            <h3 className="font-display font-medium text-lg text-slate-100">{t('home.addQuickActions')}</h3>
+            <span className="self-start inline-flex items-center px-3 py-1 rounded-full border border-slate-600/80 text-xs font-medium text-slate-200 bg-slate-800/60 group-hover:border-emerald-400/60 transition-colors">
+              {t('ui.newFeature')}
+            </span>
+          </div>
+          <div className="absolute right-4 bottom-4 opacity-15 grid grid-cols-2 gap-1.5 pointer-events-none">
+            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
+            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
+            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
+            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setLayoutModalOpen(true)}
+          className="text-left rounded-xl p-5 bg-[#1f2430] hover:bg-[#252b39] border border-slate-700/70 text-white relative overflow-hidden transition-all shadow-sm group cursor-pointer"
+        >
+          <div className="relative z-10 flex flex-col justify-between h-full min-h-[112px]">
+            <h3 className="font-display font-medium text-lg text-slate-100">{t('home.optimizeHomeLayout')}</h3>
+            <span className="self-start inline-flex items-center px-3 py-1 rounded-full border border-slate-600/80 text-xs font-medium text-slate-200 bg-slate-800/60 group-hover:border-emerald-400/60 transition-colors">
+              {t('ui.design')}
+            </span>
+          </div>
+          <div className="absolute right-4 bottom-3 opacity-15 pointer-events-none">
+            <PencilRuler className="w-16 h-16 text-slate-200" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            handleSpotlightNavigate(
+              t('home.automateReportScheduling'),
+              isStudentOrParent ? 'analytics' : 'report_schedules'
+            )
+          }
+          className="text-left rounded-xl p-5 bg-[#1f2430] hover:bg-[#252b39] border border-slate-700/70 text-white relative overflow-hidden transition-all shadow-sm group cursor-pointer"
+        >
+          <div className="relative z-10 flex flex-col justify-between h-full min-h-[112px]">
+            <h3 className="font-display font-medium text-lg text-slate-100 leading-snug">
+              {t('home.automateReportScheduling')}
+            </h3>
+            <span className="self-start inline-flex items-center px-3 py-1 rounded-full border border-slate-600/80 text-xs font-medium text-slate-200 bg-slate-800/60 group-hover:border-emerald-400/60 transition-colors">
+              {t('ui.newFeature')}
+            </span>
+          </div>
+          <div className="absolute right-4 bottom-4 opacity-15 grid grid-cols-2 gap-1.5 pointer-events-none">
+            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
+            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
+            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
+            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleSpotlightNavigate(t('nav.ai_assistant.short'), 'ai_assistant')}
+          className="text-left rounded-xl p-5 bg-[#1f2430] hover:bg-[#252b39] border border-slate-700/70 text-white relative overflow-hidden transition-all shadow-sm group cursor-pointer"
+        >
+          <div className="relative z-10 flex flex-col justify-between h-full min-h-[112px]">
+            <h3 className="font-display font-medium text-lg text-slate-100 leading-snug">
+              {t('home.addAiCapabilities')}
+            </h3>
+            <span className="self-start inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-slate-600/80 text-xs font-medium text-slate-200 bg-slate-800/60 group-hover:border-blue-400/60 transition-colors">
+              <Sparkles className="w-3.5 h-3.5 text-blue-400 fill-blue-400" />
+              <span>{t('ui.aiFeatures')}</span>
+            </span>
+          </div>
+          <div className="absolute -right-2 -bottom-2 opacity-10 pointer-events-none">
+            <Sparkles className="w-24 h-24 text-slate-200 fill-slate-200" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleTriggerQrSpotlight}
+          className="text-left rounded-xl p-5 bg-[#1f2430] hover:bg-[#252b39] border border-slate-700/70 text-white relative overflow-hidden transition-all shadow-sm group cursor-pointer"
+        >
+          <div className="relative z-10 flex flex-col justify-between h-full min-h-[112px]">
+            <h3 className="font-display font-medium text-lg text-slate-100 leading-snug">
+              {t('home.addQrScanner', 'Add QR scanner')}
+            </h3>
+            <span className="self-start inline-flex items-center px-3 py-1 rounded-full border border-slate-600/80 text-xs font-medium text-slate-200 bg-slate-800/60 group-hover:border-emerald-400/60 transition-colors">
+              {t('ui.newFeature')}
+            </span>
+          </div>
+          <div className="absolute right-4 bottom-4 opacity-15 grid grid-cols-2 gap-1.5 pointer-events-none">
+            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
+            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
+            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
+            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
+          </div>
+        </button>
+      </div>
+
+      {fallbackNotice && (
+        <div
+          role="alert"
+          className="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-display text-sm font-semibold text-amber-900 dark:text-amber-200">
+                {fallbackNotice.title} — {t('home.moduleNotLinked')}
+              </p>
+              <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5">{fallbackNotice.message}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {allowedSections?.has('governance') && (
               <button
                 type="button"
-                onClick={() => onNavigate('analytics')}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400 hover:text-emerald-300 transition-colors group"
+                onClick={() => {
+                  setFallbackNotice(null);
+                  onNavigate('governance');
+                }}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg"
               >
-                <span>Launch Analytics Hub</span>
-                <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                {t('home.manageModules')}
               </button>
-            </div>
-            {/* Background 4-box decorative tiles matching user attachment */}
-            <div className="absolute right-3 bottom-3 opacity-15 flex flex-col gap-1.5 pointer-events-none">
-              <div className="flex gap-1.5">
-                <div className="w-6 h-6 rounded-md bg-white" />
-                <div className="w-6 h-6 rounded-md bg-white" />
-              </div>
-              <div className="flex gap-1.5">
-                <div className="w-6 h-6 rounded-md bg-white" />
-                <div className="w-6 h-6 rounded-md bg-white" />
-              </div>
-            </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setFallbackNotice(null)}
+              className="px-3 py-1.5 text-xs font-medium text-amber-900 dark:text-amber-200 bg-white/80 dark:bg-slate-800 border border-amber-300 dark:border-amber-700 rounded-lg"
+            >
+              {t('ui.dismiss')}
+            </button>
           </div>
         </div>
+      )}
 
-        {/* Search Bar & Category Segment Controls */}
-        <div className="mt-6 pt-5 border-t border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          {/* Category Filter Tabs */}
-          <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100/80 rounded-lg">
-            {[
-              { id: 'all', label: 'All Services' },
-              { id: 'student', label: 'Students & Admissions' },
-              { id: 'academic', label: 'Academics & Exams' },
-              { id: 'finance', label: 'Fees & Finance' },
-              { id: 'campus', label: 'Campus & Facilities' },
-              { id: 'admin', label: 'Administration' },
-            ].map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setSelectedCategory(cat.id as any)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${
-                  selectedCategory === cat.id
-                    ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {cat.label}
-              </button>
-            ))}
+      {/* Pinned Quick Actions Strip */}
+      {pinnedCards.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mr-1">
+              <Pin className="w-3.5 h-3.5 text-[#047857] dark:text-emerald-400" />
+              <span>{t('home.quickActionsLabel')}</span>
+            </span>
+            {pinnedCards.map((pc) => {
+              const Icon = pc.icon;
+              return (
+                <button
+                  key={pc.id}
+                  type="button"
+                  onClick={() => handleCardNavigate(pc)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 bg-[#faf8f3] dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-[#047857] dark:hover:border-emerald-500 rounded-lg transition-colors cursor-pointer"
+                >
+                  <Icon className="w-3.5 h-3.5 text-[#047857] dark:text-emerald-400" />
+                  <span>{pc.title}</span>
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={() => setQuickActionsModalOpen(true)}
+            className="text-xs font-semibold text-[#047857] dark:text-emerald-400 hover:underline"
+          >
+            {t('ui.customize')}
+          </button>
+        </div>
+      )}
+
+      {/* Search & Filter Toolbar */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-2xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <p className="text-[11px] font-mono uppercase tracking-wider text-[#047857] dark:text-emerald-400 font-semibold">
+              {schoolName} · {academicYear} · {currentTerm}
+            </p>
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white mt-0.5">
+              {t('home.directoryHeading')}
+            </h2>
           </div>
 
-          {/* Search Input */}
-          <div className="relative w-full md:w-72">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <div className="relative w-full sm:w-72">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
-              placeholder="Search features (e.g., fees, results)..."
+              placeholder={t('home.searchServices')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#047857] focus:bg-white transition-all"
+              className="w-full pl-9 pr-3 py-2 text-xs bg-[#faf8f3] dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-[#047857]"
             />
           </div>
         </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100/80 dark:bg-slate-800 rounded-lg self-start">
+          {[
+            { id: 'all', label: t('home.cat.all') },
+            { id: 'student', label: t('home.cat.student') },
+            { id: 'academic', label: t('home.cat.academic') },
+            { id: 'finance', label: t('home.cat.finance') },
+            { id: 'campus', label: t('home.cat.campus') },
+            { id: 'admin', label: t('home.cat.admin') },
+          ].map((cat) => (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setSelectedCategory(cat.id as typeof selectedCategory)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${
+                selectedCategory === cat.id
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              {cat.label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {/* Feature Cards Grid (Faithfully modeled after user's reference image_a697019b.png) */}
-      <div>
-        <div className="flex items-center justify-between pb-3">
-          <p className="text-xs font-medium text-slate-500">
-            Showing {filteredCards.length} active ERP modules &amp; student services
-          </p>
-          <span className="text-[11px] font-mono text-slate-400">
-            Click any card to open module
-          </span>
-        </div>
+      {/* Feature Cards Grid — all cards clickable with automatic route resolution & fallback */}
+      <div className={gridClass}>
+        {filteredCards.map((card) => {
+          const Icon = card.icon;
+          const isActive = activeCardId === card.id;
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {filteredCards.map((card) => {
-            const Icon = card.icon;
-            const isActive = activeCardId === card.id;
-
-            return (
-              <div
-                key={card.id}
-                onClick={() => {
-                  setActiveCardId(card.id);
-                  onNavigate(card.section);
-                }}
-                className={`group bg-white rounded-lg p-5 cursor-pointer transition-all duration-150 flex flex-col justify-between min-h-[140px] ${
-                  isActive
-                    ? 'border-2 border-emerald-600 shadow-xs ring-1 ring-emerald-500/20'
-                    : 'border border-slate-200 hover:border-emerald-500 hover:shadow-md'
-                }`}
-              >
-                <div className="space-y-3">
-                  {/* Top Icon matching user attachment */}
-                  <div className="text-slate-800 group-hover:text-[#047857] transition-colors">
+          return (
+            <button
+              key={card.id}
+              type="button"
+              onClick={() => handleCardNavigate(card)}
+              className={`text-left group bg-white dark:bg-slate-900 rounded-lg transition-all duration-150 flex flex-col justify-between cursor-pointer ${
+                preferences.home_layout === 'compact' ? 'p-4 min-h-[132px]' : 'p-5 min-h-[156px]'
+              } ${
+                !card.isLinked
+                  ? 'border border-dashed border-slate-300 dark:border-slate-700 opacity-85 hover:border-amber-400'
+                  : isActive
+                  ? 'border-2 border-emerald-600 dark:border-emerald-500 shadow-xs bg-emerald-50/30 dark:bg-emerald-950/20'
+                  : 'border border-slate-200 dark:border-slate-800 hover:border-emerald-500 dark:hover:border-emerald-400 hover:shadow-md'
+              }`}
+            >
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-slate-800 dark:text-slate-200 group-hover:text-[#047857] dark:group-hover:text-emerald-400 transition-colors">
                     <Icon className="w-5 h-5 stroke-[1.75]" />
                   </div>
-
-                  {/* Title in distinctive dark green font */}
-                  <div className="space-y-1">
-                    <h3 className="font-display font-semibold text-sm text-[#047857] group-hover:text-[#065f46] tracking-tight">
-                      {card.title}
-                    </h3>
-                    <p className="text-xs text-slate-600 leading-relaxed line-clamp-3">
-                      {card.description}
-                    </p>
-                  </div>
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 group-hover:text-[#047857] dark:group-hover:text-emerald-400 group-hover:translate-x-0.5 transition-all" />
                 </div>
 
-                <div className="pt-3 flex items-center justify-between text-[11px] text-slate-400 group-hover:text-emerald-700 transition-colors">
-                  <span className="font-mono text-[10px] uppercase tracking-wider">
-                    {card.category}
-                  </span>
-                  <ArrowRight className="w-3.5 h-3.5 opacity-0 group-hover:opacity-100 transition-opacity" />
+                <div className="space-y-1.5">
+                  <h3 className="font-display font-semibold text-sm text-[#047857] dark:text-emerald-400 group-hover:text-[#065f46] dark:group-hover:text-emerald-300 tracking-tight">
+                    {card.title}
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-3">
+                    {card.isLinked
+                      ? card.description
+                      : `${card.description} ${t('home.disabledNote')}`}
+                  </p>
                 </div>
               </div>
-            );
-          })}
-        </div>
+            </button>
+          );
+        })}
       </div>
+
+      {/* Default Fallback Modal (guarantees visibility regardless of scroll offset) */}
+      <Modal
+        open={Boolean(fallbackNotice)}
+        onClose={() => setFallbackNotice(null)}
+        title={fallbackNotice ? `${fallbackNotice.title} — ${t('home.moduleNotLinked')}` : t('home.moduleNotLinked')}
+        subtitle={t('home.fallbackSubtitle')}
+      >
+        {fallbackNotice && (
+          <div className="space-y-4">
+            <div className="flex items-start gap-3 p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800">
+              <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <p className="text-xs sm:text-sm text-amber-900 dark:text-amber-200 leading-relaxed">
+                {fallbackNotice.message}
+              </p>
+            </div>
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              {allowedSections?.has('governance') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFallbackNotice(null);
+                    onNavigate('governance');
+                  }}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg"
+                >
+                  {t('home.openGovernance')}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setFallbackNotice(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 rounded-lg"
+              >
+                {t('ui.close')}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Add Quick Actions Modal */}
+      <Modal
+        open={quickActionsModalOpen}
+        onClose={() => setQuickActionsModalOpen(false)}
+        title={t('home.customizePinnedTitle')}
+        subtitle={t('home.customizePinnedSubtitle')}
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-80 overflow-y-auto pr-1">
+            {visibleCards.map((c) => {
+              const pinned = preferences.pinned_actions.includes(c.id);
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => togglePinnedAction(c.id)}
+                  className={`flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-medium text-left transition-colors ${
+                    pinned
+                      ? 'border-[#047857] bg-emerald-50 dark:bg-emerald-950/50 text-[#047857] dark:text-emerald-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <span className="truncate">{c.title}</span>
+                  {pinned && <Check className="w-4 h-4 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex justify-end pt-3 border-t border-slate-200 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setQuickActionsModalOpen(false)}
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg"
+            >
+              {t('ui.done')}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Optimize Home Layout Modal */}
+      <Modal
+        open={layoutModalOpen}
+        onClose={() => setLayoutModalOpen(false)}
+        title={t('home.optimizeLayoutTitle')}
+        subtitle={t('home.optimizeLayoutSubtitle')}
+      >
+        <div className="space-y-5">
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              {t('home.cardGridDensity')}
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'standard', label: t('profile.layoutStandard') },
+                  { id: 'spacious', label: t('profile.layoutSpacious') },
+                  { id: 'compact', label: t('profile.layoutCompact') },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onSavePreferences({ home_layout: opt.id })}
+                  className={`px-3 py-2.5 text-xs font-semibold rounded-lg border transition-colors ${
+                    preferences.home_layout === opt.id
+                      ? 'border-[#047857] bg-emerald-50 dark:bg-emerald-950/50 text-[#047857] dark:text-emerald-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              {t('home.workspaceTheme')}
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'default', label: t('profile.themeDefault') },
+                  { id: 'light', label: t('profile.themeLight') },
+                  { id: 'dark', label: t('profile.themeDark') },
+                ] as const
+              ).map((thm) => (
+                <button
+                  key={thm.id}
+                  type="button"
+                  onClick={() => onThemeChange(thm.id)}
+                  className={`px-3 py-2.5 text-xs font-semibold rounded-lg border transition-colors ${
+                    preferences.theme === thm.id
+                      ? 'border-[#047857] bg-emerald-50 dark:bg-emerald-950/50 text-[#047857] dark:text-emerald-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {thm.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                {t('profile.interfaceLanguage')} ({languages.length})
+              </label>
+              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-[#047857] dark:text-emerald-300">
+                {currentLanguageMeta.label} · {currentLanguageMeta.badge}
+              </span>
+            </div>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={languageSearch}
+                onChange={(e) => setLanguageSearch(e.target.value)}
+                placeholder="Search any world language (e.g. French, Arabic, Twi, Japanese, Zulu)..."
+                className="w-full pl-8 pr-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-[#047857]"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-48 overflow-y-auto pr-1">
+              {languages
+                .filter((lang) => {
+                  const q = languageSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    lang.label.toLowerCase().includes(q) ||
+                    lang.nativeLabel.toLowerCase().includes(q) ||
+                    lang.code.toLowerCase().includes(q) ||
+                    lang.region.toLowerCase().includes(q)
+                  );
+                })
+                .map((lang) => (
+                  <button
+                    key={lang.code}
+                    type="button"
+                    onClick={() => setLanguage(lang.code as AppLanguage)}
+                    className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors flex items-center justify-between gap-2 text-left ${
+                      language === lang.code
+                        ? 'border-[#047857] bg-emerald-50 dark:bg-emerald-950/50 text-[#047857] dark:text-emerald-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate">{lang.label}</p>
+                      <p className="text-[10px] font-normal opacity-80 truncate">{lang.nativeLabel}</p>
+                    </div>
+                    <span className="text-[10px] font-mono opacity-80 shrink-0">{lang.badge}</span>
+                  </button>
+                ))}
+            </div>
+          </div>
+
+          <div className="flex justify-end pt-3 border-t border-slate-200 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setLayoutModalOpen(false)}
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg"
+            >
+              {t('ui.saveAndClose')}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

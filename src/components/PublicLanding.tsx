@@ -1,25 +1,54 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Award,
+  BarChart3,
   BookOpen,
   Building2,
   CalendarCheck,
   Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Cookie,
   CreditCard,
+  DatabaseBackup,
+  FileSpreadsheet,
+  FileText,
   GraduationCap,
   KeyRound,
   Lock,
   MailCheck,
+  Pause,
+  Play,
   QrCode,
+  Receipt,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
+  Upload,
   UserCheck,
   Users,
+  Wallet,
+  X,
 } from 'lucide-react';
 import { api, setAuthToken } from '../api';
-import { GHANA_EDUCATION_LEVELS, getClassesForLevels } from '../ghanaConfig';
-import type { AuthUser, EducationLevelKey, ModuleKey, School, UserRole } from '../types';
+import {
+  GHANA_EDUCATION_LEVELS,
+  SCHOOL_TYPE_PROFILES,
+  type SchoolTypeProfile,
+  getClassesForLevels,
+  getRecommendedModulesForLevels,
+} from '../ghanaConfig';
+import type {
+  AuthUser,
+  EducationLevelKey,
+  LicenseInquiryPayload,
+  LicenseInquiryResponse,
+  ModuleKey,
+  School,
+  UserRole,
+} from '../types';
 
 interface PublicLandingProps {
   onAuthSuccess: (payload: { token: string; user: AuthUser; school: School }) => void;
@@ -37,13 +66,13 @@ const PORTAL_ROLES: Array<{
     id: 'admin',
     label: 'Administrator',
     placeholder: 'admin@yourschool.org or ADM-001',
-    hint: 'Full multi-tenant school governance, levels, modules, custom RBAC, audit logs & backups.',
+    hint: 'Full school governance, levels, modules, staff permissions, activity history & daily backups.',
   },
   {
     id: 'staff',
     label: 'Staff / Non-Staff',
     placeholder: 'e.rostova@northbridge.edu or FAC-101 / STF-201',
-    hint: 'Headteachers, Teachers, Accountants, Bursars, Secretaries, Librarians & Receptionists.',
+    hint: 'Headteachers, Teachers, Accountants, Bursars, Secretaries, Librarians, Security & Storekeepers.',
   },
   {
     id: 'student',
@@ -59,48 +88,262 @@ const PORTAL_ROLES: Array<{
   },
 ];
 
-const PRICING_PLANS = [
+const PRICING_PLANS: Array<{
+  name: string;
+  badge: string;
+  price: string;
+  period: string;
+  capacity: string;
+  description: string;
+  ctaLabel: string;
+  inquiryEdition?: 'Enterprise' | 'One-Time Lifetime';
+  featured?: boolean;
+  highlightAmber?: boolean;
+  features: string[];
+}> = [
+  {
+    name: '30-Day Trial',
+    badge: 'Evaluate Free',
+    price: 'Free',
+    period: 'for 30 days',
+    capacity: 'Full School Sandbox',
+    description:
+      'Set up your campus, import students & fees cleanly, test QR attendance and 30/70 report sheets risk-free.',
+    ctaLabel: 'Start 30-Day Free Trial',
+    features: [
+      'Instant Creche through JHS 3 campus workspace setup',
+      'All 26 school modules unlocked for evaluation',
+      'Spreadsheet Import Studio & All Reports Hub included',
+      'Keep every record seamlessly when you upgrade later',
+    ],
+  },
   {
     name: 'Starter',
-    price: '$29',
+    badge: 'Small Schools',
+    price: '$0',
     period: '/month',
-    capacity: 'Up to 250 students',
-    description: 'Creche through Primary & JHS setup with QR attendance and automated 30/70 report cards.',
+    capacity: 'Up to 150 students',
+    description:
+      'Essential enrollment, daily roll-call, and terminal report card generation for growing nurseries & primary schools.',
+    ctaLabel: 'Start with Starter',
     features: [
-      'Isolated school workspace & Ghana class provisioning',
-      'QR ID card badges & camera roll-call attendance',
-      '30% Class / 70% Exam terminal report PDFs',
-      'Admin, Staff, Student & multi-child Parent portals',
+      'Creche, Nursery, KG & Primary class management',
+      '30% Class / 70% Exam automated broadsheets',
+      'Student & parent portal login cards',
+      'Branded A4 PDF report cards & fee receipts',
     ],
   },
   {
     name: 'Growth',
-    price: '$79',
-    period: '/month',
+    badge: 'Most Popular',
+    price: '$49',
+    period: '/term',
     capacity: 'Up to 1,200 students',
     featured: true,
-    description: 'Full 26-module campus OS with custom RBAC, admissions, fees, payroll, library & transport.',
+    description:
+      'Complete cloud campus edition with daily automatic backups, parent SMS/WhatsApp reminders, payroll & continuous updates.',
+    ctaLabel: 'Select Growth Plan',
     features: [
-      'Everything in Starter plus all 26 modular features',
-      'Custom roles with 7-action permissions & user overrides',
-      'Fee structures, tuition invoicing, expenses & payroll',
-      'Immutable audit logs & scoped JSON database backups',
+      'Daily automatic Cloud & Email Backup protection',
+      '30/70 report sheets & official alumni transcripts',
+      'Custom staff & worker access rights across all portals',
+      'Mobile app experience + Priority Ghanaian School Support',
     ],
   },
   {
-    name: 'District',
-    price: '$199',
-    period: '/month',
-    capacity: 'Unlimited campuses',
-    description: 'Multi-school network control for education directorates, religious trusts, and academy groups.',
+    name: 'Enterprise',
+    badge: 'Multi-Campus',
+    price: 'Custom',
+    period: '/group pricing',
+    capacity: '1,200+ students · Multiple campuses',
+    description:
+      'Built for large Basic & JHS academies or school groups needing unified oversight, custom domain branding & onboarding help.',
+    ctaLabel: 'Request Enterprise Quote',
+    inquiryEdition: 'Enterprise',
     features: [
-      'Strict per-school tenant data & RBAC isolation',
-      'Independent level & module setups per campus',
-      'Timetables, homework, hostel, transport & inventory',
-      'Priority onboarding & data migration support',
+      'Central oversight across multiple sister campuses',
+      'Custom school seal, digital signatures & dedicated onboarding',
+      'Dedicated live data migration from Excel or legacy software',
+      'Priority phone & WhatsApp engineering assistance',
+    ],
+  },
+  {
+    name: 'One-Time Lifetime',
+    badge: 'Perpetual Ownership',
+    price: 'Negotiate',
+    period: 'One-Time License',
+    capacity: 'Unlimited Students & Alumni',
+    highlightAmber: true,
+    description:
+      'Own a lifetime school license with zero recurring monthly bills. Contact our team to agree on a one-time fee suited to your school.',
+    ctaLabel: 'Contact & Negotiate License',
+    inquiryEdition: 'One-Time Lifetime',
+    features: [
+      'One-time lifetime fee tailored to your school enrollment',
+      'Full Backup Recovery Key & encrypted school data ownership',
+      'Cloud or local campus server setup with guided data import',
+      'Direct onboarding specialist, school seal & staff training',
     ],
   },
 ];
+
+interface ShowcaseSlide {
+  id: string;
+  shortTab: string;
+  screenName: string;
+  title: string;
+  headline: string;
+  summary: string;
+  highlights: string[];
+  badgeText: string;
+  metricLabel: string;
+  metricValue: string;
+  cards: Array<{ label: string; value: string; note: string; accent: 'emerald' | 'amber' | 'sky' }>;
+  previewRows: Array<{ col1: string; col2: string; col3: string; status: string }>;
+}
+
+const SHOWCASE_SLIDES: ShowcaseSlide[] = [
+  {
+    id: 'command',
+    shortTab: '01 · Overview',
+    screenName: 'School Dashboard',
+    title: 'Daily School Pulse',
+    headline: 'Track Admissions, Attendance & Fee Collections at a Glance',
+    summary:
+      'See active students, today’s roll-call rate, top performers, and a live 5-event campus activity feed—ready to print for morning briefings.',
+    highlights: ['Live 5-Event Activity Feed', 'Weekly & Monthly Attendance Charts', '1-Click Executive Summary PDF'],
+    badgeText: 'Every School Keeps Private Data',
+    metricLabel: 'Today Roll-Call',
+    metricValue: '98.4% Present',
+    cards: [
+      { label: 'Active Learners', value: '482', note: 'Creche – JHS 3', accent: 'emerald' },
+      { label: 'Fees Collected', value: 'GH₵ 48,920', note: 'Term 2 Total', accent: 'amber' },
+      { label: 'Staff On Duty', value: '34 / 35', note: '97% Checked In', accent: 'sky' },
+    ],
+    previewRows: [
+      { col1: 'New Admission · ADM-26-1142', col2: 'Basic 4A Enrolled', col3: 'Just now', status: 'Done' },
+      { col1: 'Fee Receipt · INV-2026-084', col2: 'GH₵ 1,250.00 Paid', col3: '2m ago', status: 'Paid' },
+      { col1: '30/70 Marks · Science', col2: 'Basic 6 · 34 Graded', col3: '11m ago', status: 'Saved' },
+    ],
+  },
+  {
+    id: 'academics',
+    shortTab: '02 · 30/70 Reports',
+    screenName: 'Terminal Report Studio',
+    title: 'Automated Terminal Reports & Official Transcripts',
+    headline: 'Zero Manual Grading Math. Competition Ranking Built In.',
+    summary:
+      'Enter 30% class work and 70% exam scores once. Sirbus ranks every subject automatically, builds A4 Terminal Report Cards, and prints stamped alumni transcripts.',
+    highlights: ['30/70 Weighted Grading', 'Official Alumni Transcripts', 'Signed A4 Letterhead PDFs'],
+    badgeText: 'Official School Seal & Signatures',
+    metricLabel: 'Report Verification',
+    metricValue: 'Headteacher Signed',
+    cards: [
+      { label: 'Class Score', value: '30%', note: 'Tests & Homework', accent: 'sky' },
+      { label: 'Exam Score', value: '70%', note: 'End of Term', accent: 'emerald' },
+      { label: 'Auto Rank', value: '1st, 2nd, 3rd', note: 'Tie-Aware Formula', accent: 'amber' },
+    ],
+    previewRows: [
+      { col1: 'Mathematics (Basic 4B)', col2: '29.0 + 68.0 = 97.0%', col3: '1st', status: 'Excellent' },
+      { col1: 'Integrated Science (Basic 4B)', col2: '27.5 + 63.2 = 90.7%', col3: '2nd', status: 'Excellent' },
+      { col1: 'English Language (Basic 4B)', col2: '26.0 + 59.5 = 85.5%', col3: '4th', status: 'Very Good' },
+    ],
+  },
+  {
+    id: 'qr_seating',
+    shortTab: '03 · QR & Exam Halls',
+    screenName: 'Exam Seating & QR Check-In',
+    title: 'QR Student Badges & Conflict-Free Exam Seating',
+    headline: 'Scan QR ID Cards at Roll-Call & Seat Exam Halls Fairly',
+    summary:
+      'Print photo ID cards and adhesive QR desk stickers, check students in from any phone or tablet, arrange balanced exam halls, and record extra booklets live.',
+    highlights: ['Camera QR Roll-Call', 'Printable QR Desk Stickers', 'Proctor Tablet Incident Log'],
+    badgeText: 'Instant SMS & WhatsApp Seat Alerts',
+    metricLabel: 'Hall Seating Mode',
+    metricValue: 'Mixed-Class Seating',
+    cards: [
+      { label: 'Assembly Hall', value: '48 Desks', note: '6 Rows × 8 Cols', accent: 'emerald' },
+      { label: 'Checked In', value: '46 / 48', note: 'QR Verified', accent: 'sky' },
+      { label: 'Extra Booklets', value: '3 Issued', note: 'Logged Live', accent: 'amber' },
+    ],
+    previewRows: [
+      { col1: 'Desk R1-C1 · ADM-26-1001', col2: 'Basic 5 · Checked In', col3: '08:14 AM', status: 'QR Scan' },
+      { col1: 'Desk R1-C2 · ADM-26-1044', col2: 'JHS 2 · Seated Beside Basic 5', col3: '08:15 AM', status: 'Ready' },
+      { col1: 'Desk R3-C4 · Answer Sheet', col2: 'Extra Booklet (+1) Issued', col3: '09:40 AM', status: 'Noted' },
+    ],
+  },
+  {
+    id: 'finance',
+    shortTab: '04 · Fees & Payroll',
+    screenName: 'Bursar Counter & Payroll',
+    title: 'Tuition Receipts Linked Directly to Staff Payroll',
+    headline: 'Fast Cashier Receipts, Parent Alerts & Attendance-Based Pay',
+    summary:
+      'Collect fees via Cash, Bank, or Mobile Money with instant Accountant-signed PDF receipts, send WhatsApp fee reminders, and calculate staff salaries with overtime & lateness.',
+    highlights: ['Quick Fee Collect Counter', 'Protected Deletion Audit Book', 'Attendance-Linked Payslips'],
+    badgeText: 'Bursar & Headmaster Signatures',
+    metricLabel: 'Accepted Channels',
+    metricValue: 'MTN MoMo · Cash · Bank',
+    cards: [
+      { label: 'Today Counter', value: 'GH₵ 6,450', note: '14 Receipts Printed', accent: 'emerald' },
+      { label: 'Overtime Added', value: '+GH₵ 240', note: 'Synced from Clock-In', accent: 'sky' },
+      { label: 'Expense Vouchers', value: 'GH₵ 410', note: 'Approved Today', accent: 'amber' },
+    ],
+    previewRows: [
+      { col1: 'Quick Receipt #RC-908', col2: 'Basic 3 Tuition Settled', col3: 'GH₵ 950.00', status: 'Receipt' },
+      { col1: 'Monthly Payslip · FAC-101', col2: 'Net Salary + 6.5h Overtime', col3: 'GH₵ 3,420.00', status: 'Approved' },
+      { col1: 'Voucher #VCH-112', col2: 'Science Lab Supplies', col3: 'GH₵ 410.00', status: 'Paid' },
+    ],
+  },
+  {
+    id: 'reports_import',
+    shortTab: '05 · Reports & Import',
+    screenName: 'All Reports & Import Studio',
+    title: 'Color-Coded Reports Hub & Clean Spreadsheet Import',
+    headline: 'Every School Report & Easy Excel/CSV Import on One Screen',
+    summary:
+      'Browse organized report tiles across Students, Fees, Exams, Exports & Campus Tools. Bring in existing student, staff, payment & library lists cleanly with step-by-step previews.',
+    highlights: ['8 Clean Import Categories', '1-Click Sample Templates', 'Branded PDF & Excel Downloads'],
+    badgeText: 'Crest + Official Signatories Included',
+    metricLabel: 'Import Checker',
+    metricValue: 'Preview Before Saving',
+    cards: [
+      { label: 'Student Reports', value: '4 Tools', note: 'Enquiry, Archive, Census', accent: 'emerald' },
+      { label: 'Fee & Accounts', value: '5 Tools', note: 'Receipts, Defaulters', accent: 'amber' },
+      { label: 'Data Import', value: '8 Templates', note: 'CSV / Excel Ready', accent: 'sky' },
+    ],
+    previewRows: [
+      { col1: 'Import Students Sheet', col2: '130 Rows Checked & Clean', col3: '0 Errors', status: 'Ready' },
+      { col1: 'Class-wise Fee Summary', col2: 'All Active Classes Exported', col3: 'PDF / CSV', status: 'Done' },
+      { col1: 'Executive Report Pack', col2: 'School Crest + Signatures', col3: 'A4 PDF', status: 'Print' },
+    ],
+  },
+  {
+    id: 'backup_rbac',
+    shortTab: '06 · Backups & Roles',
+    screenName: 'Safety Backups & Access Control',
+    title: 'Daily Automatic Backups & Clear Staff Access Controls',
+    headline: 'Automatic Cloud & Email Safety Copies + Custom Role Permissions',
+    summary:
+      'Keep daily backups saved automatically on your computer, Cloud Drive, or Principal email inbox. Decide exactly what each teacher, bursar, librarian, or security officer can see and approve.',
+    highlights: ['Daily Auto + Manual Backups', 'One-Click Safety Recovery Key', 'Clear Per-Staff Role Rules'],
+    badgeText: 'Never Lose School Records',
+    metricLabel: 'Backup Protection',
+    metricValue: 'Daily Auto Safety Copy',
+    cards: [
+      { label: 'Auto Backup', value: 'Daily ON', note: 'Verified Copy Saved', accent: 'emerald' },
+      { label: 'Cloud & Email', value: 'Synced', note: 'Principal + Bursar Cc', accent: 'sky' },
+      { label: 'Staff Access Rules', value: '11 Roles', note: 'View · Edit · Approve', accent: 'amber' },
+    ],
+    previewRows: [
+      { col1: 'Daily Backup · school_auto.json', col2: 'Complete School Snapshot', col3: '42.4 KB', status: 'Verified' },
+      { col1: 'Recovery Key File (.key)', col2: 'For Moving to a New PC', col3: 'Protected', status: 'Issued' },
+      { col1: 'Bursar & Officer Rights', col2: 'Scoped Access Enabled', col3: 'Active', status: 'Saved' },
+    ],
+  },
+];
+
+const CONSENT_STORAGE_KEY = 'sirbus_consent_v1';
 
 const OPTIONAL_CAMPUS_MODULES: Array<{ key: ModuleKey; label: string }> = [
   { key: 'library', label: 'Library Management' },
@@ -129,6 +372,7 @@ export function PublicLanding({
   const [resetNewPassword, setResetNewPassword] = useState('');
   const [resetStep, setResetStep] = useState<'request' | 'confirm'>('request');
 
+  const [selectedSchoolTypeId, setSelectedSchoolTypeId] = useState<string>('basic_full');
   const [selectedLevels, setSelectedLevels] = useState<EducationLevelKey[]>(['primary', 'jhs']);
   const [optionalModules, setOptionalModules] = useState<Record<string, boolean>>({
     library: true,
@@ -144,7 +388,7 @@ export function PublicLanding({
     email: '',
     full_name: '',
     password: '',
-    plan: 'Growth',
+    plan: '30-Day Trial',
   });
   const [otpCodeInput, setOtpCodeInput] = useState('');
   const [otpSending, setOtpSending] = useState(false);
@@ -153,17 +397,115 @@ export function PublicLanding({
   const [otpVerificationToken, setOtpVerificationToken] = useState('');
   const [otpDemoCode, setOtpDemoCode] = useState<string | null>(null);
 
+  // FL Studio-style Showcase Slideshow state
+  const [slideIdx, setSlideIdx] = useState(0);
+  const [slideshowPlaying, setSlideshowPlaying] = useState(true);
+
+  useEffect(() => {
+    if (!slideshowPlaying) return;
+    const timer = setInterval(() => {
+      setSlideIdx((prev) => (prev + 1) % SHOWCASE_SLIDES.length);
+    }, 5200);
+    return () => clearInterval(timer);
+  }, [slideshowPlaying]);
+
+  // Cookie, Cache & License Agreement Pop-up state
+  const [consentOpen, setConsentOpen] = useState(false);
+  const [showAgreementDetails, setShowAgreementDetails] = useState(false);
+  const [consentChoice, setConsentChoice] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(CONSENT_STORAGE_KEY);
+      if (!saved) {
+        setConsentOpen(true);
+      } else {
+        setConsentChoice(saved);
+      }
+    } catch {
+      setConsentOpen(true);
+    }
+  }, []);
+
+  function saveConsent(choice: 'accepted_all' | 'essential_only') {
+    try {
+      localStorage.setItem(
+        CONSENT_STORAGE_KEY,
+        JSON.stringify({ choice, timestamp: new Date().toISOString() })
+      );
+    } catch {
+      // Ignore storage write error
+    }
+    setConsentChoice(choice);
+    setConsentOpen(false);
+  }
+
+  // One-Time Lifetime License Contact & Negotiate Modal state
+  const [negotiateOpen, setNegotiateOpen] = useState(false);
+  const [negotiateSubmitting, setNegotiateSubmitting] = useState(false);
+  const [negotiateError, setNegotiateError] = useState<string | null>(null);
+  const [negotiateSuccess, setNegotiateSuccess] = useState<LicenseInquiryResponse | null>(null);
+  const [negotiateForm, setNegotiateForm] = useState<LicenseInquiryPayload>({
+    school_name: '',
+    contact_name: '',
+    email: '',
+    phone: '',
+    country: 'Ghana',
+    student_count: '250 - 800 students',
+    edition: 'One-Time Lifetime',
+    preferred_channel: 'WhatsApp',
+    notes: '',
+  });
+
+  async function handleSubmitNegotiation(e: React.FormEvent) {
+    e.preventDefault();
+    setNegotiateSubmitting(true);
+    setNegotiateError(null);
+    try {
+      const res = await api.submitLicenseInquiry(negotiateForm);
+      setNegotiateSuccess(res);
+    } catch (err: unknown) {
+      setNegotiateError(err instanceof Error ? err.message : 'Unable to submit license inquiry');
+    } finally {
+      setNegotiateSubmitting(false);
+    }
+  }
+
+  const activeSlide = SHOWCASE_SLIDES[slideIdx];
   const selectedRoleMeta = PORTAL_ROLES.find((r) => r.id === loginRole)!;
   const previewClasses = useMemo(() => getClassesForLevels(selectedLevels), [selectedLevels]);
+  const recommendedModules = useMemo(
+    () =>
+      getRecommendedModulesForLevels(selectedLevels, {
+        includeHostel: Boolean(optionalModules.hostel),
+        overrides: optionalModules as Partial<Record<ModuleKey, boolean>>,
+      }),
+    [selectedLevels, optionalModules]
+  );
+  const openedModuleCount = useMemo(
+    () => Object.values(recommendedModules).filter(Boolean).length,
+    [recommendedModules]
+  );
 
   function toggleLevel(key: EducationLevelKey) {
+    setSelectedSchoolTypeId('custom');
     setSelectedLevels((prev) =>
       prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]
     );
   }
 
-  function applyLevelPreset(preset: EducationLevelKey[]) {
-    setSelectedLevels(preset);
+  function applySchoolTypeProfile(profile: SchoolTypeProfile) {
+    setSelectedSchoolTypeId(profile.id);
+    setSelectedLevels(profile.levels);
+    const rec = getRecommendedModulesForLevels(profile.levels, {
+      includeHostel: Boolean(profile.includeBoardingHostel),
+    });
+    setOptionalModules({
+      library: rec.library,
+      transport: rec.transport,
+      hostel: rec.hostel,
+      inventory: rec.inventory,
+    });
   }
 
   function scrollToPortal(mode: 'login' | 'register', planName?: string) {
@@ -263,7 +605,7 @@ export function PublicLanding({
       const res = await api.registerSchool({
         ...regForm,
         educational_levels: selectedLevels,
-        enabled_modules: optionalModules,
+        enabled_modules: recommendedModules,
         otp_verification_token: otpVerificationToken || undefined,
       });
       setAuthToken(res.token);
@@ -406,15 +748,15 @@ export function PublicLanding({
         <div className="max-w-7xl mx-auto px-6 lg:px-8 py-12 lg:py-16 grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
           <div className="lg:col-span-5 space-y-6">
             <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#047857]">
-              Ghana Multi-School &amp; Modular Campus OS
+              Complete Ghanaian School Management
             </p>
             <h1 className="font-display text-4xl font-bold tracking-tight text-slate-900 leading-[1.12]">
-              Tailored from Creche to JHS 3 with modular features and custom RBAC.
+              Tailored from Creche to JHS 3 with smart modules and clear staff roles.
             </h1>
             <p className="text-base text-slate-600 leading-relaxed">
-              Every school selects the exact Ghana educational levels it operates—Creche, Daycare, Nursery,
-              Kindergarten, Primary (Basic 1–6), or Junior High School (JHS 1–3)—alongside 26 configurable
-              modules, fine-grained role permissions, QR attendance, and automated 30/70 report sheets.
+              Choose the exact Ghana educational levels your school operates—Creche, Daycare, Nursery,
+              Kindergarten, Primary (Basic 1–6), or Junior High School (JHS 1–3)—with 26 ready-to-use
+              campus tools, tailored staff permissions, QR attendance, and automatic 30/70 report sheets.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -814,16 +1156,18 @@ export function PublicLanding({
                       </div>
                       <div>
                         <label className="block text-xs font-medium text-slate-700 mb-1">
-                          Subscription Plan
+                          Subscription / License Edition
                         </label>
                         <select
                           value={regForm.plan}
                           onChange={(e) => setRegForm({ ...regForm, plan: e.target.value })}
                           className="w-full px-3.5 py-2 text-sm bg-white border border-slate-200 rounded-lg"
                         >
-                          <option value="Starter">Starter ($29/mo)</option>
-                          <option value="Growth">Growth ($79/mo)</option>
-                          <option value="District">District ($199/mo)</option>
+                          <option value="30-Day Trial">30-Day Free Trial (Full Access)</option>
+                          <option value="Starter">Starter ($0 / up to 150 students)</option>
+                          <option value="Growth">Growth ($49/term · Most Popular)</option>
+                          <option value="Enterprise">Enterprise (Multi-Campus Quote)</option>
+                          <option value="One-Time Lifetime">One-Time Lifetime License</option>
                         </select>
                       </div>
                       <div>
@@ -911,81 +1255,96 @@ export function PublicLanding({
                       )}
                     </div>
 
-                    {/* Required Ghana Educational Levels Multi-Select */}
-                    <div className="border-t border-slate-200 pt-4 space-y-2.5">
+                    {/* School Type Profile Selector -> Auto-Opens Matching Modules */}
+                    <div className="border-t border-slate-200 pt-4 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <label className="text-xs font-semibold uppercase tracking-wider text-slate-700">
-                          Ghana Educational Levels Offered *
+                          School Type (Auto-Opens Matching Modules) *
                         </label>
-                        <div className="flex flex-wrap gap-1.5 text-[11px]">
-                          <button
-                            type="button"
-                            onClick={() => applyLevelPreset(['creche', 'daycare'])}
-                            className="px-2 py-0.5 border border-slate-200 rounded hover:border-[#047857] text-slate-600"
-                          >
-                            Creche &amp; Daycare
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => applyLevelPreset(['nursery', 'kindergarten'])}
-                            className="px-2 py-0.5 border border-slate-200 rounded hover:border-[#047857] text-slate-600"
-                          >
-                            Nursery &amp; KG
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => applyLevelPreset(['primary', 'jhs'])}
-                            className="px-2 py-0.5 border border-slate-200 rounded hover:border-[#047857] text-slate-600"
-                          >
-                            Primary &amp; JHS
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              applyLevelPreset(['creche', 'daycare', 'nursery', 'kindergarten', 'primary', 'jhs'])
-                            }
-                            className="px-2 py-0.5 border border-slate-200 rounded hover:border-[#047857] text-slate-600"
-                          >
-                            All Levels
-                          </button>
-                        </div>
+                        <span className="text-[11px] font-mono text-[#047857] font-semibold">
+                          {openedModuleCount}/26 modules auto-opened
+                        </span>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {GHANA_EDUCATION_LEVELS.map((lvl) => {
-                          const checked = selectedLevels.includes(lvl.key);
+                        {SCHOOL_TYPE_PROFILES.map((profile) => {
+                          const active = selectedSchoolTypeId === profile.id;
                           return (
-                            <label
-                              key={lvl.key}
-                              className={`flex items-start gap-2.5 p-2.5 border rounded-lg cursor-pointer transition-colors ${
-                                checked
-                                  ? 'border-[#047857] bg-[#eef7f4]/60'
-                                  : 'border-slate-200 hover:bg-slate-50'
+                            <button
+                              key={profile.id}
+                              type="button"
+                              onClick={() => applySchoolTypeProfile(profile)}
+                              className={`text-left p-2.5 rounded-lg border transition-colors ${
+                                active
+                                  ? 'border-[#047857] bg-[#eef7f4] shadow-2xs'
+                                  : 'border-slate-200 hover:border-emerald-400 hover:bg-slate-50'
                               }`}
                             >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() => toggleLevel(lvl.key)}
-                                className="mt-0.5 accent-[#047857]"
-                              />
-                              <div className="min-w-0">
-                                <p className="text-xs font-semibold text-slate-900">{lvl.label}</p>
-                                <p className="text-[11px] text-slate-500 font-mono truncate">
-                                  {lvl.classes.join(' · ')}
-                                </p>
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="text-xs font-semibold text-slate-900">{profile.shortLabel}</span>
+                                <span className="text-[10px] font-mono text-[#047857]">
+                                  {profile.levels.length} level{profile.levels.length > 1 ? 's' : ''}
+                                </span>
                               </div>
-                            </label>
+                              <p className="text-[10.5px] text-slate-600 mt-0.5 line-clamp-2 leading-snug">
+                                {profile.description}
+                              </p>
+                            </button>
                           );
                         })}
                       </div>
 
-                      <p className="text-[11px] text-slate-600">
-                        Auto-configured classes ({previewClasses.length}):{' '}
-                        <span className="font-mono text-[#047857]">
-                          {previewClasses.length > 0 ? previewClasses.join(', ') : 'Select at least one level'}
-                        </span>
-                      </p>
+                      <div className="pt-1 space-y-2">
+                        <label className="text-xs font-semibold uppercase tracking-wider text-slate-700 block">
+                          Ghana Educational Levels Offered *
+                        </label>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {GHANA_EDUCATION_LEVELS.map((lvl) => {
+                            const checked = selectedLevels.includes(lvl.key);
+                            return (
+                              <label
+                                key={lvl.key}
+                                className={`flex items-start gap-2.5 p-2.5 border rounded-lg cursor-pointer transition-colors ${
+                                  checked
+                                    ? 'border-[#047857] bg-[#eef7f4]/60'
+                                    : 'border-slate-200 hover:bg-slate-50'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleLevel(lvl.key)}
+                                  className="mt-0.5 accent-[#047857]"
+                                />
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold text-slate-900">{lvl.label}</p>
+                                  <p className="text-[11px] text-slate-500 font-mono truncate">
+                                    {lvl.classes.join(' · ')}
+                                  </p>
+                                </div>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="text-[11px] text-slate-600 space-y-0.5 bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                        <p>
+                          Auto-configured classes ({previewClasses.length}):{' '}
+                          <span className="font-mono text-[#047857]">
+                            {previewClasses.length > 0 ? previewClasses.join(', ') : 'Select at least one level'}
+                          </span>
+                        </p>
+                        <p>
+                          Academic Exams &amp; Terminal Reports:{' '}
+                          <span className="font-semibold text-slate-800">
+                            {recommendedModules.examination_assessment
+                              ? 'Opened (30/70 Grading, Exam Seating & Report Cards)'
+                              : 'Hidden automatically for Early Childhood / Pre-School'}
+                          </span>
+                        </p>
+                      </div>
                     </div>
 
                     {/* Optional Campus Modules */}
@@ -1033,6 +1392,228 @@ export function PublicLanding({
         </div>
       </section>
 
+      {/* FL Studio–Inspired Visual Campus Tour Slideshow */}
+      <section className="border-b border-slate-800 bg-[#0b1714] text-white py-14 lg:py-16">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+            <div className="max-w-2xl">
+              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-emerald-400">
+                Complete Campus Experience · Visual Tour
+              </p>
+              <h2 className="mt-2 font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
+                Built as one friendly school hub — try 30 days free or choose a plan that fits your campus.
+              </h2>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setSlideshowPlaying((p) => !p)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-100 bg-white/10 hover:bg-white/15 border border-white/15 rounded-lg"
+              >
+                {slideshowPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                <span>{slideshowPlaying ? 'Pause Tour' : 'Play Tour'}</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Previous feature slide"
+                onClick={() => setSlideIdx((prev) => (prev - 1 + SHOWCASE_SLIDES.length) % SHOWCASE_SLIDES.length)}
+                className="p-2 text-white bg-white/10 hover:bg-white/20 border border-white/15 rounded-lg"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="Next feature slide"
+                onClick={() => setSlideIdx((prev) => (prev + 1) % SHOWCASE_SLIDES.length)}
+                className="p-2 text-white bg-white/10 hover:bg-white/20 border border-white/15 rounded-lg"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Slide selector bar without scrollbar */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+            {SHOWCASE_SLIDES.map((s, idx) => {
+              const active = idx === slideIdx;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setSlideIdx(idx)}
+                  className={`px-3 py-2.5 rounded-lg text-xs font-semibold whitespace-nowrap truncate border transition-all text-left ${
+                    active
+                      ? 'bg-[#059669] border-emerald-400 text-white shadow-sm'
+                      : 'bg-white/5 border-white/10 text-emerald-100/80 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  {s.shortTab}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Active Slide Studio Card */}
+          <div
+            onMouseEnter={() => setSlideshowPlaying(false)}
+            onMouseLeave={() => setSlideshowPlaying(true)}
+            className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center bg-gradient-to-br from-[#0f241f] to-[#08120f] border border-emerald-900/70 rounded-2xl p-6 lg:p-8 shadow-xl"
+          >
+            <div key={`text-${activeSlide.id}`} className="lg:col-span-5 space-y-5 animate-slide-fade">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-amber-300">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{activeSlide.title}</span>
+              </span>
+              <h3 className="font-display text-2xl sm:text-3xl font-bold text-white leading-tight">
+                {activeSlide.headline}
+              </h3>
+              <p className="text-sm text-emerald-100/85 leading-relaxed">{activeSlide.summary}</p>
+              <div className="flex flex-wrap gap-2">
+                {activeSlide.highlights.map((h) => (
+                  <span
+                    key={h}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-950/80 border border-emerald-700/60 text-emerald-100 rounded-lg"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>{h}</span>
+                  </span>
+                ))}
+              </div>
+              <div className="pt-2 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => scrollToPortal('register', '30-Day Trial')}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#059669] hover:bg-[#047857] rounded-lg"
+                >
+                  <span>Start 30-Day Free Trial</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNegotiateForm((prev) => ({ ...prev, edition: 'One-Time Lifetime' }));
+                    setNegotiateSuccess(null);
+                    setNegotiateError(null);
+                    setNegotiateOpen(true);
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 rounded-lg"
+                >
+                  <span>Negotiate One-Time License</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Interactive Visual App Screen Preview */}
+            <div key={`visual-${activeSlide.id}`} className="lg:col-span-7 animate-slide-fade">
+              <div className="bg-white text-slate-900 border border-emerald-200/30 rounded-2xl overflow-hidden shadow-2xl">
+                {/* Clean Warm School App Top Bar */}
+                <div className="px-4 py-3 bg-[#062e23] text-white flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-7 h-7 rounded-lg bg-[#059669] flex items-center justify-center font-display font-bold text-xs text-white">
+                      S
+                    </div>
+                    <div>
+                      <p className="text-xs font-semibold leading-none">{activeSlide.screenName}</p>
+                      <p className="text-[10px] text-emerald-200/80 mt-0.5">Sirbus Northbridge Academy</p>
+                    </div>
+                  </div>
+                  <div className="text-[11px] font-semibold bg-white/10 px-2.5 py-1 rounded-md text-amber-200">
+                    {activeSlide.metricLabel}: <span className="text-white">{activeSlide.metricValue}</span>
+                  </div>
+                </div>
+
+                {/* Miniature Visual Dashboard Workspace */}
+                <div className="p-4 sm:p-5 bg-[#f8faf9] space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    {activeSlide.cards.map((card) => (
+                      <div
+                        key={card.label}
+                        className={`rounded-xl p-3 border bg-white ${
+                          card.accent === 'emerald'
+                            ? 'border-emerald-200'
+                            : card.accent === 'amber'
+                            ? 'border-amber-200'
+                            : 'border-sky-200'
+                        }`}
+                      >
+                        <p className="text-[11px] font-medium text-slate-500">{card.label}</p>
+                        <p
+                          className={`mt-1 font-display text-base font-bold tabular-nums ${
+                            card.accent === 'emerald'
+                              ? 'text-[#047857]'
+                              : card.accent === 'amber'
+                              ? 'text-amber-700'
+                              : 'text-sky-700'
+                          }`}
+                        >
+                          {card.value}
+                        </p>
+                        <p className="text-[10.5px] text-slate-500 mt-0.5">{card.note}</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Clean App Rows / Report Visual */}
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                      <span className="inline-flex items-center gap-1.5">
+                        {activeSlide.id === 'command' && <BarChart3 className="w-3.5 h-3.5 text-[#047857]" />}
+                        {activeSlide.id === 'academics' && <FileText className="w-3.5 h-3.5 text-[#047857]" />}
+                        {activeSlide.id === 'qr_seating' && <QrCode className="w-3.5 h-3.5 text-[#047857]" />}
+                        {activeSlide.id === 'finance' && <Receipt className="w-3.5 h-3.5 text-[#047857]" />}
+                        {activeSlide.id === 'reports_import' && <FileSpreadsheet className="w-3.5 h-3.5 text-[#047857]" />}
+                        {activeSlide.id === 'backup_rbac' && <DatabaseBackup className="w-3.5 h-3.5 text-[#047857]" />}
+                        <span>Live Campus Preview</span>
+                      </span>
+                      <span className="text-[#047857]">{activeSlide.badgeText}</span>
+                    </div>
+                    <div className="divide-y divide-slate-100">
+                      {activeSlide.previewRows.map((row, idx) => (
+                        <div
+                          key={idx}
+                          className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                        >
+                          <span className="font-semibold text-slate-900">{row.col1}</span>
+                          <span className="text-slate-600">{row.col2}</span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-medium text-slate-700 tabular-nums">{row.col3}</span>
+                            <span className="px-2 py-0.5 rounded bg-emerald-50 text-[#047857] font-semibold text-[10.5px]">
+                              {row.status}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Bottom slide bar */}
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 pt-0.5">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Wallet className="w-3.5 h-3.5 text-[#047857]" />
+                      <span>Click any tab above or wait for the automatic tour</span>
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {SHOWCASE_SLIDES.map((s, idx) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          aria-label={`Slide ${idx + 1}`}
+                          onClick={() => setSlideIdx(idx)}
+                          className={`h-1.5 rounded-full transition-all ${
+                            idx === slideIdx ? 'w-5 bg-[#047857]' : 'w-1.5 bg-slate-300'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* About & Capabilities (Numbered 01-04 Editorial Grid) */}
       <section id="about" className="max-w-7xl mx-auto px-6 lg:px-8 py-16">
         <div className="max-w-2xl mb-12">
@@ -1040,16 +1621,16 @@ export function PublicLanding({
             Built for Ghanaian Schools
           </p>
           <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-slate-900">
-            Configurable educational levels, modular tools, and enterprise RBAC.
+            Tailored educational levels, helpful school tools, and clear staff permissions.
           </h2>
           <p className="mt-3 text-sm text-slate-600 leading-relaxed">
             Whether you operate a Creche &amp; Daycare, Nursery &amp; KG, Primary School, or full
-            Basic 1–JHS 3 institution, Sirbus adapts automatically without exposing irrelevant classes or features.
+            Basic 1–JHS 3 institution, Sirbus adapts automatically so teachers only see what their school uses.
           </p>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 border border-slate-200 bg-white rounded-xl divide-y md:divide-y-0 md:divide-x divide-slate-200">
-          <div className="p-6 space-y-3">
+          <div className="p-6 space-y-3 interactive-card">
             <div className="flex items-center justify-between">
               <span className="font-mono text-xs font-semibold text-[#047857]">01.</span>
               <SlidersHorizontal className="w-4 h-4 text-slate-400" />
@@ -1058,26 +1639,26 @@ export function PublicLanding({
               Ghana Levels &amp; 26 Modules
             </h3>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Auto-provision Creche, Daycare, Nursery, KG 1–2, Basic 1–6, and JHS 1–3 classes and NaCCA
-              subjects. Toggle modules safely without losing historical data.
+              Ready for Creche, Daycare, Nursery, KG 1–2, Basic 1–6, and JHS 1–3 classes and NaCCA
+              subjects. Turn features on or off safely anytime.
             </p>
           </div>
 
-          <div className="p-6 space-y-3">
+          <div className="p-6 space-y-3 interactive-card">
             <div className="flex items-center justify-between">
               <span className="font-mono text-xs font-semibold text-[#047857]">02.</span>
               <ShieldCheck className="w-4 h-4 text-slate-400" />
             </div>
             <h3 className="font-display text-base font-semibold text-slate-900">
-              Custom RBAC &amp; Audit Trail
+              Staff Roles &amp; Activity Book
             </h3>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Assign granular View, Create, Edit, Delete, Approve, Export, and Print permissions across
-              11 roles or custom roles with per-user overrides and full audit logs.
+              Give Headteachers, Teachers, Accountants, Librarians, Security, and Storekeepers clear
+              view, edit, approve, and print rights with an automatic activity record.
             </p>
           </div>
 
-          <div className="p-6 space-y-3">
+          <div className="p-6 space-y-3 interactive-card">
             <div className="flex items-center justify-between">
               <span className="font-mono text-xs font-semibold text-[#047857]">03.</span>
               <QrCode className="w-4 h-4 text-slate-400" />
@@ -1086,12 +1667,12 @@ export function PublicLanding({
               QR IDs, Timetable &amp; 30/70 Reports
             </h3>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Scan student QR badges on attendance roll-call, manage class timetables &amp; homework,
-              and generate ranked 30/70 Terminal Report Sheets automatically.
+              Scan student QR badges at morning roll-call, seat exam halls fairly, manage homework,
+              and print ranked 30/70 Terminal Report Sheets automatically.
             </p>
           </div>
 
-          <div className="p-6 space-y-3">
+          <div className="p-6 space-y-3 interactive-card">
             <div className="flex items-center justify-between">
               <span className="font-mono text-xs font-semibold text-[#047857]">04.</span>
               <CreditCard className="w-4 h-4 text-slate-400" />
@@ -1100,8 +1681,8 @@ export function PublicLanding({
               Fees, Payroll &amp; Campus Ops
             </h3>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Run fee structures, receipts, expenses, monthly staff payroll, library loans, bus transport,
-              hostel beds, inventory stores, circulars, and backups.
+              Run fee structures, signed receipts, expenses, monthly staff payroll, library loans, bus
+              transport, hostel beds, inventory stores, circulars, and daily backups.
             </p>
           </div>
         </div>
@@ -1221,62 +1802,95 @@ export function PublicLanding({
         </div>
       </section>
 
-      {/* Pricing Section */}
+      {/* Licensing & Pricing Section (30-Day Trial, Starter, Growth, Enterprise & One-Time Lifetime) */}
       <section id="pricing" className="max-w-7xl mx-auto px-6 lg:px-8 py-16">
-        <div className="max-w-2xl mb-12">
+        <div className="max-w-3xl mb-12">
           <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#047857]">
-            Transparent Multi-School Pricing
+            School Plans &amp; Lifetime Licensing
           </p>
           <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-slate-900">
-            Plans built for early-years centres, primary schools, and JHS campuses.
+            Start with a 30-day free trial, grow with Starter, Growth, or Enterprise, or own it for life.
           </h2>
           <p className="mt-2 text-sm text-slate-600">
-            Every plan includes full tenant data isolation, configurable Ghana levels, and printable report cards.
+            Every plan keeps your school’s student, fee, and academic records private with automatic daily backups and Ghana curriculum support.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-stretch">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-5 items-stretch">
           {PRICING_PLANS.map((plan) => (
             <div
               key={plan.name}
-              className={`bg-white rounded-xl p-6 flex flex-col justify-between border ${
-                plan.featured ? 'border-[#047857] ring-1 ring-[#047857]' : 'border-slate-200'
+              className={`bg-white rounded-xl p-5 flex flex-col justify-between border interactive-card ${
+                plan.featured
+                  ? 'border-[#047857] ring-1 ring-[#047857] shadow-sm'
+                  : plan.highlightAmber
+                  ? 'border-amber-300 ring-1 ring-amber-200 bg-gradient-to-b from-amber-50/40 to-white'
+                  : 'border-slate-200'
               }`}
             >
               <div>
-                <div className="flex items-center justify-between">
-                  <h3 className="font-display text-lg font-bold text-slate-900">{plan.name}</h3>
-                  <span className="text-xs font-mono text-[#047857] font-semibold">{plan.capacity}</span>
+                <div className="flex items-start justify-between gap-2">
+                  <h3 className="font-display text-base font-bold text-slate-900">{plan.name}</h3>
+                  <span
+                    className={`text-[10.5px] font-semibold px-2 py-0.5 rounded shrink-0 ${
+                      plan.highlightAmber
+                        ? 'bg-amber-100 text-amber-900'
+                        : 'bg-emerald-50 text-[#047857]'
+                    }`}
+                  >
+                    {plan.badge}
+                  </span>
                 </div>
-                <div className="mt-4 flex items-baseline gap-1">
-                  <span className="font-display text-3xl font-bold text-slate-900 tabular-nums">
+                <div className="mt-4 flex items-baseline gap-1.5">
+                  <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums">
                     {plan.price}
                   </span>
                   <span className="text-xs text-slate-500">{plan.period}</span>
                 </div>
+                <p className="mt-1 text-[11px] font-medium text-slate-500">{plan.capacity}</p>
                 <p className="mt-3 text-xs text-slate-600 leading-relaxed">{plan.description}</p>
 
-                <ul className="mt-5 space-y-2.5 border-t border-slate-200 pt-5">
+                <ul className="mt-4 space-y-2 border-t border-slate-200 pt-4">
                   {plan.features.map((feat) => (
                     <li key={feat} className="flex items-start gap-2 text-xs text-slate-700">
-                      <Check className="w-4 h-4 text-[#047857] shrink-0 mt-0.5" />
+                      <Check className="w-3.5 h-3.5 text-[#047857] shrink-0 mt-0.5" />
                       <span>{feat}</span>
                     </li>
                   ))}
                 </ul>
               </div>
 
-              <button
-                type="button"
-                onClick={() => scrollToPortal('register', plan.name)}
-                className={`mt-6 w-full py-2.5 px-4 text-xs font-semibold rounded-lg transition-colors ${
-                  plan.featured
-                    ? 'bg-[#047857] hover:bg-[#065f46] text-white'
-                    : 'bg-slate-900 hover:bg-slate-800 text-white'
-                }`}
-              >
-                Create Account with {plan.name}
-              </button>
+              {plan.inquiryEdition ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNegotiateForm((prev) => ({
+                      ...prev,
+                      edition: plan.inquiryEdition || 'One-Time Lifetime',
+                    }));
+                    setNegotiateSuccess(null);
+                    setNegotiateError(null);
+                    setNegotiateOpen(true);
+                  }}
+                  className={`mt-6 w-full py-2.5 px-3 text-xs font-semibold rounded-lg transition-colors text-white ${
+                    plan.highlightAmber ? 'bg-amber-600 hover:bg-amber-700' : 'bg-slate-900 hover:bg-slate-800'
+                  }`}
+                >
+                  {plan.ctaLabel}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => scrollToPortal('register', plan.name)}
+                  className={`mt-6 w-full py-2.5 px-3 text-xs font-semibold rounded-lg transition-colors ${
+                    plan.featured
+                      ? 'bg-[#047857] hover:bg-[#065f46] text-white'
+                      : 'bg-slate-900 hover:bg-slate-800 text-white'
+                  }`}
+                >
+                  {plan.ctaLabel}
+                </button>
+              )}
             </div>
           ))}
         </div>
@@ -1285,9 +1899,263 @@ export function PublicLanding({
       <footer className="border-t border-slate-200 bg-white py-8">
         <div className="max-w-7xl mx-auto px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
           <span>Sirbus Campus OS · Ghana Multi-School Management System</span>
-          <span>Creche · Daycare · Nursery · KG 1–2 · Basic 1–6 · JHS 1–3</span>
+          <div className="flex flex-wrap items-center gap-4">
+            <span>Creche · Daycare · Nursery · KG 1–2 · Basic 1–6 · JHS 1–3</span>
+            <button
+              type="button"
+              onClick={() => {
+                setShowAgreementDetails(true);
+                setConsentOpen(true);
+              }}
+              className="text-[#047857] font-semibold hover:underline"
+            >
+              Cookies, Cache &amp; Software Agreement
+              {consentChoice ? ' (Saved)' : ''}
+            </button>
+          </div>
         </div>
       </footer>
+
+      {/* ENTERPRISE / ONE-TIME LIFETIME LICENSE INQUIRY MODAL */}
+      {negotiateOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto app-scroll animate-modal-enter">
+            <div className="px-6 py-4 bg-[#062e23] text-white flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-bold">
+                  {negotiateForm.edition === 'Enterprise'
+                    ? 'Request Multi-Campus Enterprise Quote'
+                    : 'Contact & Negotiate One-Time Lifetime License'}
+                </h3>
+                <p className="text-xs text-emerald-200 mt-0.5">
+                  {negotiateForm.edition === 'Enterprise'
+                    ? 'Custom multi-campus licensing, dedicated migration & onboarding support.'
+                    : 'Own a lifetime school license tailored to your student capacity and campus setup.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNegotiateOpen(false)}
+                className="p-1.5 rounded-lg text-emerald-200 hover:text-white hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6">
+              {negotiateSuccess ? (
+                <div className="space-y-4 text-center py-4">
+                  <CheckCircle2 className="w-10 h-10 text-[#047857] mx-auto" />
+                  <h4 className="font-display text-lg font-bold text-slate-900">
+                    Licensing Request Logged ({negotiateSuccess.ticket_code})
+                  </h4>
+                  <p className="text-sm text-slate-600">{negotiateSuccess.message}</p>
+                  <button
+                    type="button"
+                    onClick={() => setNegotiateOpen(false)}
+                    className="px-5 py-2.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg"
+                  >
+                    Return to Overview
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleSubmitNegotiation} className="space-y-4">
+                  {negotiateError && (
+                    <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
+                      {negotiateError}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-medium text-slate-700 mb-1">School / Institution Name *</label>
+                      <input
+                        required
+                        type="text"
+                        value={negotiateForm.school_name}
+                        onChange={(e) => setNegotiateForm({ ...negotiateForm, school_name: e.target.value })}
+                        placeholder="e.g. St. Theresa Academy"
+                        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Contact Person *</label>
+                      <input
+                        required
+                        type="text"
+                        value={negotiateForm.contact_name}
+                        onChange={(e) => setNegotiateForm({ ...negotiateForm, contact_name: e.target.value })}
+                        placeholder="Proprietor / Principal"
+                        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Phone / WhatsApp *</label>
+                      <input
+                        required
+                        type="text"
+                        value={negotiateForm.phone}
+                        onChange={(e) => setNegotiateForm({ ...negotiateForm, phone: e.target.value })}
+                        placeholder="+233 24 000 0000"
+                        className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Official Email *</label>
+                      <input
+                        required
+                        type="email"
+                        value={negotiateForm.email}
+                        onChange={(e) => setNegotiateForm({ ...negotiateForm, email: e.target.value })}
+                        placeholder="director@school.edu"
+                        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Student Capacity</label>
+                      <select
+                        value={negotiateForm.student_count}
+                        onChange={(e) => setNegotiateForm({ ...negotiateForm, student_count: e.target.value })}
+                        className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+                      >
+                        <option value="Under 250 students">Under 250 students</option>
+                        <option value="250 - 800 students">250 - 800 students</option>
+                        <option value="800 - 2,000 students">800 - 2,000 students</option>
+                        <option value="2,000+ / Multi-Campus">2,000+ / Multi-Campus</option>
+                      </select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Preferred Contact Channel</label>
+                      <div className="flex flex-wrap gap-2">
+                        {(['WhatsApp', 'Phone Call', 'Email'] as const).map((ch) => (
+                          <button
+                            key={ch}
+                            type="button"
+                            onClick={() => setNegotiateForm({ ...negotiateForm, preferred_channel: ch })}
+                            className={`px-3 py-1.5 text-xs font-semibold rounded-lg border ${
+                              negotiateForm.preferred_channel === ch
+                                ? 'bg-emerald-50 border-[#047857] text-[#047857]'
+                                : 'bg-white border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            {ch}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Deployment &amp; License Negotiation Notes
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={negotiateForm.notes}
+                        onChange={(e) => setNegotiateForm({ ...negotiateForm, notes: e.target.value })}
+                        placeholder="Share desired one-time license budget, local server vs cloud preference, or migration needs..."
+                        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setNegotiateOpen(false)}
+                      className="px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={negotiateSubmitting}
+                      className="px-5 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg disabled:opacity-50"
+                    >
+                      {negotiateSubmitting ? 'Submitting Request...' : 'Submit License Inquiry'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* COOKIE, LOCAL CACHE & SOFTWARE LICENSE AGREEMENT POP-UP */}
+      {consentOpen && (
+        <div
+          role="dialog"
+          aria-label="Cookies, Local Cache & Software License Notice"
+          className="fixed bottom-4 inset-x-4 sm:left-auto sm:right-6 sm:max-w-lg z-50 bg-white border border-slate-200 rounded-2xl shadow-2xl p-5 space-y-3"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-200 text-[#047857] flex items-center justify-center shrink-0">
+                <Cookie className="w-4 h-4" />
+              </div>
+              <div>
+                <h4 className="font-display text-sm font-bold text-slate-900">
+                  Cache, Cookies &amp; Software Agreement
+                </h4>
+                <p className="text-[11px] text-slate-500">Sirbus Campus OS Institutional Privacy &amp; Terms</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setConsentOpen(false)}
+              aria-label="Dismiss notice"
+              className="p-1 text-slate-400 hover:text-slate-700 rounded"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <p className="text-xs text-slate-600 leading-relaxed">
+            We use essential session cookies and offline browser storage to keep your school workspace fast, remember your display preferences, and keep your school’s portal signed in safely.
+          </p>
+
+          {showAgreementDetails && (
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 space-y-1 max-h-36 overflow-y-auto app-scroll">
+              <p>
+                <strong>1. Your School Owns Its Records:</strong> Each school retains 100% ownership of all student, staff, marks, and financial records, downloadable anytime via Backup &amp; Restore.
+              </p>
+              <p>
+                <strong>2. Essential Cache &amp; Sign-In Protection:</strong> Used strictly to keep your portal session safe, fast on mobile phones, and responsive offline.
+              </p>
+              <p>
+                <strong>3. Flexible Licensing Options:</strong> 30-Day Free Trial, Starter, Growth, Enterprise, or One-Time Lifetime school licenses agreed directly with your institution.
+              </p>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setShowAgreementDetails((v) => !v)}
+              className="text-xs font-semibold text-[#047857] hover:underline"
+            >
+              {showAgreementDetails ? 'Hide Agreement' : 'Read Software Agreement'}
+            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => saveConsent('essential_only')}
+                className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+              >
+                Essential Only
+              </button>
+              <button
+                type="button"
+                onClick={() => saveConsent('accepted_all')}
+                className="px-4 py-1.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg"
+              >
+                Accept All &amp; Continue
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

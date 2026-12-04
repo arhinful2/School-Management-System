@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, Clock, CreditCard, Plus, Receipt, Trash2 } from 'lucide-react';
-import jsPDF from 'jspdf';
+import { AlertCircle, CheckCircle2, Clock, CreditCard, FileText, Plus, Receipt, Trash2 } from 'lucide-react';
 import { api } from '../api';
-import type { FeeInvoice, Student } from '../types';
+import type { FeeInvoice, School, Student } from '../types';
 import { formatCurrency } from '../utils/format';
+import { downloadStudentBillReceiptPdf } from '../utils/schoolPdf';
 import { Avatar } from './Avatar';
 import { Modal } from './Modal';
 
@@ -11,54 +11,20 @@ function formatMoney(v: number): string {
   return formatCurrency(v, 'GHS', 2);
 }
 
-export function downloadInvoiceReceiptPdf(inv: FeeInvoice, schoolName = 'School ERP') {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a5' });
-  const pageW = doc.internal.pageSize.getWidth();
-
-  doc.setFillColor(4, 120, 87);
-  doc.rect(0, 0, pageW, 56, 'F');
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
-  doc.setTextColor(255, 255, 255);
-  doc.text(schoolName.toUpperCase(), 28, 28);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.text('OFFICIAL FEE PAYMENT RECEIPT', 28, 44);
-
-  doc.setTextColor(15, 23, 42);
-  doc.setFontSize(10);
-  let y = 84;
-  const rows: Array<[string, string]> = [
-    ['Receipt / Invoice No:', inv.invoice_number],
-    ['Student Name:', `${inv.student_name} (${inv.student_code})`],
-    ['Class / Grade:', inv.grade_level || '—'],
-    ['Description:', inv.description],
-    ['Due Date:', inv.due_date],
-    ['Payment Status:', inv.status],
-    ['Paid Date:', inv.paid_at || new Date().toISOString().slice(0, 10)],
-  ];
-  for (const [label, val] of rows) {
-    doc.setFont('helvetica', 'bold');
-    doc.text(label, 28, y);
-    doc.setFont('helvetica', 'normal');
-    doc.text(String(val), 155, y);
-    y += 22;
-  }
-
-  doc.setFillColor(238, 247, 244);
-  doc.roundedRect(28, y + 8, pageW - 56, 40, 4, 4, 'F');
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.setTextColor(4, 120, 87);
-  doc.text('AMOUNT PAID:', 40, y + 32);
-  doc.text(`GHS ${Number(inv.amount).toFixed(2)}`, pageW - 40, y + 32, { align: 'right' });
-
-  doc.setTextColor(100, 116, 139);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.text('Generated electronically. Valid without manual seal.', 28, y + 74);
-
-  doc.save(`${inv.invoice_number}_receipt.pdf`);
+export async function downloadInvoiceReceiptPdf(
+  inv: FeeInvoice,
+  schoolOrName: Partial<School> | string = 'School ERP',
+  studentInvoices?: FeeInvoice[],
+  student?: Partial<Student> | null
+) {
+  const schoolObj: Partial<School> =
+    typeof schoolOrName === 'string' ? { name: schoolOrName } : schoolOrName || { name: 'School ERP' };
+  await downloadStudentBillReceiptPdf({
+    school: schoolObj,
+    invoice: inv,
+    studentInvoices,
+    student,
+  });
 }
 
 export function FeesView({
@@ -66,12 +32,14 @@ export function FeesView({
   canCreate,
   canApprove,
   canDelete = false,
+  school,
   schoolName,
 }: {
   readOnly?: boolean;
   canCreate?: boolean;
   canApprove?: boolean;
   canDelete?: boolean;
+  school?: School | null;
   schoolName?: string;
 }) {
   const allowCreate = canCreate ?? !readOnly;
@@ -97,6 +65,35 @@ export function FeesView({
   const [voidReason, setVoidReason] = useState('');
   const [voiding, setVoiding] = useState(false);
 
+  const [gatewayModalInvoice, setGatewayModalInvoice] = useState<FeeInvoice | null>(null);
+  const [selectedGateway, setSelectedGateway] = useState<
+    'paystack' | 'flutterwave' | 'mtn_momo' | 'vodafone_cash'
+  >('paystack');
+  const [gatewayContact, setGatewayContact] = useState('');
+  const [processingGateway, setProcessingGateway] = useState(false);
+  const [gatewaySuccessMsg, setGatewaySuccessMsg] = useState<string | null>(null);
+
+  async function handlePayViaGateway(e: React.FormEvent) {
+    e.preventDefault();
+    if (!gatewayModalInvoice) return;
+    setProcessingGateway(true);
+    setError(null);
+    try {
+      const res = await api.payInvoiceViaGateway(gatewayModalInvoice.id, {
+        gateway: 'paystack',
+        phone_or_email: gatewayContact.trim() || undefined,
+      });
+      setGatewayModalInvoice(null);
+      setGatewayContact('');
+      setGatewaySuccessMsg(`Opening secure Paystack checkout for ${res.invoice_number} (${res.reference}).`);
+      window.location.assign(res.authorization_url);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Gateway payment processing failed');
+    } finally {
+      setProcessingGateway(false);
+    }
+  }
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -116,6 +113,27 @@ export function FeesView({
 
   useEffect(() => {
     loadData();
+  }, [loadData]);
+
+  useEffect(() => {
+    const reference = new URLSearchParams(window.location.search).get('paystack_reference');
+    if (!reference) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('paystack_reference');
+    window.history.replaceState({}, '', url.toString());
+    api
+      .verifyPaystackPayment(reference)
+      .then(async (result) => {
+        await loadData();
+        if (result.success && result.status === 'Paid') {
+          setGatewaySuccessMsg(result.message);
+        } else {
+          setError('Paystack has not confirmed this payment yet. The invoice will update automatically when its verified webhook arrives.');
+        }
+      })
+      .catch((err: unknown) => {
+        setError(err instanceof Error ? err.message : 'Unable to verify the Paystack payment status.');
+      });
   }, [loadData]);
 
   function openCreate() {
@@ -305,15 +323,38 @@ export function FeesView({
                     </td>
                     <td className="py-2.5 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
-                        {inv.status === 'Paid' && (
+                        {inv.status !== 'Voided' && (
                           <button
                             type="button"
-                            onClick={() => downloadInvoiceReceiptPdf(inv, schoolName)}
-                            title="Download GH₵ PDF Receipt"
+                            onClick={() => {
+                              const stu = students.find((s) => s.id === inv.student_id || s.student_code === inv.student_code);
+                              const stuInvoices = invoices.filter((r) => r.student_id === inv.student_id && r.status !== 'Voided');
+                              void downloadInvoiceReceiptPdf(
+                                inv,
+                                school || schoolName,
+                                stuInvoices.length > 0 ? stuInvoices : [inv],
+                                stu
+                              );
+                            }}
+                            title={inv.status === 'Paid' ? 'Download Official Bill & Receipt PDF' : 'Download Official Bill Statement PDF'}
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded"
                           >
-                            <Receipt className="w-3.5 h-3.5" />
-                            <span>Receipt PDF</span>
+                            {inv.status === 'Paid' ? <Receipt className="w-3.5 h-3.5 text-[#047857]" /> : <FileText className="w-3.5 h-3.5 text-slate-600" />}
+                            <span>{inv.status === 'Paid' ? 'Receipt PDF' : 'Bill PDF'}</span>
+                          </button>
+                        )}
+                        {inv.status !== 'Paid' && inv.status !== 'Voided' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGatewayModalInvoice(inv);
+                              setSelectedGateway('paystack');
+                              setGatewayContact('');
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded shadow-2xs"
+                          >
+                            <CreditCard className="w-3.5 h-3.5" />
+                            <span>Pay Online</span>
                           </button>
                         )}
                         {allowApprove && inv.status !== 'Paid' && inv.status !== 'Voided' && (
@@ -470,6 +511,79 @@ export function FeesView({
           </div>
         </form>
       </Modal>
+      {/* Online Payment Gateway Checkout Modal */}
+      <Modal
+        open={Boolean(gatewayModalInvoice)}
+        onClose={() => setGatewayModalInvoice(null)}
+        title="Online Payment Gateway Checkout"
+        subtitle={
+          gatewayModalInvoice
+            ? `${gatewayModalInvoice.invoice_number} · ${gatewayModalInvoice.student_name} · ${formatMoney(gatewayModalInvoice.amount)}`
+            : ''
+        }
+      >
+        <form onSubmit={handlePayViaGateway} className="space-y-4">
+          <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 p-3 rounded-lg text-xs">
+            Pay securely through Paystack hosted checkout using card or supported Ghana mobile-money networks. The invoice is marked paid only after server-side verification or a signed Paystack webhook.
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">Select Payment Provider</label>
+            <div className="grid grid-cols-1 gap-2">
+              {[{ id: 'paystack', label: 'Paystack Card & Mobile Money' }].map((gw) => (
+                <button
+                  key={gw.id}
+                  type="button"
+                  onClick={() => setSelectedGateway(gw.id as typeof selectedGateway)}
+                  className={`px-3 py-2.5 text-xs font-semibold rounded-lg border text-left transition-colors ${
+                    selectedGateway === gw.id
+                      ? 'border-[#047857] bg-emerald-50 text-[#047857]'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {gw.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Parent Email or Mobile Phone
+            </label>
+            <input
+              type="text"
+              placeholder="parent@email.com or +233241234567"
+              value={gatewayContact}
+              onChange={(e) => setGatewayContact(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+            />
+          </div>
+          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
+            <button
+              type="button"
+              onClick={() => setGatewayModalInvoice(null)}
+              className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={processingGateway}
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg disabled:opacity-50"
+            >
+              {processingGateway
+                ? 'Connecting to Paystack...'
+                : `Continue to Paystack · ${gatewayModalInvoice ? formatMoney(gatewayModalInvoice.amount) : ''}`}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {gatewaySuccessMsg && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm px-4 py-3 rounded-lg flex items-center gap-2">
+          <CheckCircle2 className="w-5 h-5 text-[#047857] shrink-0" />
+          <span>{gatewaySuccessMsg}</span>
+        </div>
+      )}
     </div>
   );
 }

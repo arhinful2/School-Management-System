@@ -11,7 +11,15 @@ function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-export function AttendanceView({ readOnly = false }: { readOnly?: boolean }) {
+export function AttendanceView({
+  readOnly = false,
+  autoOpenScanner = false,
+  onAutoOpenHandled,
+}: {
+  readOnly?: boolean;
+  autoOpenScanner?: boolean;
+  onAutoOpenHandled?: () => void;
+}) {
   const [courses, setCourses] = useState<Course[]>([]);
   const [selectedCourseId, setSelectedCourseId] = useState<number>(0);
   const [date, setDate] = useState<string>(todayIso());
@@ -32,6 +40,13 @@ export function AttendanceView({ readOnly = false }: { readOnly?: boolean }) {
       }
     });
   }, []);
+
+  useEffect(() => {
+    if (autoOpenScanner && !readOnly && selectedCourseId > 0) {
+      setScannerOpen(true);
+      onAutoOpenHandled?.();
+    }
+  }, [autoOpenScanner, readOnly, selectedCourseId, onAutoOpenHandled]);
 
   const loadRegister = useCallback(async () => {
     if (!selectedCourseId) return;
