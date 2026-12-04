@@ -80,16 +80,13 @@ export function FeesView({
     setError(null);
     try {
       const res = await api.payInvoiceViaGateway(gatewayModalInvoice.id, {
-        gateway: selectedGateway,
+        gateway: 'paystack',
         phone_or_email: gatewayContact.trim() || undefined,
       });
-      setGatewaySuccessMsg(
-        `Payment successful! Transaction ID: ${res.transactionId} via ${res.gateway}. Receipt notification dispatched.`
-      );
       setGatewayModalInvoice(null);
       setGatewayContact('');
-      await loadData();
-      setTimeout(() => setGatewaySuccessMsg(null), 7000);
+      setGatewaySuccessMsg(`Opening secure Paystack checkout for ${res.invoice_number} (${res.reference}).`);
+      window.location.assign(res.authorization_url);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Gateway payment processing failed');
     } finally {
@@ -116,6 +113,27 @@ export function FeesView({
 
   useEffect(() => {
     loadData();
+  }, [loadData]);
+
+  useEffect(() => {
+    const reference = new URLSearchParams(window.location.search).get('paystack_reference');
+    if (!reference) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('paystack_reference');
+    window.history.replaceState({}, '', url.toString());
+    api
+      .verifyPaystackPayment(reference)
+      .then(async (result) => {
+        await loadData();
+        if (result.success && result.status === 'Paid') {
+          setGatewaySuccessMsg(result.message);
+        } else {
+          setError('Paystack has not confirmed this payment yet. The invoice will update automatically when its verified webhook arrives.');
+        }
+      })
+      .catch((err: unknown) => {
+        setError(err instanceof Error ? err.message : 'Unable to verify the Paystack payment status.');
+      });
   }, [loadData]);
 
   function openCreate() {
@@ -506,17 +524,12 @@ export function FeesView({
       >
         <form onSubmit={handlePayViaGateway} className="space-y-4">
           <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 p-3 rounded-lg text-xs">
-            Instant secure settlement via Paystack, Flutterwave, MTN Mobile Money, or Vodafone Cash with automated WhatsApp/SMS receipt generation.
+            Pay securely through Paystack hosted checkout using card or supported Ghana mobile-money networks. The invoice is marked paid only after server-side verification or a signed Paystack webhook.
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1.5">Select Payment Provider</label>
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                { id: 'paystack', label: 'Paystack Card / Bank' },
-                { id: 'flutterwave', label: 'Flutterwave Secure' },
-                { id: 'mtn_momo', label: 'MTN Mobile Money' },
-                { id: 'vodafone_cash', label: 'Vodafone Cash' },
-              ].map((gw) => (
+            <div className="grid grid-cols-1 gap-2">
+              {[{ id: 'paystack', label: 'Paystack Card & Mobile Money' }].map((gw) => (
                 <button
                   key={gw.id}
                   type="button"
@@ -534,11 +547,11 @@ export function FeesView({
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Parent Mobile Phone or Email for Receipt SMS/WhatsApp
+              Parent Email or Mobile Phone
             </label>
             <input
               type="text"
-              placeholder="e.g. +233241234567 or parent@email.com"
+              placeholder="parent@email.com or +233241234567"
               value={gatewayContact}
               onChange={(e) => setGatewayContact(e.target.value)}
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
@@ -558,8 +571,8 @@ export function FeesView({
               className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg disabled:opacity-50"
             >
               {processingGateway
-                ? 'Processing Settlement...'
-                : `Pay ${gatewayModalInvoice ? formatMoney(gatewayModalInvoice.amount) : ''}`}
+                ? 'Connecting to Paystack...'
+                : `Continue to Paystack · ${gatewayModalInvoice ? formatMoney(gatewayModalInvoice.amount) : ''}`}
             </button>
           </div>
         </form>

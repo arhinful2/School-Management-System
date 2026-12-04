@@ -122,6 +122,8 @@ export interface School {
   paystack_public_key?: string;
   paystack_secret_key?: string;
   paystack_webhook_secret?: string;
+  paystack_secret_configured?: boolean;
+  paystack_webhook_secret_configured?: boolean;
   paystack_enabled?: boolean;
   educational_levels: EducationLevelKey[];
   enabled_modules: Record<ModuleKey, boolean>;

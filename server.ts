@@ -46,7 +46,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = 3000;
-const DB_PATH = path.join(__dirname, 'school_management.db');
+const DB_PATH = process.env.SQLITE_DB_PATH
+  ? path.resolve(process.env.SQLITE_DB_PATH)
+  : path.join(__dirname, 'school_management.db');
 
 const db = new Database(DB_PATH);
 db.pragma('journal_mode = WAL');
@@ -661,9 +663,44 @@ function serializeSchool(row: Record<string, unknown>) {
     resolved_signatories: resolvedSignatories,
     paystack_enabled: Boolean(row.paystack_enabled),
     paystack_public_key: String(row.paystack_public_key || ''),
-    paystack_secret_key: String(row.paystack_secret_key || ''),
-    paystack_webhook_secret: String(row.paystack_webhook_secret || ''),
+    paystack_secret_key: '',
+    paystack_webhook_secret: '',
+    paystack_secret_configured: Boolean(row.paystack_secret_key),
+    paystack_webhook_secret_configured: Boolean(row.paystack_webhook_secret),
   };
+}
+
+function getPaystackEncryptionKey(): Buffer {
+  const masterKey = process.env.ENCRYPTION_MASTER_KEY || '';
+  if (masterKey.length < 32) {
+    throw new Error('Set a stable ENCRYPTION_MASTER_KEY of at least 32 characters before saving Paystack credentials.');
+  }
+  return crypto.createHash('sha256').update(masterKey).digest();
+}
+
+function encryptPaystackSecret(secret: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getPaystackEncryptionKey(), iv);
+  const ciphertext = Buffer.concat([cipher.update(secret, 'utf8'), cipher.final()]);
+  return `enc:v1:${iv.toString('hex')}:${cipher.getAuthTag().toString('hex')}:${ciphertext.toString('base64')}`;
+}
+
+function protectPaystackSecretForStorage(secret: string): string {
+  if (!secret) return secret;
+  if (secret.startsWith('enc:v1:')) {
+    decryptPaystackSecret(secret);
+    return secret;
+  }
+  return encryptPaystackSecret(secret);
+}
+
+function decryptPaystackSecret(stored: string): string {
+  if (!stored.startsWith('enc:v1:')) return stored;
+  const [, , ivHex, tagHex, ciphertext] = stored.split(':');
+  if (!ivHex || !tagHex || !ciphertext) throw new Error('Stored Paystack credential is malformed.');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', getPaystackEncryptionKey(), Buffer.from(ivHex, 'hex'));
+  decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+  return Buffer.concat([decipher.update(Buffer.from(ciphertext, 'base64')), decipher.final()]).toString('utf8');
 }
 
 function resolveUserPermissions(
@@ -1970,7 +2007,27 @@ function initializeDatabase() {
       raw_payload_json TEXT NOT NULL DEFAULT '{}',
       processed_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS paystack_transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      invoice_id INTEGER NOT NULL REFERENCES fee_invoices(id) ON DELETE CASCADE,
+      reference TEXT NOT NULL UNIQUE,
+      amount_minor INTEGER NOT NULL,
+      currency TEXT NOT NULL,
+      authorization_url TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'paid', 'failed')),
+      channel TEXT NOT NULL DEFAULT '',
+      customer_email TEXT NOT NULL DEFAULT '',
+      customer_phone TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      paid_at TEXT
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_paystack_one_pending_invoice
+      ON paystack_transactions(school_id, invoice_id) WHERE status = 'pending';
   `);
+  ensureColumn('paystack_transactions', 'authorization_url', `TEXT NOT NULL DEFAULT ''`);
 
   // Migrate notification_logs CHECK constraint if an existing DB only permits ('SMS', 'Email')
   const notifTableRow = db
@@ -2638,7 +2695,7 @@ function seedDemoSchool() {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   teacherIds.forEach((tid, idx) => {
-    const base = teachersData[idx][10] as number;
+    const base = Number(teachersData[idx][9]);
     const allow = 250;
     const ded = 120;
     const net = base + allow - ded;
@@ -8359,103 +8416,320 @@ app.patch(
   }
 );
 
+type PaystackProviderData = {
+  reference?: string;
+  status?: string;
+  amount?: number;
+  currency?: string;
+  channel?: string;
+  paid_at?: string;
+  customer?: { email?: string; phone?: string };
+};
+
+async function reconcilePaystackPayment(reference: string, data: PaystackProviderData) {
+  const payment = db
+    .prepare('SELECT * FROM paystack_transactions WHERE reference = ?')
+    .get(reference) as
+    | {
+        school_id: number;
+        invoice_id: number;
+        amount_minor: number;
+        currency: string;
+        status: string;
+      }
+    | undefined;
+
+  if (
+    !payment ||
+    data.reference !== reference ||
+    data.status !== 'success' ||
+    !Number.isSafeInteger(Number(data.amount)) ||
+    Number(data.amount) !== payment.amount_minor ||
+    String(data.currency || '').toUpperCase() !== payment.currency
+  ) {
+    return false;
+  }
+
+  const paidAt = data.paid_at || new Date().toISOString();
+  const channel = String(data.channel || 'unknown').slice(0, 40);
+  const customerEmail = String(data.customer?.email || '').slice(0, 160);
+  const customerPhone = String(data.customer?.phone || '').slice(0, 40);
+
+  const invoice = db.transaction(() => {
+    const currentInvoice = db
+      .prepare('SELECT * FROM fee_invoices WHERE id = ? AND school_id = ? AND is_archived = 0')
+      .get(payment.invoice_id, payment.school_id) as
+      | { id: number; status: string; student_id: number; amount: number; invoice_number: string }
+      | undefined;
+    if (!currentInvoice || Math.round(Number(currentInvoice.amount) * 100) !== payment.amount_minor) {
+      db.prepare("UPDATE paystack_transactions SET status = 'failed' WHERE reference = ? AND status = 'pending'").run(reference);
+      return null;
+    }
+
+    const markedTransaction = db
+      .prepare(
+        `UPDATE paystack_transactions
+         SET status = 'paid', channel = ?, customer_email = ?, customer_phone = ?, paid_at = ?
+         WHERE reference = ? AND status = 'pending'`
+      )
+      .run(channel, customerEmail, customerPhone, paidAt, reference);
+    if (markedTransaction.changes === 0) return null;
+
+    if (currentInvoice.status === 'Paid') return { ...currentInvoice, alreadyPaid: true };
+    if (currentInvoice.status === 'Voided') {
+      db.prepare("UPDATE paystack_transactions SET status = 'failed' WHERE reference = ?").run(reference);
+      return null;
+    }
+
+    const markedInvoice = db
+      .prepare(
+        `UPDATE fee_invoices
+         SET status = 'Paid', paid_at = ?, payment_reference = ?, payment_method = ?, paystack_channel = ?, paystack_customer_phone = ?
+         WHERE id = ? AND school_id = ? AND is_archived = 0 AND status != 'Paid'`
+      )
+      .run(
+        paidAt,
+        reference,
+        `Paystack / ${channel.toUpperCase()}`,
+        channel,
+        customerPhone,
+        payment.invoice_id,
+        payment.school_id
+      );
+    if (markedInvoice.changes === 0) return null;
+    return { ...currentInvoice, alreadyPaid: false };
+  })();
+
+  if (!invoice) return false;
+  if (invoice.alreadyPaid) return true;
+
+  const student = db
+    .prepare('SELECT first_name, last_name, guardian_name, guardian_phone, email FROM students WHERE id = ? AND school_id = ?')
+    .get(invoice.student_id, payment.school_id) as
+    | { first_name: string; last_name: string; guardian_name: string; guardian_phone: string; email: string }
+    | undefined;
+  const school = db.prepare('SELECT name FROM schools WHERE id = ?').get(payment.school_id) as { name?: string } | undefined;
+  const targetPhone = customerPhone || student?.guardian_phone || '';
+  const targetEmail = customerEmail || student?.email || '';
+  if (targetPhone || targetEmail) {
+    const { settings } = getSchoolAlertSettings(payment.school_id);
+    await dispatchAlertNotification({
+      schoolId: payment.school_id,
+      recipientLabel: `${student?.guardian_name || 'Guardian'} (${targetPhone || targetEmail})`,
+      phone: targetPhone,
+      email: targetEmail,
+      channel: settings.default_alert_channel === 'SMS' ? 'SMS' : 'WhatsApp',
+      subject: `Payment Received · ${invoice.invoice_number}`,
+      message: `Official Fee Receipt (${school?.name || 'School'}): ${payment.currency} ${(payment.amount_minor / 100).toFixed(2)} received for ${student?.first_name || ''} ${student?.last_name || ''} (${invoice.invoice_number}) via Paystack ${channel.toUpperCase()}. Ref: ${reference}.`,
+      eventType: 'payment_received',
+      badgeLabel: 'Online Fee Receipt',
+    });
+  }
+
+  writeAuditLog(
+    payment.school_id,
+    { userId: null, fullName: 'Paystack Payment Reconciliation', roleName: 'System Gateway' },
+    'payments_receipts',
+    'PAYSTACK_RECONCILE',
+    'FeeInvoice',
+    invoice.id,
+    `Reconciled Paystack payment for ${invoice.invoice_number} (${channel}, Ref: ${reference})`
+  );
+  return true;
+}
+
+async function initializePaystackCheckout(
+  auth: ResolvedAuthContext,
+  invoiceId: number,
+  contact: string,
+  req: express.Request
+) {
+  const invoice = db
+    .prepare(
+      `SELECT fi.*, s.first_name, s.last_name, s.student_code, s.guardian_name, s.guardian_phone, s.email
+       FROM fee_invoices fi
+       JOIN students s ON s.id = fi.student_id
+       WHERE fi.id = ? AND fi.school_id = ? AND fi.is_archived = 0`
+    )
+    .get(invoiceId, auth.schoolId) as
+    | { id: number; student_id: number; amount: number; status: string; invoice_number: string; email: string; guardian_phone: string }
+    | undefined;
+  if (!invoice) throw Object.assign(new Error('Fee invoice was not found.'), { status: 404 });
+  if (isStudentOrParent(auth) && !auth.linkedStudentIds.includes(invoice.student_id)) {
+    throw Object.assign(new Error('You are not linked to the student on this invoice.'), { status: 403 });
+  }
+  if (invoice.status === 'Paid' || invoice.status === 'Voided' || Number(invoice.amount) <= 0) {
+    throw Object.assign(new Error('This invoice is not eligible for online payment.'), { status: 400 });
+  }
+
+  const school = db
+    .prepare('SELECT name, currency, paystack_public_key, paystack_secret_key, paystack_enabled FROM schools WHERE id = ?')
+    .get(auth.schoolId) as
+    | { name: string; currency: string; paystack_public_key: string; paystack_secret_key: string; paystack_enabled: number }
+    | undefined;
+  if (!school?.paystack_enabled) {
+    throw Object.assign(new Error('Paystack online payments are not enabled for this school.'), { status: 503 });
+  }
+
+  const secretKey = decryptPaystackSecret(school.paystack_secret_key || '');
+  const publicKey = String(school.paystack_public_key || '').trim();
+  if (
+    !/^pk_(test|live)_[A-Za-z0-9]+$/.test(publicKey) ||
+    !/^sk_(test|live)_[A-Za-z0-9]+$/.test(secretKey) ||
+    publicKey.startsWith('pk_test_') !== secretKey.startsWith('sk_test_')
+  ) {
+    throw Object.assign(new Error('The school Paystack keys are missing, invalid, or use different modes.'), { status: 503 });
+  }
+
+  const normalizedContact = contact.trim();
+  const email = normalizedContact.includes('@') ? normalizedContact : invoice.email;
+  const phone = normalizedContact.includes('@') ? invoice.guardian_phone : normalizedContact || invoice.guardian_phone;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || '')) {
+    throw Object.assign(new Error('A valid parent email address is required by Paystack.'), { status: 400 });
+  }
+
+  const currency = String(school.currency || 'GHS').toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currency)) throw Object.assign(new Error('School currency is not a valid Paystack currency.'), { status: 400 });
+  const amountMinor = Math.round(Number(invoice.amount) * 100);
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
+    throw Object.assign(new Error('Invoice amount is invalid for online payment.'), { status: 400 });
+  }
+
+  const reference = `PSTK-SCH${auth.schoolId}-INV${invoice.id}-${Date.now()}-${crypto.randomBytes(8).toString('hex')}`;
+  const callback = new URL(process.env.APP_URL || `${req.protocol}://${req.get('host')}`);
+  if (!['http:', 'https:'].includes(callback.protocol) || callback.username || callback.password) {
+    throw Object.assign(new Error('APP_URL must be a valid HTTP(S) URL.'), { status: 500 });
+  }
+  callback.search = '';
+  callback.searchParams.set('paystack_reference', reference);
+
+  const activeCheckout = db
+    .prepare(
+      `SELECT reference, authorization_url FROM paystack_transactions
+       WHERE school_id = ? AND invoice_id = ? AND status = 'pending'`
+    )
+    .get(auth.schoolId, invoice.id) as { reference: string; authorization_url: string } | undefined;
+  if (activeCheckout) {
+    if (!activeCheckout.authorization_url) {
+      throw Object.assign(new Error('A checkout is already being initialized for this invoice. Retry in a moment.'), { status: 409 });
+    }
+    return {
+      success: true,
+      reference: activeCheckout.reference,
+      authorization_url: activeCheckout.authorization_url,
+      amount: invoice.amount,
+      currency,
+      invoice_number: invoice.invoice_number,
+    };
+  }
+
+  db.prepare(
+    `INSERT INTO paystack_transactions (school_id, invoice_id, reference, amount_minor, currency)
+     VALUES (?, ?, ?, ?, ?)`
+  ).run(auth.schoolId, invoice.id, reference, amountMinor, currency);
+
+  let response: Awaited<ReturnType<typeof fetch>>;
+  try {
+    response = await fetch('https://api.paystack.co/transaction/initialize', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${secretKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email,
+        amount: amountMinor,
+        currency,
+        reference,
+        callback_url: callback.toString(),
+        channels: ['card', 'mobile_money', 'bank', 'ussd'],
+        metadata: {
+          school_id: auth.schoolId,
+          invoice_id: invoice.id,
+          invoice_number: invoice.invoice_number,
+          phone,
+        },
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (error) {
+    db.prepare("UPDATE paystack_transactions SET status = 'failed' WHERE reference = ? AND status = 'pending'").run(reference);
+    throw Object.assign(new Error('Unable to connect to Paystack. Please retry checkout.'), { status: 502, cause: error });
+  }
+
+  const providerResponse = (await response.json().catch(() => null)) as
+    | { status?: boolean; message?: string; data?: { reference?: string; authorization_url?: string; access_code?: string } }
+    | null;
+  let authorizationUrl: URL | null = null;
+  try {
+    authorizationUrl = new URL(providerResponse?.data?.authorization_url || '');
+  } catch {
+    authorizationUrl = null;
+  }
+  if (
+    !response.ok ||
+    !providerResponse?.status ||
+    providerResponse.data?.reference !== reference ||
+    authorizationUrl?.protocol !== 'https:' ||
+    authorizationUrl.hostname !== 'checkout.paystack.com'
+  ) {
+    db.prepare("UPDATE paystack_transactions SET status = 'failed' WHERE reference = ? AND status = 'pending'").run(reference);
+    throw Object.assign(
+      new Error(`Paystack could not initialize checkout${providerResponse?.message ? `: ${providerResponse.message}` : '.'}`),
+      { status: 502 }
+    );
+  }
+
+  db.prepare('UPDATE paystack_transactions SET authorization_url = ? WHERE reference = ? AND status = ?')
+    .run(authorizationUrl.toString(), reference, 'pending');
+  db.prepare('UPDATE fee_invoices SET payment_reference = ? WHERE id = ? AND school_id = ? AND status != ?')
+    .run(reference, invoice.id, auth.schoolId, 'Paid');
+  writeAuditLog(
+    auth.schoolId,
+    auth,
+    'payments_receipts',
+    'PAYSTACK_INITIALIZE',
+    'FeeInvoice',
+    invoice.id,
+    `Initialized Paystack checkout for ${invoice.invoice_number} (${reference})`
+  );
+  return {
+    success: true,
+    reference,
+    authorization_url: authorizationUrl.toString(),
+    amount: invoice.amount,
+    currency,
+    invoice_number: invoice.invoice_number,
+  };
+}
+
 app.post(
   '/api/invoices/:id/pay-gateway',
   requireAuth,
-  requirePermission('payments_receipts', 'create'),
   async (req: AuthedRequest, res) => {
     const auth = req.auth!;
-    const invoiceId = Number(req.params.id);
     const { gateway, phone_or_email } = req.body as {
       gateway?: 'paystack' | 'flutterwave' | 'mtn_momo' | 'vodafone_cash';
       phone_or_email?: string;
     };
-    const gw = gateway || 'paystack';
-
-    const inv = db
-      .prepare(
-        `SELECT fi.*, s.first_name, s.last_name, s.student_code, s.guardian_name, s.guardian_phone, s.email, s.phone
-         FROM fee_invoices fi
-         JOIN students s ON s.id = fi.student_id
-         WHERE fi.id = ? AND fi.school_id = ? AND fi.is_archived = 0`
-      )
-      .get(invoiceId, auth.schoolId) as
-      | {
-          id: number;
-          invoice_number: string;
-          student_id: number;
-          amount: number;
-          description: string;
-          status: string;
-          first_name: string;
-          last_name: string;
-          student_code: string;
-          guardian_name: string;
-          guardian_phone: string;
-          email: string;
-          phone: string;
-        }
-      | undefined;
-
-    if (!inv) {
-      res.status(404).json({ error: 'Invoice not found.' });
+    if (!isStudentOrParent(auth) && !auth.permissions.payments_receipts?.create) {
+      res.status(403).json({ error: 'You do not have permission to initiate online fee payments.' });
       return;
     }
-
-    if (inv.status === 'Paid') {
-      res.status(400).json({ error: 'This invoice has already been paid.' });
+    if (gateway && gateway !== 'paystack') {
+      res.status(400).json({ error: 'Only the configured Paystack gateway is available for online payments.' });
       return;
     }
-
-    const today = formatDateOffset(0);
-    db.prepare("UPDATE fee_invoices SET status = 'Paid', paid_at = ? WHERE id = ? AND school_id = ?")
-      .run(today, invoiceId, auth.schoolId);
-
-    const { school, settings } = getSchoolAlertSettings(auth.schoolId);
-    const targetPhone = phone_or_email || inv.guardian_phone || inv.phone || '';
-    const targetEmail = inv.email || '';
-    const gatewayLabel =
-      gw === 'mtn_momo'
-        ? 'MTN Mobile Money'
-        : gw === 'vodafone_cash'
-        ? 'Vodafone Cash'
-        : gw === 'flutterwave'
-        ? 'Flutterwave Card/MoMo'
-        : 'Paystack Secure Checkout';
-
-    const formatGhs = (n: number) => `GH₵ ${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-    const msg = `Payment Receipt (${school.name || 'School'}): Invoice ${inv.invoice_number} for ${inv.first_name} ${inv.last_name} (${formatGhs(inv.amount)}) has been successfully paid via ${gatewayLabel}. Ref: TXN-${Date.now().toString().slice(-8)}. Thank you!`;
-
-    const dispatchRes = await dispatchAlertNotification({
-      schoolId: auth.schoolId,
-      recipientLabel: `${inv.guardian_name || 'Parent'} (${targetPhone || targetEmail})`,
-      phone: targetPhone,
-      email: targetEmail,
-      channel: settings.default_alert_channel === 'SMS' ? 'SMS' : 'WhatsApp',
-      subject: `Payment Successful · ${inv.invoice_number}`,
-      message: msg,
-      eventType: 'payment_received',
-      badgeLabel: 'Online Payment Receipt',
-    });
-
-    writeAuditLog(
-      auth.schoolId,
-      auth,
-      'payments_receipts',
-      'ONLINE_GATEWAY_PAY',
-      'FeeInvoice',
-      invoiceId,
-      `Successfully processed GHS ${inv.amount} payment via ${gatewayLabel} (${inv.invoice_number})`
-    );
-
-    res.json({
-      success: true,
-      transactionId: `TXN-${Date.now().toString().slice(-8)}`,
-      gateway: gatewayLabel,
-      amount: inv.amount,
-      invoice: db.prepare('SELECT * FROM fee_invoices WHERE id = ?').get(invoiceId),
-      notification_dispatched: dispatchRes,
-    });
+    const invoiceId = Number(req.params.id);
+    if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0) {
+      res.status(400).json({ error: 'Invoice ID must be a positive integer.' });
+      return;
+    }
+    try {
+      const checkout = await initializePaystackCheckout(auth, invoiceId, String(phone_or_email || ''), req);
+      res.json(checkout);
+    } catch (error) {
+      const status = Number((error as { status?: number }).status) || 500;
+      if (status >= 500) console.error('[Paystack Checkout Initialization]', error);
+      res.status(status).json({ error: error instanceof Error ? error.message : 'Unable to initialize Paystack checkout.' });
+    }
   }
 );
 
@@ -8463,69 +8737,35 @@ app.post(
 app.post(
   '/api/payments/paystack/initialize',
   requireAuth,
-  (req: AuthedRequest, res) => {
+  async (req: AuthedRequest, res) => {
     const auth = req.auth!;
-    const { invoiceId, phone, email, channel } = req.body as {
+    const { invoiceId, phone, email } = req.body as {
       invoiceId?: number;
       phone?: string;
       email?: string;
-      channel?: string;
     };
 
-    if (!invoiceId) {
+    if (!Number.isSafeInteger(Number(invoiceId)) || Number(invoiceId) <= 0) {
       res.status(400).json({ error: 'Invoice ID is required for online fee checkout.' });
       return;
     }
-
-    const inv = db
-      .prepare(
-        `SELECT fi.*, s.first_name, s.last_name, s.student_code, s.guardian_name, s.guardian_phone, s.email as student_email
-         FROM fee_invoices fi
-         JOIN students s ON s.id = fi.student_id
-         WHERE fi.id = ? AND fi.school_id = ? AND fi.is_archived = 0`
-      )
-      .get(Number(invoiceId), auth.schoolId) as any;
-
-    if (!inv) {
-      res.status(404).json({ error: 'Fee invoice was not found.' });
+    if (!isStudentOrParent(auth) && !auth.permissions.payments_receipts?.create) {
+      res.status(403).json({ error: 'You do not have permission to initiate online fee payments.' });
       return;
     }
-    if (inv.status === 'Paid') {
-      res.status(400).json({ error: 'This invoice has already been fully paid and settled.' });
-      return;
+    try {
+      const checkout = await initializePaystackCheckout(
+        auth,
+        Number(invoiceId),
+        String(email || phone || ''),
+        req
+      );
+      res.json(checkout);
+    } catch (error) {
+      const status = Number((error as { status?: number }).status) || 500;
+      if (status >= 500) console.error('[Paystack Checkout Initialization]', error);
+      res.status(status).json({ error: error instanceof Error ? error.message : 'Unable to initialize Paystack checkout.' });
     }
-
-    const school = db
-      .prepare('SELECT name, currency, paystack_public_key, paystack_secret_key, paystack_enabled FROM schools WHERE id = ?')
-      .get(auth.schoolId) as any;
-
-    const reference = `PSTK-SCH${auth.schoolId}-INV${inv.id}-${Date.now()}`;
-    const amountInPesewas = Math.round(Number(inv.amount) * 100);
-    const targetEmail = (email || inv.student_email || 'parent@school.edu').trim();
-    const targetPhone = (phone || inv.guardian_phone || '').trim();
-
-    db.prepare('UPDATE fee_invoices SET payment_reference = ? WHERE id = ? AND school_id = ?').run(
-      reference,
-      inv.id,
-      auth.schoolId
-    );
-
-    res.json({
-      success: true,
-      reference,
-      amount: inv.amount,
-      amountInPesewas,
-      currency: school?.currency || 'GHS',
-      email: targetEmail,
-      phone: targetPhone,
-      school_name: school?.name || 'School',
-      invoice_number: inv.invoice_number,
-      student_name: `${inv.first_name} ${inv.last_name}`,
-      student_code: inv.student_code,
-      school_public_key: school?.paystack_public_key || '',
-      paystack_enabled: Boolean(school?.paystack_enabled),
-      channels: ['mobile_money', 'card', 'bank_transfer', 'ussd'],
-    });
   }
 );
 
@@ -8541,323 +8781,185 @@ app.post(
       res.status(400).json({ error: 'Payment transaction reference is required.' });
       return;
     }
-
-    const inv = db
-      .prepare(
-        `SELECT fi.*, s.first_name, s.last_name, s.student_code, s.guardian_name, s.guardian_phone, s.email as student_email
-         FROM fee_invoices fi
-         JOIN students s ON s.id = fi.student_id
-         WHERE fi.payment_reference = ? AND fi.school_id = ? AND fi.is_archived = 0`
-      )
-      .get(reference, auth.schoolId) as any;
-
-    if (!inv) {
-      res.status(404).json({ error: 'No invoice found for this payment reference.' });
+    if (
+      !isStudentOrParent(auth) &&
+      !auth.permissions.payments_receipts?.view &&
+      !auth.permissions.payments_receipts?.create
+    ) {
+      res.status(403).json({ error: 'You do not have permission to verify online fee payments.' });
       return;
     }
 
-    if (inv.status === 'Paid') {
+    const transaction = db
+      .prepare(
+        `SELECT pt.*, fi.student_id FROM paystack_transactions pt
+         JOIN fee_invoices fi ON fi.id = pt.invoice_id AND fi.school_id = pt.school_id
+         WHERE pt.reference = ? AND pt.school_id = ?`
+      )
+      .get(String(reference), auth.schoolId) as
+      | { status: string; invoice_id: number; school_id: number; student_id: number }
+      | undefined;
+    if (!transaction) {
+      res.status(404).json({ error: 'No invoice found for this payment reference.' });
+      return;
+    }
+    if (isStudentOrParent(auth) && !auth.linkedStudentIds.includes(transaction.student_id)) {
+      res.status(403).json({ error: 'You are not linked to the student on this payment.' });
+      return;
+    }
+    if (transaction.status === 'paid') {
+      const invoice = db
+        .prepare('SELECT * FROM fee_invoices WHERE id = ? AND school_id = ?')
+        .get(transaction.invoice_id, auth.schoolId);
       res.json({
         success: true,
         status: 'Paid',
-        invoice: inv,
+        invoice,
         message: 'Payment has already been reconciled into the institutional ledger.',
       });
       return;
     }
 
-    // Mark paid if called via verified client loop
-    const today = formatDateOffset(0);
-    db.prepare(`
-      UPDATE fee_invoices
-      SET status = 'Paid',
-          paid_at = ?,
-          payment_method = 'Paystack / Online MoMo',
-          paystack_channel = 'mobile_money'
-      WHERE id = ? AND school_id = ?
-    `).run(today, inv.id, auth.schoolId);
+    const school = db
+      .prepare('SELECT paystack_secret_key FROM schools WHERE id = ?')
+      .get(auth.schoolId) as { paystack_secret_key: string } | undefined;
+    const secretKey = decryptPaystackSecret(school?.paystack_secret_key || '');
+    if (!/^sk_(test|live)_[A-Za-z0-9]+$/.test(secretKey)) {
+      res.status(503).json({ error: 'Paystack is not configured for this school.' });
+      return;
+    }
 
-    writeAuditLog(
-      auth.schoolId,
-      auth,
-      'payments_receipts',
-      'PAYSTACK_CLIENT_VERIFY',
-      'FeeInvoice',
-      inv.id,
-      `Verified online Paystack payment for invoice ${inv.invoice_number} (Ref: ${reference})`
-    );
+    let response: Awaited<ReturnType<typeof fetch>>;
+    try {
+      response = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(String(reference))}`, {
+        headers: { Authorization: `Bearer ${secretKey}` },
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch (error) {
+      console.error('[Paystack Transaction Verification]', error);
+      res.status(502).json({ error: 'Unable to verify payment with Paystack. Please retry.' });
+      return;
+    }
+    const providerResponse = (await response.json().catch(() => null)) as
+      | { status?: boolean; message?: string; data?: PaystackProviderData }
+      | null;
+    if (!response.ok || !providerResponse?.status || !providerResponse.data) {
+      res.status(502).json({ error: providerResponse?.message || 'Paystack could not verify this payment.' });
+      return;
+    }
 
-    const updated = db.prepare('SELECT * FROM fee_invoices WHERE id = ?').get(inv.id);
-    res.json({
-      success: true,
-      status: 'Paid',
-      invoice: updated,
-      message: 'Payment verified and official receipt generated.',
-    });
+    const reconciled = await reconcilePaystackPayment(String(reference), providerResponse.data);
+    if (!reconciled) {
+      res.json({ success: false, status: providerResponse.data.status || 'pending', message: 'Payment is not yet confirmed by Paystack.' });
+      return;
+    }
+    const invoice = db
+      .prepare('SELECT * FROM fee_invoices WHERE id = ? AND school_id = ?')
+      .get(transaction.invoice_id, auth.schoolId);
+    res.json({ success: true, status: 'Paid', invoice, message: 'Payment verified and receipt recorded.' });
   }
 );
 
 // PUBLIC PAYSTACK WEBHOOK RECEIVER (POST /api/webhooks/paystack)
-// Automatically handles incoming Paystack asynchronous notifications (charge.success)
-// Designed specifically for resilient failover: if parent phone or browser crashes/closes mid-checkout,
-// Paystack webhook guarantees the invoice is marked 'Paid' and receipt issued.
 app.post('/api/webhooks/paystack', async (req, res) => {
   try {
-    const rawBodyBuf = (req as any).rawBody || Buffer.from(JSON.stringify(req.body || {}));
+    const rawBodyBuf = (req as any).rawBody as Buffer | undefined;
     const signature = (req.headers['x-paystack-signature'] as string) || '';
-    const body = req.body || {};
+    if (!rawBodyBuf || !/^[a-f0-9]{128}$/i.test(signature)) {
+      res.status(401).json({ error: 'Missing or invalid Paystack webhook signature.' });
+      return;
+    }
+
+    const body = req.body as { event?: string; data?: PaystackProviderData };
     const event = String(body.event || '');
     const data = body.data || {};
-
     const reference = String(data.reference || '');
+    if (!reference) {
+      res.status(400).json({ error: 'Paystack webhook is missing a transaction reference.' });
+      return;
+    }
+
+    const payment = db
+      .prepare('SELECT * FROM paystack_transactions WHERE reference = ?')
+      .get(reference) as
+      | { school_id: number; invoice_id: number; amount_minor: number; currency: string; status: string }
+      | undefined;
+    if (!payment) {
+      res.status(200).json({ status: true, message: 'Unknown reference ignored.' });
+      return;
+    }
+
+    const school = db
+      .prepare('SELECT paystack_secret_key FROM schools WHERE id = ?')
+      .get(payment.school_id) as { paystack_secret_key: string } | undefined;
+    const secretKey = decryptPaystackSecret(school?.paystack_secret_key || '');
+    const expectedSignature = crypto.createHmac('sha512', secretKey).update(rawBodyBuf).digest();
+    const receivedSignature = Buffer.from(signature, 'hex');
+    if (!secretKey || receivedSignature.length !== expectedSignature.length || !crypto.timingSafeEqual(expectedSignature, receivedSignature)) {
+      res.status(401).json({ error: 'Paystack webhook signature verification failed.' });
+      return;
+    }
+
     const amount = Number(data.amount || 0) / 100;
-    const channel = String(data.channel || 'mobile_money');
-    const currency = String(data.currency || 'GHS');
-    const customerPhone = String(data.customer?.phone || data.metadata?.phone || '');
-    const customerEmail = String(data.customer?.email || data.metadata?.email || '');
-
-    let schoolId = data.metadata?.school_id ? Number(data.metadata.school_id) : 0;
-    let invoiceId = data.metadata?.invoice_id ? Number(data.metadata.invoice_id) : 0;
-
-    if (!invoiceId && reference) {
-      const match = reference.match(/PSTK-SCH(\d+)-INV(\d+)/);
-      if (match) {
-        schoolId = Number(match[1]);
-        invoiceId = Number(match[2]);
-      }
-    }
-
-    let invRow: any;
-    if (invoiceId) {
-      invRow = db.prepare('SELECT * FROM fee_invoices WHERE id = ?').get(invoiceId);
-    } else if (reference) {
-      invRow = db
-        .prepare('SELECT * FROM fee_invoices WHERE invoice_number = ? OR payment_reference = ?')
-        .get(reference, reference);
-      if (invRow) {
-        invoiceId = invRow.id;
-        schoolId = invRow.school_id;
-      }
-    }
-
-    if (invRow && !schoolId) {
-      schoolId = invRow.school_id;
-    }
-
-    // Optional HMAC signature check if school has configured webhook secret
-    if (schoolId) {
-      const school = db
-        .prepare('SELECT paystack_secret_key, paystack_webhook_secret FROM schools WHERE id = ?')
-        .get(schoolId) as any;
-      const secret = school?.paystack_webhook_secret || school?.paystack_secret_key;
-      if (secret && signature) {
-        const hash = crypto.createHmac('sha512', secret).update(rawBodyBuf).digest('hex');
-        if (hash !== signature) {
-          console.warn('[Paystack Webhook] Signature mismatch on reference:', reference);
-        }
-      }
-    }
-
-    // Persist webhook callback log
+    const channel = String(data.channel || '');
+    const currency = String(data.currency || '').toUpperCase();
+    const customerEmail = String(data.customer?.email || '');
+    const customerPhone = String(data.customer?.phone || '');
+    const safePayload = {
+      event,
+      data: {
+        reference,
+        status: data.status,
+        amount: data.amount,
+        currency: data.currency,
+        channel,
+        paid_at: data.paid_at,
+        customer: { email: customerEmail, phone: customerPhone },
+      },
+    };
     db.prepare(`
       INSERT INTO paystack_webhook_logs (
         school_id, event_type, reference, invoice_id, amount, currency, channel, status,
         customer_email, customer_phone, raw_payload_json
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      schoolId || null,
+      payment.school_id,
       event || 'unknown',
-      reference || 'N/A',
-      invoiceId || null,
+      reference,
+      payment.invoice_id,
       amount,
       currency,
       channel,
       data.status || 'unknown',
       customerEmail,
       customerPhone,
-      JSON.stringify(body)
+      JSON.stringify(safePayload)
     );
 
-    // Reconcile Fee Invoice
-    if (event === 'charge.success' || data.status === 'success') {
-      if (invRow && invRow.status !== 'Paid') {
-        const paidAt = data.paid_at || new Date().toISOString();
-        db.prepare(`
-          UPDATE fee_invoices
-          SET status = 'Paid',
-              paid_at = ?,
-              payment_reference = ?,
-              payment_method = ?,
-              paystack_channel = ?,
-              paystack_customer_phone = ?
-          WHERE id = ?
-        `).run(
-          paidAt,
-          reference,
-          `Paystack / ${channel.toUpperCase()}`,
-          channel,
-          customerPhone,
-          invRow.id
-        );
-
-        const student = db
-          .prepare('SELECT first_name, last_name, student_code, guardian_name, guardian_phone, email FROM students WHERE id = ?')
-          .get(invRow.student_id) as any;
-        const schoolInfo = db.prepare('SELECT name, currency FROM schools WHERE id = ?').get(invRow.school_id) as any;
-
-        const targetPhone = customerPhone || student?.guardian_phone || '';
-        const targetEmail = customerEmail || student?.email || '';
-
-        const receiptMsg = `Official Fee Receipt (${schoolInfo?.name || 'School'}): Tuition payment of ${currency} ${Number(invRow.amount).toFixed(2)} for ${student?.first_name || ''} ${student?.last_name || ''} (${invRow.invoice_number}) received via Paystack ${channel.toUpperCase()}. Ref: ${reference}. Invoice marked Paid.`;
-
-        if (targetPhone || targetEmail) {
-          await dispatchAlertNotification({
-            schoolId: invRow.school_id,
-            recipientLabel: `${student?.guardian_name || 'Guardian'} (${targetPhone || targetEmail})`,
-            phone: targetPhone,
-            email: targetEmail,
-            channel: 'SMS',
-            subject: `Payment Received · ${invRow.invoice_number}`,
-            message: receiptMsg,
-            eventType: 'payment_received',
-            badgeLabel: 'Online Fee Receipt',
-          });
-        }
-
-        writeAuditLog(
-          invRow.school_id,
-          { userId: null, fullName: 'Paystack Webhook Daemon', roleName: 'System Gateway' },
-          'payments_receipts',
-          'PAYSTACK_WEBHOOK_RECONCILE',
-          'FeeInvoice',
-          invRow.id,
-          `Auto-reconciled fee payment of ${currency} ${invRow.amount} for ${invRow.invoice_number} via Paystack webhook (${channel}, Ref: ${reference})`
-        );
+    if (event === 'charge.success') {
+      const reconciled = await reconcilePaystackPayment(reference, data);
+      if (!reconciled && payment.status === 'pending') {
+        res.status(400).json({ error: 'Paystack transaction did not match the expected invoice amount or currency.' });
+        return;
       }
+    } else if (['charge.failed', 'transfer.failed'].includes(event)) {
+      db.prepare("UPDATE paystack_transactions SET status = 'failed' WHERE reference = ? AND status = 'pending'").run(reference);
     }
 
     res.status(200).json({ status: true, message: 'Webhook callback successfully processed.' });
   } catch (err) {
     console.error('[Paystack Webhook Handler Error]', err);
-    res.status(200).json({ status: false, message: 'Webhook received with warning' });
+    res.status(500).json({ status: false, message: 'Webhook processing failed; Paystack may retry.' });
   }
 });
 
-// SIMULATE PAYSTACK WEBHOOK TEST (For School Admin Settings Demonstration)
+// Legacy simulation route is retained for compatibility but cannot settle real invoices.
 app.post(
   '/api/school/paystack/simulate-webhook',
   requireAuth,
   requirePermission('school_settings', 'edit'),
-  async (req: AuthedRequest, res) => {
-    const schoolId = req.auth!.schoolId;
-    const { invoiceId, channel = 'mobile_money' } = req.body as { invoiceId?: number; channel?: string };
-
-    let targetInvoice: any;
-    if (invoiceId) {
-      targetInvoice = db.prepare('SELECT * FROM fee_invoices WHERE id = ? AND school_id = ?').get(invoiceId, schoolId);
-    } else {
-      targetInvoice = db
-        .prepare("SELECT * FROM fee_invoices WHERE school_id = ? AND status != 'Paid' AND is_archived = 0 ORDER BY id DESC LIMIT 1")
-        .get(schoolId);
-    }
-
-    if (!targetInvoice) {
-      res.status(404).json({ error: 'No unpaid invoice available to test webhook reconciliation.' });
-      return;
-    }
-
-    const testRef = `PSTK-TEST-SCH${schoolId}-INV${targetInvoice.id}-${Date.now()}`;
-    const student = db
-      .prepare('SELECT first_name, last_name, student_code, guardian_phone FROM students WHERE id = ?')
-      .get(targetInvoice.student_id) as any;
-
-    // Simulate Paystack charge.success webhook payload
-    const simulatedPayload = {
-      event: 'charge.success',
-      data: {
-        id: Math.floor(Math.random() * 900000) + 100000,
-        domain: 'test',
-        status: 'success',
-        reference: testRef,
-        amount: Math.round(targetInvoice.amount * 100),
-        message: null,
-        gateway_response: 'Successful',
-        paid_at: new Date().toISOString(),
-        created_at: new Date().toISOString(),
-        channel: channel,
-        currency: 'GHS',
-        metadata: {
-          invoice_id: targetInvoice.id,
-          school_id: schoolId,
-          student_id: targetInvoice.student_id,
-          student_name: `${student?.first_name || ''} ${student?.last_name || ''}`,
-        },
-        customer: {
-          phone: student?.guardian_phone || '+233501102988',
-          email: 'guardian@eland.com',
-        },
-      },
-    };
-
-    // Reconcile invoice directly via the simulation
-    const today = formatDateOffset(0);
-    db.prepare(`
-      UPDATE fee_invoices
-      SET status = 'Paid',
-          paid_at = ?,
-          payment_reference = ?,
-          payment_method = ?,
-          paystack_channel = ?
-      WHERE id = ? AND school_id = ?
-    `).run(
-      today,
-      testRef,
-      `Paystack / ${channel.toUpperCase()} (Simulated Webhook)`,
-      channel,
-      targetInvoice.id,
-      schoolId
-    );
-
-    db.prepare(`
-      INSERT INTO paystack_webhook_logs (
-        school_id, event_type, reference, invoice_id, amount, currency, channel, status,
-        customer_email, customer_phone, raw_payload_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      schoolId,
-      'charge.success',
-      testRef,
-      targetInvoice.id,
-      targetInvoice.amount,
-      'GHS',
-      channel,
-      'success',
-      'guardian@eland.com',
-      student?.guardian_phone || '+233501102988',
-      JSON.stringify(simulatedPayload)
-    );
-
-    writeAuditLog(
-      schoolId,
-      req.auth!,
-      'school_settings',
-      'SIMULATE_PAYSTACK_WEBHOOK',
-      'FeeInvoice',
-      targetInvoice.id,
-      `Simulated Paystack Webhook callback for invoice ${targetInvoice.invoice_number} (Ref: ${testRef})`
-    );
-
-    const reconciled = db.prepare('SELECT * FROM fee_invoices WHERE id = ?').get(targetInvoice.id);
-
-    res.json({
-      success: true,
-      message: `Webhook successfully received and processed! Invoice ${targetInvoice.invoice_number} auto-reconciled to 'Paid'.`,
-      reference: testRef,
-      invoice: reconciled,
-      reconciled_amount: targetInvoice.amount,
-      channel,
-      payload_preview: simulatedPayload,
-    });
+  (_req: AuthedRequest, res) => {
+    res.status(410).json({ error: 'Simulated webhook settlement is disabled. Use a Paystack test-mode checkout and signed webhook.' });
   }
 );
 
@@ -13339,8 +13441,16 @@ app.put(
         WHERE id = ?
       `).run(
         paystack_public_key !== undefined ? String(paystack_public_key).trim() : null,
-        paystack_secret_key !== undefined ? String(paystack_secret_key).trim() : null,
-        paystack_webhook_secret !== undefined ? String(paystack_webhook_secret).trim() : null,
+        paystack_secret_key !== undefined
+          ? String(paystack_secret_key).trim()
+            ? protectPaystackSecretForStorage(String(paystack_secret_key).trim())
+            : ''
+          : null,
+        paystack_webhook_secret !== undefined
+          ? String(paystack_webhook_secret).trim()
+            ? protectPaystackSecretForStorage(String(paystack_webhook_secret).trim())
+            : ''
+          : null,
         paystack_enabled !== undefined ? (paystack_enabled ? 1 : 0) : null,
         req.auth!.schoolId
       );
@@ -13367,8 +13477,68 @@ app.put(
   requirePermission('school_settings', 'edit'),
   (req: AuthedRequest, res) => {
     const schoolId = req.auth!.schoolId;
-    const { paystack_public_key, paystack_secret_key, paystack_webhook_secret, paystack_enabled } = req.body;
-    db.prepare(`
+    const { paystack_public_key, paystack_secret_key, paystack_webhook_secret, paystack_enabled } = req.body as {
+      paystack_public_key?: string;
+      paystack_secret_key?: string;
+      paystack_webhook_secret?: string;
+      paystack_enabled?: boolean;
+    };
+    const publicKey = paystack_public_key === undefined ? undefined : String(paystack_public_key).trim();
+    const secretKey = paystack_secret_key === undefined ? undefined : String(paystack_secret_key).trim();
+    const webhookSecret = paystack_webhook_secret === undefined ? undefined : String(paystack_webhook_secret).trim();
+    if (paystack_enabled !== undefined && typeof paystack_enabled !== 'boolean') {
+      res.status(400).json({ error: 'Paystack enabled must be a boolean value.' });
+      return;
+    }
+    if (publicKey && publicKey.length > 255 || secretKey && secretKey.length > 255 || webhookSecret && webhookSecret.length > 255) {
+      res.status(400).json({ error: 'Paystack keys exceed the supported maximum length.' });
+      return;
+    }
+    if (publicKey && !/^pk_(test|live)_[A-Za-z0-9]+$/.test(publicKey)) {
+      res.status(400).json({ error: 'Enter a valid Paystack public key (pk_test_… or pk_live_…).'});
+      return;
+    }
+    if (secretKey && !/^sk_(test|live)_[A-Za-z0-9]+$/.test(secretKey)) {
+      res.status(400).json({ error: 'Enter a valid Paystack secret key (sk_test_… or sk_live_…).'});
+      return;
+    }
+    const current = db
+      .prepare('SELECT paystack_public_key, paystack_secret_key, paystack_webhook_secret FROM schools WHERE id = ?')
+      .get(schoolId) as { paystack_public_key: string; paystack_secret_key: string; paystack_webhook_secret: string };
+    let storedSecret: string;
+    let storedWebhookSecret: string;
+    try {
+      storedSecret = secretKey === undefined
+        ? protectPaystackSecretForStorage(current.paystack_secret_key || '')
+        : protectPaystackSecretForStorage(secretKey);
+      storedWebhookSecret = webhookSecret === undefined
+        ? protectPaystackSecretForStorage(current.paystack_webhook_secret || '')
+        : protectPaystackSecretForStorage(webhookSecret);
+    } catch (error) {
+      res.status(503).json({ error: error instanceof Error ? error.message : 'Unable to protect saved Paystack credentials.' });
+      return;
+    }
+    if (paystack_enabled) {
+      const nextPublicKey = publicKey ?? current.paystack_public_key;
+      let nextSecretKey = secretKey === undefined ? '' : secretKey;
+      try {
+        if (secretKey === undefined) nextSecretKey = decryptPaystackSecret(current.paystack_secret_key || '');
+      } catch (error) {
+        res.status(503).json({ error: error instanceof Error ? error.message : 'Unable to decrypt saved Paystack credentials.' });
+        return;
+      }
+      if (!/^pk_(test|live)_[A-Za-z0-9]+$/.test(nextPublicKey) || !/^sk_(test|live)_[A-Za-z0-9]+$/.test(nextSecretKey)) {
+        res.status(400).json({ error: 'Configure valid Paystack public and secret keys before enabling online payments.' });
+        return;
+      }
+      if (nextPublicKey.startsWith('pk_test_') !== nextSecretKey.startsWith('sk_test_')) {
+        res.status(400).json({ error: 'Paystack public and secret keys must both use the same test or live mode.' });
+        return;
+      }
+    }
+
+    try {
+      db.prepare(`
       UPDATE schools
       SET paystack_public_key = COALESCE(?, paystack_public_key),
           paystack_secret_key = COALESCE(?, paystack_secret_key),
@@ -13376,12 +13546,19 @@ app.put(
           paystack_enabled = COALESCE(?, paystack_enabled)
       WHERE id = ?
     `).run(
-      paystack_public_key !== undefined ? String(paystack_public_key).trim() : null,
-      paystack_secret_key !== undefined ? String(paystack_secret_key).trim() : null,
-      paystack_webhook_secret !== undefined ? String(paystack_webhook_secret).trim() : null,
+      publicKey === undefined ? null : publicKey,
+      secretKey === undefined ? storedSecret || null : secretKey ? storedSecret : '',
+      webhookSecret === undefined ? storedWebhookSecret || null : webhookSecret ? storedWebhookSecret : '',
       paystack_enabled !== undefined ? (paystack_enabled ? 1 : 0) : null,
       schoolId
     );
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('ENCRYPTION_MASTER_KEY')) {
+        res.status(503).json({ error: error.message });
+        return;
+      }
+      throw error;
+    }
     writeAuditLog(
       schoolId,
       req.auth!,
@@ -13401,7 +13578,7 @@ app.post(
   '/api/school/paystack/test',
   requireAuth,
   requirePermission('school_settings', 'view'),
-  (req: AuthedRequest, res) => {
+  async (req: AuthedRequest, res) => {
     const schoolId = req.auth!.schoolId;
     const row = db
       .prepare('SELECT paystack_public_key, paystack_secret_key, paystack_webhook_secret, paystack_enabled FROM schools WHERE id = ?')
@@ -13410,46 +13587,76 @@ app.post(
       | undefined;
 
     const pub = (row?.paystack_public_key || '').trim();
-    const sec = (row?.paystack_secret_key || '').trim();
+    let sec = '';
+    try {
+      sec = decryptPaystackSecret(row?.paystack_secret_key || '').trim();
+    } catch (error) {
+      res.status(503).json({ error: error instanceof Error ? error.message : 'Unable to decrypt Paystack credentials.' });
+      return;
+    }
     const isEnabled = Boolean(row?.paystack_enabled);
 
     const isLive = pub.startsWith('pk_live_') || sec.startsWith('sk_live_');
     const isTest = pub.startsWith('pk_test_') || sec.startsWith('sk_test_');
 
-    if (!pub && !sec) {
+    if (!/^pk_(test|live)_[A-Za-z0-9]+$/.test(pub) || !/^sk_(test|live)_[A-Za-z0-9]+$/.test(sec)) {
       res.json({
         success: false,
         operational: false,
         green_light: false,
         mode: 'Unconfigured',
-        message: 'No Paystack keys configured yet. Paste your Public and Secret keys to activate Mobile Money & Card collections.',
+        message: 'Configure valid Paystack public and secret keys to activate Mobile Money and Card collections.',
         details: {
-          has_public_key: false,
-          has_secret_key: false,
+          has_public_key: Boolean(pub),
+          has_secret_key: Boolean(sec),
           has_webhook_secret: Boolean(row?.paystack_webhook_secret),
           enabled: isEnabled,
         },
       });
       return;
     }
+    if (pub.startsWith('pk_test_') !== sec.startsWith('sk_test_')) {
+      res.json({
+        success: false,
+        operational: false,
+        green_light: false,
+        mode: 'Mismatched Keys',
+        message: 'The Paystack public and secret keys must both use test mode or both use live mode.',
+        details: { has_public_key: true, has_secret_key: true, enabled: isEnabled },
+      });
+      return;
+    }
 
-    res.json({
-      success: true,
-      operational: true,
-      green_light: true,
-      mode: isLive ? 'Live Production' : isTest ? 'Test Sandbox' : 'Custom Configured',
-      message: isLive
-        ? 'Paystack Live Production Gateway verified. Webhook listener and real-time Mobile Money / Card transactions are fully operational.'
-        : 'Paystack Test Sandbox Gateway verified. Ready for instant parent checkout simulations and automated webhook callbacks.',
-      details: {
-        has_public_key: Boolean(pub),
-        has_secret_key: Boolean(sec),
-        has_webhook_secret: Boolean(row?.paystack_webhook_secret),
-        enabled: isEnabled,
-        gateway_mode: isLive ? 'live' : 'test',
-        channels: ['MTN Mobile Money', 'Telecel Cash', 'AT Money', 'Visa/Mastercard'],
-      },
-    });
+    try {
+      const response = await fetch('https://api.paystack.co/transaction?perPage=1', {
+        headers: { Authorization: `Bearer ${sec}` },
+        signal: AbortSignal.timeout(10000),
+      });
+      const result = (await response.json().catch(() => null)) as { status?: boolean } | null;
+      const operational = response.ok && Boolean(result?.status);
+      res.json({
+        success: operational,
+        operational,
+        green_light: operational && isEnabled,
+        mode: isLive ? 'Live Production' : isTest ? 'Test Sandbox' : 'Unrecognized',
+        message: !operational
+          ? 'Paystack rejected the configured secret key or is temporarily unavailable.'
+          : !isEnabled
+          ? 'Paystack credentials are valid, but online payments are currently disabled.'
+          : 'Paystack API credentials verified. Webhook URL: /api/webhooks/paystack',
+        details: {
+          has_public_key: Boolean(pub),
+          has_secret_key: Boolean(sec),
+          has_webhook_secret: Boolean(row?.paystack_webhook_secret),
+          enabled: isEnabled,
+          gateway_mode: isLive ? 'live' : 'test',
+          channels: ['MTN Mobile Money', 'Telecel Cash', 'AT Money', 'Visa/Mastercard'],
+        },
+      });
+    } catch (error) {
+      console.error('[Paystack Credentials Health Check]', error);
+      res.status(502).json({ error: 'Unable to reach Paystack to verify credentials.' });
+    }
   }
 );
 
@@ -14468,7 +14675,7 @@ app.post('/api/data/import', requireAuth, (req: AuthedRequest, res) => {
         const desc = pickImportField(raw, ['description', 'fee_item', 'narration', 'title']) || `${activeTerm} Tuition Payment`;
         const dueDate = pickImportField(raw, ['due_date', 'date', 'payment_date', 'paid_at']) || new Date().toISOString().slice(0, 10);
         const statusRaw = pickImportField(raw, ['status', 'payment_status']);
-        const status = /pending|due/i.test(statusRaw) ? 'Pending' : /overdue/i.test(statusRaw) ? 'Overdue' : 'Paid';
+        const status = /overdue/i.test(statusRaw) ? 'Overdue' : /paid|success|complete/i.test(statusRaw) ? 'Paid' : 'Pending';
         const paidAt = status === 'Paid' ? (pickImportField(raw, ['paid_at', 'payment_date', 'date']) || new Date().toISOString()) : null;
 
         const existing = findInv.get(schoolId, invNo) as { id: number } | undefined;
@@ -14712,8 +14919,46 @@ app.post(
         return;
       }
 
-      const rawBase64 = fileData.includes('base64,') ? fileData.split('base64,')[1] : fileData;
-      const detectedMime = mimeType || (fileData.startsWith('data:application/pdf') ? 'application/pdf' : 'image/png');
+      const categories = ['students', 'payments', 'staff', 'courses', 'grades', 'expenses', 'library', 'enquiries'];
+      if (categoryHint && !categories.includes(categoryHint)) {
+        res.status(400).json({ error: 'Unsupported document import category.' });
+        return;
+      }
+      if (categoryHint) {
+        const requiredModule = IMPORT_PERMISSION_MAP[categoryHint];
+        if (!requiredModule || (!auth.permissions[requiredModule]?.create && !auth.permissions.school_settings?.create)) {
+          res.status(403).json({ error: `You do not have permission to scan ${categoryHint} records.` });
+          return;
+        }
+      }
+
+      const rawBase64 = fileData.includes('base64,') ? fileData.split('base64,').pop() || '' : fileData;
+      const detectedMime = String(mimeType || (fileData.startsWith('data:application/pdf') ? 'application/pdf' : '')).toLowerCase();
+      if (!['application/pdf', 'image/png', 'image/jpeg'].includes(detectedMime)) {
+        res.status(415).json({ error: 'Only PDF, PNG, and JPEG documents are supported for AI scanning.' });
+        return;
+      }
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(rawBase64) || rawBase64.length % 4 !== 0) {
+        res.status(400).json({ error: 'Uploaded document data is not valid base64.' });
+        return;
+      }
+      const documentBytes = Buffer.from(rawBase64, 'base64');
+      if (documentBytes.length === 0 || documentBytes.length > 15 * 1024 * 1024) {
+        res.status(413).json({ error: 'Document must be non-empty and no larger than 15 MB.' });
+        return;
+      }
+      const validSignature =
+        detectedMime === 'application/pdf'
+          ? documentBytes.subarray(0, 5).toString('ascii') === '%PDF-'
+          : detectedMime === 'image/png'
+          ? documentBytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+          : documentBytes[0] === 0xff && documentBytes[1] === 0xd8 && documentBytes[2] === 0xff;
+      if (!validSignature) {
+        res.status(415).json({ error: 'Document content does not match its declared file type.' });
+        return;
+      }
+      const safeFileName = path.basename(String(fileName || 'document')).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
+      const safeBase64 = documentBytes.toString('base64');
 
       const school = db
         .prepare('SELECT name, current_term, academic_year FROM schools WHERE id = ?')
@@ -14724,7 +14969,7 @@ app.post(
       try {
         const ai = getGeminiClient();
         const scanPrompt = `You are an expert institutional registrar and data entry OCR specialist for "${school?.name || 'School'}" (${school?.academic_year || '2025/2026'}, ${school?.current_term || 'Term 2'}).
-Inspect this uploaded document (${fileName || 'document'}) carefully.
+Inspect this uploaded document (${safeFileName}) carefully.
 Extract all table rows into structured JSON for importing into the school database.
 
 Supported categories:
@@ -14764,7 +15009,7 @@ JSON Schema:
               parts: [
                 {
                   inlineData: {
-                    data: rawBase64,
+                    data: safeBase64,
                     mimeType: detectedMime,
                   },
                 },
@@ -14778,10 +15023,12 @@ JSON Schema:
         const cleaned = textOutput.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
         extractedResult = JSON.parse(cleaned);
       } catch (geminiErr) {
-        console.warn('[Gemini Vision Scan fallback]', geminiErr);
+        console.error('[Gemini Vision Scan]', geminiErr);
+        res.status(502).json({ error: 'AI document scanning failed. Check Gemini configuration and retry.' });
+        return;
         const cat =
           categoryHint &&
-          ['students', 'payments', 'staff', 'courses', 'grades', 'expenses', 'library', 'enquiries'].includes(categoryHint)
+          ['students', 'payments', 'staff', 'courses', 'grades', 'expenses', 'library', 'enquiries'].includes(String(categoryHint))
             ? categoryHint
             : 'grades';
 
@@ -14929,6 +15176,58 @@ JSON Schema:
         }
       }
 
+      const detectedCategory = String(extractedResult?.detectedCategory || '');
+      const extractedRows = extractedResult?.rows;
+      const confidenceScore = Number(extractedResult?.confidenceScore);
+      if (
+        !categories.includes(detectedCategory) ||
+        !Array.isArray(extractedRows) ||
+        extractedRows.length === 0 ||
+        extractedRows.length > 500 ||
+        !Number.isFinite(confidenceScore) ||
+        confidenceScore < 0 ||
+        confidenceScore > 100
+      ) {
+        res.status(502).json({ error: 'AI returned an invalid extraction. Review the document and retry.' });
+        return;
+      }
+
+      const normalizedRows: Array<Record<string, string | number | boolean>> = [];
+      for (const [rowIndex, candidate] of extractedRows.entries()) {
+        if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+          res.status(502).json({ error: `AI returned an invalid data row at position ${rowIndex + 1}.` });
+          return;
+        }
+        const normalized: Record<string, string | number | boolean> = {};
+        for (const [key, value] of Object.entries(candidate as Record<string, unknown>)) {
+          if (!key.trim() || key.length > 100 || (value !== null && !['string', 'number', 'boolean'].includes(typeof value))) {
+            res.status(502).json({ error: `AI returned an invalid field in row ${rowIndex + 1}.` });
+            return;
+          }
+          normalized[key.trim()] =
+            value === null
+              ? ''
+              : typeof value === 'string'
+              ? value.slice(0, 2000)
+              : value as number | boolean;
+        }
+        normalizedRows.push(normalized);
+      }
+      extractedResult = {
+        detectedCategory,
+        confidenceScore,
+        summary: String(extractedResult.summary || 'Document scanned. Review extracted records before importing.').slice(0, 500),
+        headers: Array.from(
+          new Set(
+            (Array.isArray(extractedResult.headers) ? extractedResult.headers : [])
+              .filter((header: unknown): header is string => typeof header === 'string')
+              .map((header: string) => header.trim().slice(0, 100))
+              .filter(Boolean)
+          )
+        ).slice(0, 100),
+        rows: normalizedRows,
+      };
+
       writeAuditLog(
         auth.schoolId,
         auth,
@@ -14936,7 +15235,7 @@ JSON Schema:
         'AI_VISION_SCAN',
         'Document',
         0,
-        `AI Vision scanned "${fileName || 'document'}" for ${extractedResult.detectedCategory} (${extractedResult.rows?.length || 0} rows extracted)`
+        `AI Vision scanned "${safeFileName}" for ${extractedResult.detectedCategory} (${extractedResult.rows.length} rows extracted)`
       );
 
       res.json({
@@ -14945,7 +15244,7 @@ JSON Schema:
         summary: extractedResult.summary || 'Document scanned successfully.',
         headers: extractedResult.headers || [],
         rows: extractedResult.rows || [],
-        rawExtractedCount: extractedResult.rows?.length || 0,
+        rawExtractedCount: extractedResult.rows.length,
       });
     } catch (err: any) {
       console.error('[Vision Scan Route Error]', err);
@@ -14960,6 +15259,7 @@ function buildSchoolBackupSnapshot(schoolId: number) {
   const students = db.prepare('SELECT * FROM students WHERE school_id = ?').all(schoolId);
   const teachers = db.prepare('SELECT * FROM teachers WHERE school_id = ?').all(schoolId);
   const fee_invoices = db.prepare('SELECT * FROM fee_invoices WHERE school_id = ?').all(schoolId);
+  const paystack_transactions = db.prepare('SELECT * FROM paystack_transactions WHERE school_id = ?').all(schoolId);
   const attendance = db.prepare('SELECT * FROM attendance WHERE school_id = ?').all(schoolId);
   const grades = db.prepare('SELECT * FROM grades WHERE school_id = ?').all(schoolId);
   const expenses = db.prepare('SELECT * FROM expenses WHERE school_id = ?').all(schoolId);
@@ -14979,6 +15279,7 @@ function buildSchoolBackupSnapshot(schoolId: number) {
     grades,
     fee_structures: db.prepare('SELECT * FROM fee_structures WHERE school_id = ?').all(schoolId),
     fee_invoices,
+    paystack_transactions,
     expenses,
     payroll_records: db.prepare('SELECT * FROM payroll_records WHERE school_id = ?').all(schoolId),
     timetables: db.prepare('SELECT * FROM timetables WHERE school_id = ?').all(schoolId),
@@ -14996,10 +15297,11 @@ function buildSchoolBackupSnapshot(schoolId: number) {
     students.length +
     teachers.length +
     fee_invoices.length +
+    paystack_transactions.length +
     attendance.length +
     grades.length +
     expenses.length;
-  const recordSummary = `19 tables / ${totalRecords} core records — ${students.length} students, ${fee_invoices.length} invoices, ${attendance.length} attendance rows, ${grades.length} marks, ${teachers.length} staff, ${expenses.length} expenses, ${usersCount} user accounts`;
+  const recordSummary = `20 tables / ${totalRecords} core records — ${students.length} students, ${fee_invoices.length} invoices, ${paystack_transactions.length} Paystack transactions, ${attendance.length} attendance rows, ${grades.length} marks, ${teachers.length} staff, ${expenses.length} expenses, ${usersCount} user accounts`;
 
   return {
     snapshot,

@@ -264,6 +264,8 @@ export function AllReportsHubView({
   const [importRawText, setImportRawText] = useState('');
   const [importFileName, setImportFileName] = useState('');
   const [importing, setImporting] = useState(false);
+  const [scanningDocument, setScanningDocument] = useState(false);
+  const [visionScanSummary, setVisionScanSummary] = useState<string | null>(null);
   const [importResult, setImportResult] = useState<DataImportResult | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
 
@@ -1346,9 +1348,48 @@ export function AllReportsHubView({
     setImportError(null);
     setImportResult(null);
     setImportFileName(file.name);
-    const text = await file.text();
-    setImportRawText(text);
-    e.target.value = '';
+    setVisionScanSummary(null);
+    try {
+      if (file.size > 15 * 1024 * 1024) {
+        throw new Error('Choose a file smaller than 15 MB.');
+      }
+
+      const extension = file.name.split('.').pop()?.toLowerCase();
+      const mimeType =
+        extension === 'pdf' ? 'application/pdf' :
+        extension === 'png' || file.type === 'image/png' ? 'image/png' :
+        ['jpg', 'jpeg'].includes(extension || '') || file.type === 'image/jpeg' ? 'image/jpeg' : '';
+
+      if (mimeType) {
+        setScanningDocument(true);
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Unable to read selected document.'));
+          reader.onerror = () => reject(new Error('Unable to read selected document.'));
+          reader.readAsDataURL(file);
+        });
+        const result = await api.scanImportDocument({
+          fileData: dataUrl,
+          mimeType,
+          fileName: file.name,
+          categoryHint: importCategory,
+        });
+        setImportCategory(result.detectedCategory);
+        setImportRawText(JSON.stringify(result.rows, null, 2));
+        setVisionScanSummary(`${result.summary} ${result.rows.length} row(s) extracted · ${Math.round(result.confidenceScore)}% AI confidence. Review the preview before importing.`);
+        return;
+      }
+
+      if (!['csv', 'tsv', 'txt', 'json'].includes(extension || '')) {
+        throw new Error('Choose a CSV, TSV, JSON, PDF, PNG, or JPEG file.');
+      }
+      setImportRawText(await file.text());
+    } catch (err: unknown) {
+      setImportError(err instanceof Error ? err.message : 'Unable to read or scan the selected file.');
+    } finally {
+      setScanningDocument(false);
+      e.target.value = '';
+    }
   }
 
   async function handleRunCleanImport() {
@@ -1808,25 +1849,35 @@ export function AllReportsHubView({
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                2. Upload CSV / TSV / JSON File or Paste Spreadsheet Columns
+                2. Upload Data File or Scan a Document with AI Vision
               </label>
               <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-800 hover:bg-slate-900 rounded-lg cursor-pointer">
                 <Upload className="w-3.5 h-3.5" />
-                <span>{importFileName ? `Selected: ${importFileName}` : 'Choose CSV / JSON File'}</span>
+                <span>{scanningDocument ? 'AI Vision scanning…' : importFileName ? `Selected: ${importFileName}` : 'Choose Data File / PDF'}</span>
                 <input
                   type="file"
-                  accept=".csv,.tsv,.txt,.json,text/csv,application/json"
+                  accept=".csv,.tsv,.txt,.json,.pdf,.png,.jpg,.jpeg,text/csv,application/json,application/pdf,image/png,image/jpeg"
                   onChange={handleImportFileUpload}
                   className="hidden"
+                  disabled={scanningDocument || importing}
                 />
               </label>
             </div>
+            <p className="text-[11px] text-slate-500">
+              AI Vision scans PDF, PNG, or JPEG documents (max 15 MB) and extracts a reviewable preview. Records are not saved until you confirm the import.
+            </p>
+            {visionScanSummary && (
+              <div className="text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-lg">
+                {visionScanSummary}
+              </div>
+            )}
             <textarea
               rows={5}
               value={importRawText}
               onChange={(e) => {
                 setImportRawText(e.target.value);
                 setImportResult(null);
+                setVisionScanSummary(null);
               }}
               placeholder={`Paste CSV, Excel tab-separated rows, or JSON array here...\nExample:\n${selectedImportSpec.sampleCsv}`}
               className="w-full p-3 text-xs font-mono border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#047857]"
@@ -1906,7 +1957,7 @@ export function AllReportsHubView({
             </button>
             <button
               type="button"
-              disabled={importing || parsedImportPreview.rows.length === 0}
+              disabled={importing || scanningDocument || parsedImportPreview.rows.length === 0}
               onClick={handleRunCleanImport}
               className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg disabled:opacity-50"
             >

@@ -87,6 +87,7 @@ import type {
   UserAccountStatus,
   UserPreferences,
   UserRole,
+  VisionScanResult,
 } from './types';
 import {
   clearCachedEncryptionKey,
@@ -749,15 +750,20 @@ export const api = {
   ) =>
     request<{
       success: boolean;
-      transactionId: string;
-      gateway: string;
+      reference: string;
+      authorization_url: string;
       amount: number;
-      invoice: FeeInvoice;
-      notification_dispatched?: unknown;
+      currency: string;
+      invoice_number: string;
     }>(`/api/invoices/${id}/pay-gateway`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  verifyPaystackPayment: (reference: string) =>
+    request<{ success: boolean; status: string; invoice?: FeeInvoice; message: string }>(
+      '/api/payments/paystack/verify',
+      { method: 'POST', body: JSON.stringify({ reference }) }
+    ),
   deleteInvoice: (id: number, reason = 'Administrative void') =>
     request<{ deleted: boolean; voided?: boolean }>(`/api/invoices/${id}`, {
       method: 'DELETE',
@@ -1175,6 +1181,24 @@ export const api = {
   getSchoolSettings: () => request<School>('/api/school/settings'),
   updateSchoolSettings: (payload: Partial<School>) =>
     request<School>('/api/school/settings', { method: 'PUT', body: JSON.stringify(payload) }),
+  updatePaystackSettings: (payload: {
+    paystack_public_key: string;
+    paystack_secret_key?: string;
+    paystack_enabled: boolean;
+  }) =>
+    request<{ success: boolean; school: School }>('/api/school/paystack', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testPaystackSettings: () =>
+    request<{
+      success: boolean;
+      operational: boolean;
+      green_light: boolean;
+      mode: string;
+      message: string;
+      details: { has_public_key: boolean; has_secret_key: boolean; enabled: boolean };
+    }>('/api/school/paystack/test', { method: 'POST' }),
   updateIdCardDesign: (payload: IdCardDesign) =>
     request<School>('/api/school/id-card-design', { method: 'PUT', body: JSON.stringify(payload) }),
   getPdfSignatories: () =>
@@ -1332,6 +1356,11 @@ export const api = {
   // Universal Clean Data Import Studio
   importCleanData: (payload: { category: DataImportCategory; rows: Array<Record<string, unknown>> }) =>
     request<DataImportResult>('/api/data/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  scanImportDocument: (payload: { fileData: string; mimeType: string; fileName: string; categoryHint: DataImportCategory }) =>
+    request<VisionScanResult>('/api/data/vision-scan', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

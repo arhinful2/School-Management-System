@@ -84,6 +84,17 @@ export function SchoolSettingsView({
   const [testEmailTo, setTestEmailTo] = useState(school.email || '');
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
   const [testEmailPreviewHtml, setTestEmailPreviewHtml] = useState<string | null>(null);
+  const [paystackPublicKey, setPaystackPublicKey] = useState(school.paystack_public_key || '');
+  const [paystackSecretKey, setPaystackSecretKey] = useState('');
+  const [paystackEnabled, setPaystackEnabled] = useState(Boolean(school.paystack_enabled));
+  const [savingPaystack, setSavingPaystack] = useState(false);
+  const [testingPaystack, setTestingPaystack] = useState(false);
+  const [paystackNotice, setPaystackNotice] = useState<string | null>(null);
+  const [paystackHealth, setPaystackHealth] = useState<{
+    green_light: boolean;
+    mode: string;
+    message: string;
+  } | null>(null);
 
   const [sigConfig, setSigConfig] = useState<PdfSignatoryConfig | null>(school.pdf_signatories || null);
   const [resolvedSigPairs, setResolvedSigPairs] = useState<Record<PdfSignatoryCategory, ResolvedPdfSignatoryPair> | null>(
@@ -115,6 +126,11 @@ export function SchoolSettingsView({
     });
     setR2Prefix(school.r2_folder_prefix || `schools/school-${school.id}`);
     setEmailSenderName(school.email_sender_name || school.name);
+    setPaystackPublicKey(school.paystack_public_key || '');
+    setPaystackSecretKey('');
+    setPaystackEnabled(Boolean(school.paystack_enabled));
+    setPaystackNotice(null);
+    setPaystackHealth(null);
     if (school.pdf_signatories) setSigConfig(school.pdf_signatories);
     if (school.resolved_signatories) setResolvedSigPairs(school.resolved_signatories);
   }, [school]);
@@ -200,6 +216,43 @@ export function SchoolSettingsView({
       setError(err instanceof Error ? err.message : 'Unable to send branded test email.');
     } finally {
       setSendingTestEmail(false);
+    }
+  }
+
+  async function handleSavePaystack(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingPaystack(true);
+    setPaystackNotice(null);
+    setError(null);
+    try {
+      const result = await api.updatePaystackSettings({
+        paystack_public_key: paystackPublicKey.trim(),
+        ...(paystackSecretKey.trim() ? { paystack_secret_key: paystackSecretKey.trim() } : {}),
+        paystack_enabled: paystackEnabled,
+      });
+      onSchoolUpdated(result.school);
+      setPaystackSecretKey('');
+      setPaystackHealth(null);
+      setPaystackNotice('Paystack settings saved. Secret keys are encrypted at rest and never sent back to the browser.');
+    } catch (err: unknown) {
+      setPaystackNotice(err instanceof Error ? err.message : 'Unable to save Paystack settings.');
+    } finally {
+      setSavingPaystack(false);
+    }
+  }
+
+  async function handleTestPaystack() {
+    setTestingPaystack(true);
+    setPaystackNotice(null);
+    try {
+      const result = await api.testPaystackSettings();
+      setPaystackHealth(result);
+      setPaystackNotice(result.message);
+    } catch (err: unknown) {
+      setPaystackHealth(null);
+      setPaystackNotice(err instanceof Error ? err.message : 'Unable to test Paystack connection.');
+    } finally {
+      setTestingPaystack(false);
     }
   }
 
@@ -1020,6 +1073,99 @@ export function SchoolSettingsView({
           </div>
         )}
       </form>
+
+      <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <CreditCard className="w-4 h-4 text-[#047857]" />
+              <h2 className="font-display text-sm font-semibold text-slate-900">
+                Paystack Card &amp; Mobile Money Checkout
+              </h2>
+            </div>
+            <p className="text-xs text-slate-600">
+              Configure this school&apos;s Paystack keys. Transactions are verified server-side and settled through signed webhooks.
+            </p>
+          </div>
+          {paystackHealth && (
+            <span className={`text-xs font-semibold ${paystackHealth.green_light ? 'text-emerald-700' : 'text-amber-700'}`}>
+              {paystackHealth.green_light ? `Connected · ${paystackHealth.mode}` : `Not ready · ${paystackHealth.mode}`}
+            </span>
+          )}
+        </div>
+
+        <form onSubmit={handleSavePaystack} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Paystack Public Key</label>
+            <input
+              disabled={!canEdit}
+              required
+              type="text"
+              autoComplete="off"
+              value={paystackPublicKey}
+              onChange={(e) => setPaystackPublicKey(e.target.value)}
+              placeholder="pk_test_… or pk_live_…"
+              className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg disabled:bg-slate-50"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Paystack Secret Key {school.paystack_secret_configured ? '(saved — leave blank to keep)' : ''}
+            </label>
+            <input
+              disabled={!canEdit}
+              type="password"
+              autoComplete="new-password"
+              value={paystackSecretKey}
+              onChange={(e) => setPaystackSecretKey(e.target.value)}
+              placeholder={school.paystack_secret_configured ? 'Saved securely' : 'sk_test_… or sk_live_…'}
+              className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg disabled:bg-slate-50"
+            />
+          </div>
+          <label className="md:col-span-2 inline-flex items-center gap-2 text-xs text-slate-700">
+            <input
+              disabled={!canEdit}
+              type="checkbox"
+              checked={paystackEnabled}
+              onChange={(e) => setPaystackEnabled(e.target.checked)}
+              className="rounded border-slate-300 text-[#047857] focus:ring-[#047857]"
+            />
+            Enable online fee checkout for this school
+          </label>
+          <div className="md:col-span-2 flex flex-wrap items-center gap-2">
+            {canEdit && (
+              <button
+                type="submit"
+                disabled={savingPaystack}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg disabled:opacity-50"
+              >
+                {savingPaystack ? 'Saving…' : 'Save Paystack Settings'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleTestPaystack}
+              disabled={testingPaystack}
+              className="px-4 py-2 text-xs font-semibold text-[#047857] bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg disabled:opacity-50"
+            >
+              {testingPaystack ? 'Checking Paystack…' : 'Test Connection'}
+            </button>
+          </div>
+        </form>
+
+        <p className="text-[11px] text-slate-500">
+          Set a stable server-side <code className="font-mono">ENCRYPTION_MASTER_KEY</code> (32+ characters) before saving credentials. Configure the Paystack webhook URL as <code className="font-mono">/api/webhooks/paystack</code> in the Paystack dashboard.
+        </p>
+        {paystackNotice && (
+          <div className={`text-xs px-3.5 py-2.5 rounded-lg border ${
+            paystackHealth?.green_light
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}>
+            {paystackNotice}
+          </div>
+        )}
+      </section>
 
       {/* Live Student & Staff ID Card Studio Card */}
       <section className="bg-white border border-slate-200 rounded-lg p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
