@@ -709,6 +709,8 @@ export interface IntegrationsStatus {
     r2_folder_prefix: string;
     email_sender_name: string;
     email_verified: boolean;
+    email_smtp_configured: boolean;
+    sms_arkesel_configured: boolean;
   };
 }
 

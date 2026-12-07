@@ -24,14 +24,16 @@ INSTALLED_APPS = [
     "rest_framework_simplejwt",
     "corsheaders",
     "academics",
+    "developer_portal.apps.DeveloperPortalConfig",
 ]
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
+    "django.contrib.sessions.middleware.SessionMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
-    "django.contrib.sessions.middleware.SessionMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -59,7 +61,7 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "school_ms.wsgi.application"
 
-if os.environ.get("DATABASE_URL"):
+if os.environ.get("DJANGO_USE_POSTGRES", "").lower() == "true" and os.environ.get("DATABASE_URL"):
     _parsed = urlparse(os.environ["DATABASE_URL"])
     DATABASES = {
         "default": {
@@ -73,7 +75,7 @@ if os.environ.get("DATABASE_URL"):
             "CONN_MAX_AGE": 60,
         }
     }
-elif os.environ.get("POSTGRES_HOST"):
+elif os.environ.get("DJANGO_USE_POSTGRES", "").lower() == "true" and os.environ.get("POSTGRES_HOST"):
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.postgresql",
@@ -89,7 +91,7 @@ else:
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
-            "NAME": BASE_DIR.parent / "school_management.db",
+            "NAME": Path(os.environ.get("SQLITE_DB_PATH") or BASE_DIR.parent / "school_management.db").resolve(),
         }
     }
 
@@ -129,10 +131,31 @@ TIME_ZONE = "Africa/Accra"
 USE_I18N = True
 USE_TZ = True
 
-STATIC_URL = "static/"
+STATIC_URL = "/static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
+STORAGES = {
+    "staticfiles": {
+        "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
+    },
+}
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 CORS_ALLOW_ALL_ORIGINS = DEBUG
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",")
+    if origin.strip()
+]
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+USE_X_FORWARDED_HOST = True
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+SESSION_COOKIE_SECURE = os.environ.get(
+    "DJANGO_SECURE_COOKIES",
+    "true" if os.environ.get("APP_ENV", "").lower() == "production" else "false",
+).lower() == "true"
+CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
+DEVELOPER_ADMIN_EMAIL = os.environ.get("DEVELOPER_ADMIN_EMAIL", "").strip().casefold()
 SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = "SAMEORIGIN"
 DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024

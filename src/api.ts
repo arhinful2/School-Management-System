@@ -1417,7 +1417,18 @@ export const api = {
       staff_candidates: StaffSignatoryCandidate[];
     }>('/api/school/pdf-signatories', { method: 'PUT', body: JSON.stringify(payload) }),
   getIntegrationsStatus: () => request<IntegrationsStatus>('/api/integrations/status'),
-  updateIntegrationsConfig: (payload: { r2_folder_prefix: string; email_sender_name: string }) =>
+  updateIntegrationsConfig: (payload: {
+    r2_folder_prefix: string;
+    email_sender_name: string;
+    use_school_email_provider: boolean;
+    email_smtp_host: string;
+    email_smtp_port: number;
+    email_smtp_user: string;
+    email_smtp_password: string;
+    use_school_sms_provider: boolean;
+    sms_api_key: string;
+    sms_sender_id: string;
+  }) =>
     request<School>('/api/integrations/config', { method: 'PUT', body: JSON.stringify(payload) }),
   sendTestBrandedEmail: (to: string) =>
     request<{

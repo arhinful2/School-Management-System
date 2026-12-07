@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Developer control center</title>
+  <style>
+    :root{font-family:Inter,Segoe UI,Arial,sans-serif;color:#172033;background:#f3f6fa;font-size:14px}
+    *{box-sizing:border-box}body{margin:0}.top{background:#0f2c27;color:white;padding:18px 28px;display:flex;justify-content:space-between;align-items:center;gap:16px}
+    .top h1{font-size:19px;margin:0}.top p{margin:5px 0 0;color:#cbd5e1;font-size:12px}.top form{margin:0}
+    button,.button{border:0;border-radius:7px;background:#047857;color:#fff;padding:9px 13px;font-weight:650;cursor:pointer;text-decoration:none}
+    .logout{background:transparent;border:1px solid #64748b}.wrap{max-width:1500px;margin:22px auto;padding:0 18px}
+    .messages{display:grid;gap:8px;margin-bottom:16px}.message{padding:10px 13px;border-radius:8px;background:#ecfdf5;color:#065f46}.message.error{background:#fff1f2;color:#9f1239}
+    .grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px}.card{background:white;border:1px solid #dce4ed;border-radius:12px;padding:18px;min-width:0}
+    .span12{grid-column:span 12}.span8{grid-column:span 8}.span6{grid-column:span 6}.span4{grid-column:span 4}
+    h2{font-size:16px;margin:0 0 12px}h3{font-size:13px;margin:0 0 8px;color:#334155}.muted{color:#64748b;font-size:12px;line-height:1.5}
+    .scroll{overflow:auto;max-height:520px}table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;padding:8px;border-bottom:1px solid #e8edf3;vertical-align:top;max-width:360px;overflow-wrap:anywhere}th{position:sticky;top:0;background:#f8fafc;color:#475569}
+    .pill{display:inline-block;border-radius:999px;padding:3px 8px;background:#ecfdf5;color:#047857;font-size:11px;font-weight:700}.pill.suspended{background:#fff7ed;color:#c2410c}.pill.archived{background:#f1f5f9;color:#475569}
+    input,select,textarea{width:100%;border:1px solid #cbd5e1;border-radius:7px;padding:8px 9px;font:inherit;background:white}
+    textarea{min-height:90px;resize:vertical}label{display:block;font-weight:600;font-size:12px;margin:10px 0 5px}
+    .fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px}.fields .full{grid-column:1/-1}.inline{display:flex;align-items:center;gap:8px}.inline input[type=checkbox]{width:auto}
+    .rowform{display:grid;grid-template-columns:minmax(120px,1fr) 130px minmax(140px,1.3fr) auto;gap:7px;align-items:end;min-width:720px}
+    .school-item{padding:12px 0;border-bottom:1px solid #e8edf3}.school-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:700}
+    .table-links{display:flex;flex-wrap:wrap;gap:7px}.table-links a{border:1px solid #cbd5e1;border-radius:7px;padding:6px 9px;color:#155e54;text-decoration:none;font-size:12px}
+    .table-links a.active{background:#047857;border-color:#047857;color:white}.notice{padding:10px;background:#fffbeb;color:#92400e;border-radius:8px;font-size:12px}
+    @media(max-width:900px){.span8,.span6,.span4{grid-column:span 12}.top{padding:16px}.wrap{padding:0 10px}.fields{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <header class="top">
+    <div><h1>Developer control center</h1><p>Cross-school administration · signed in as {{ request.user.email }}</p></div>
+    <form method="post" action="{% url 'developer_portal:logout' %}">{% csrf_token %}<button class="logout" type="submit">Sign out</button></form>
+  </header>
+  <main class="wrap">
+    {% if messages %}<div class="messages">{% for message in messages %}<div class="message {% if message.tags == 'error' %}error{% endif %}">{{ message }}</div>{% endfor %}</div>{% endif %}
+    <div class="grid">
+      <section class="card span12">
+        <h2>School accounts <span class="muted">({{ schools|length }} total)</span></h2>
+        <p class="muted">Status changes are reversible, audited, and immediately block both new logins and existing school sessions. No hard-delete action is available.</p>
+        <div class="scroll">
+          {% for school in schools %}
+            <div class="school-item">
+              <div class="school-title">
+                {{ school.name }} <span class="muted">#{{ school.id }} · {{ school.slug }}</span>
+                <span class="pill {% if school.account_status == 'Suspended' %}suspended{% elif school.account_status == 'Archived' %}archived{% endif %}">{{ school.account_status }}</span>
+              </div>
+              <div class="muted">{{ school.email }} · {{ school.phone }}{% if school.account_status_reason %} · {{ school.account_status_reason }}{% endif %}</div>
+              <form class="rowform" method="post">
+                {% csrf_token %}<input type="hidden" name="action" value="school_status"><input type="hidden" name="school_id" value="{{ school.id }}">
+                <div><label>Status</label><select name="status"><option {% if school.account_status == 'Active' %}selected{% endif %}>Active</option><option {% if school.account_status == 'Suspended' %}selected{% endif %}>Suspended</option><option {% if school.account_status == 'Archived' %}selected{% endif %}>Archived</option></select></div>
+                <div><label>Reason</label><input name="reason" maxlength="500" placeholder="Required unless Active"></div>
+                <div class="muted">Reactivating restores account access.</div><button type="submit">Apply status</button>
+              </form>
+            </div>
+          {% empty %}<p class="muted">No schools found.</p>{% endfor %}
+        </div>
+      </section>
+
+      <section class="card span6">
+        <h2>System brand & providers</h2>
+        <p class="muted">Global credentials are encrypted with the same stable <code>ENCRYPTION_MASTER_KEY</code> as the application. School-owned settings take priority for school communications.</p>
+        <form method="post">
+          {% csrf_token %}<input type="hidden" name="action" value="provider_settings">
+          <div class="fields">
+            <div><label>System name</label><input name="system_name" value="{{ system.system_name|default:'Sirbus Campus OS' }}" maxlength="120" required></div>
+            <div><label>Brand color</label><input name="system_brand_color" value="{{ system.system_brand_color|default:'#047857' }}" pattern="#[0-9a-fA-F]{6}" required></div>
+            <div><label>System email</label><input name="system_email" type="email" value="{{ system.system_email }}" maxlength="180"></div>
+            <div><label>System phone</label><input name="system_phone" value="{{ system.system_phone }}" maxlength="40"></div>
+            <div class="full"><label>System logo URL</label><input name="system_logo_url" type="url" value="{{ system.system_logo_url }}" maxlength="500"></div>
+            <div><label>Gmail SMTP host</label><input name="gmail_host" value="{{ system.gmail_host|default:'smtp.gmail.com' }}"></div>
+            <div><label>Gmail SMTP port</label><input name="gmail_port" type="number" min="1" max="65535" value="{{ system.gmail_port|default:465 }}"></div>
+            <div><label>Gmail username</label><input name="gmail_username" type="email" value="{{ system.gmail_username }}" autocomplete="off"></div>
+            <div><label>Gmail app password</label><input name="gmail_password" type="password" autocomplete="new-password" placeholder="{% if provider_status.gmail_configured %}Configured; blank keeps it{% else %}Not configured{% endif %}"></div>
+            <div class="inline"><input name="clear_gmail" type="checkbox" value="1"><label>Clear Gmail provider</label></div>
+            <div><label>Arkesel sender ID</label><input name="arkesel_sender_id" value="{{ system.arkesel_sender_id }}" maxlength="20"></div>
+            <div><label>Arkesel API key</label><input name="arkesel_api_key" type="password" autocomplete="new-password" placeholder="{% if provider_status.arkesel_configured %}Configured; blank keeps it{% else %}Not configured{% endif %}"></div>
+            <div class="inline"><input name="clear_arkesel" type="checkbox" value="1"><label>Clear Arkesel provider</label></div>
+          </div>
+          <p class="muted">Gmail: {{ provider_status.gmail_configured|yesno:"Configured,Not configured" }} · Arkesel: {{ provider_status.arkesel_configured|yesno:"Configured,Not configured" }}</p>
+          <button type="submit">Save system settings</button>
+        </form>
+      </section>
+
+      <section class="card span6">
+        <h2>System-to-school communication</h2>
+        <p class="muted">Messages go only to the selected school's registered email or phone. They are sent with system credentials and system identity.</p>
+        <form method="post">
+          {% csrf_token %}<input type="hidden" name="action" value="send_communication">
+          <label>School</label><select name="school_id" required><option value="">Select a school</option>{% for school in schools %}<option value="{{ school.id }}">{{ school.name }} · {{ school.email }} · {{ school.phone }}</option>{% endfor %}</select>
+          <label>Channel</label><select name="channel"><option>Email</option><option>SMS</option></select>
+          <label>Subject (email)</label><input name="subject" maxlength="180">
+          <label>Message</label><textarea name="message" maxlength="4000" required></textarea>
+          <p class="muted">Email uses the global Gmail account. SMS uses global Arkesel. A send attempt and result are recorded.</p>
+          <button type="submit">Send message</button>
+        </form>
+      </section>
+
+      <section class="card span12">
+        <h2>Cross-school database browser</h2>
+        <p class="muted">Read-only; sensitive columns are redacted and binary/long values are abbreviated.</p>
+        <nav class="table-links">{% for table in tables %}<a class="{% if table_data.name == table %}active{% endif %}" href="?table={{ table|urlencode }}">{{ table }}</a>{% endfor %}</nav>
+        {% if table_data %}
+          <h3 style="margin-top:16px">{{ table_data.name }} · {{ table_data.total }} rows</h3>
+          <div class="scroll"><table><thead><tr>{% for column in table_data.columns %}<th>{{ column }}</th>{% endfor %}</tr></thead>
+            <tbody>{% for row in table_data.rows %}<tr>{% for value in row %}<td>{{ value }}</td>{% endfor %}</tr>{% empty %}<tr><td colspan="{{ table_data.columns|length }}">No records.</td></tr>{% endfor %}</tbody>
+          </table></div>
+          <div style="display:flex;justify-content:space-between;margin-top:10px">
+            {% if table_data.previous_offset != None %}<a class="button" href="?table={{ table_data.name|urlencode }}&offset={{ table_data.previous_offset }}">Previous</a>{% else %}<span></span>{% endif %}
+            {% if table_data.next_offset != None %}<a class="button" href="?table={{ table_data.name|urlencode }}&offset={{ table_data.next_offset }}">Next</a>{% endif %}
+          </div>
+        {% else %}<p class="notice">Select a table to inspect up to {{ page_size }} rows at a time.</p>{% endif %}
+      </section>
+
+      <section class="card span6">
+        <h2>Recent developer audit</h2><div class="scroll"><table><thead><tr><th>When</th><th>Actor / action</th><th>School</th><th>Details</th></tr></thead><tbody>
+        {% for row in audit_logs %}<tr><td>{{ row.5 }}</td><td>{{ row.1 }}<br>{{ row.2 }}</td><td>{{ row.3|default:"—" }}</td><td>{{ row.4 }}</td></tr>{% empty %}<tr><td colspan="4">No actions recorded.</td></tr>{% endfor %}
+        </tbody></table></div>
+      </section>
+      <section class="card span6">
+        <h2>Recent system communications</h2><div class="scroll"><table><thead><tr><th>When</th><th>School / channel</th><th>Recipient</th><th>Status</th></tr></thead><tbody>
+        {% for row in communications %}<tr><td>{{ row.8 }}</td><td>#{{ row.1 }} · {{ row.2 }}</td><td>{{ row.3 }}</td><td>{{ row.6 }}{% if row.7 %}<br>{{ row.7 }}{% endif %}</td></tr>{% empty %}<tr><td colspan="4">No messages sent.</td></tr>{% endfor %}
+        </tbody></table></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

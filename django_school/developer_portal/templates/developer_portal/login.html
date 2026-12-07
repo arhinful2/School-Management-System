@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Developer sign in</title>
+  <style>
+    :root{font-family:Inter,Segoe UI,Arial,sans-serif;color:#172033;background:#f1f5f9}
+    body{margin:0;min-height:100vh;display:grid;place-items:center}
+    main{width:min(420px,calc(100% - 32px));background:white;border:1px solid #dbe3ee;border-radius:16px;padding:32px;box-shadow:0 18px 50px #12213b12}
+    h1{font-size:22px;margin:0 0 8px}p{color:#64748b;font-size:14px;line-height:1.55}
+    label{display:block;font-size:13px;font-weight:600;margin:18px 0 6px}
+    input{box-sizing:border-box;width:100%;border:1px solid #cbd5e1;border-radius:8px;padding:11px;font-size:14px}
+    button{margin-top:22px;width:100%;border:0;border-radius:8px;background:#047857;color:white;padding:12px;font-weight:700;cursor:pointer}
+    .error{background:#fff1f2;color:#9f1239;padding:10px;border-radius:8px;font-size:13px}
+    .hint{font-size:12px;margin-top:18px}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Developer portal</h1>
+    <p>Restricted system administration. Sign in with the configured developer superuser account.</p>
+    {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
+    <form method="post">
+      {% csrf_token %}
+      <label for="email">Developer email</label>
+      <input id="email" name="email" type="email" autocomplete="username" required autofocus>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button type="submit">Sign in securely</button>
+    </form>
+    <p class="hint">Portal access is disabled until <code>DEVELOPER_ADMIN_EMAIL</code> matches an active Django superuser.</p>
+  </main>
+</body>
+</html>

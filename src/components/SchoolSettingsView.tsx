@@ -79,6 +79,14 @@ export function SchoolSettingsView({
   const [integrations, setIntegrations] = useState<IntegrationsStatus | null>(null);
   const [r2Prefix, setR2Prefix] = useState(school.r2_folder_prefix || `schools/school-${school.id}`);
   const [emailSenderName, setEmailSenderName] = useState(school.email_sender_name || school.name);
+  const [useSchoolEmailProvider, setUseSchoolEmailProvider] = useState(false);
+  const [emailSmtpHost, setEmailSmtpHost] = useState('smtp.gmail.com');
+  const [emailSmtpPort, setEmailSmtpPort] = useState(465);
+  const [emailSmtpUser, setEmailSmtpUser] = useState('');
+  const [emailSmtpPassword, setEmailSmtpPassword] = useState('');
+  const [useSchoolSmsProvider, setUseSchoolSmsProvider] = useState(false);
+  const [smsApiKey, setSmsApiKey] = useState('');
+  const [smsSenderId, setSmsSenderId] = useState('');
   const [savingIntegrations, setSavingIntegrations] = useState(false);
   const [integrationsNotice, setIntegrationsNotice] = useState<string | null>(null);
   const [testEmailTo, setTestEmailTo] = useState(school.email || '');
@@ -144,7 +152,11 @@ export function SchoolSettingsView({
       .finally(() => setScaleLoading(false));
     api
       .getIntegrationsStatus()
-      .then((status) => setIntegrations(status))
+      .then((status) => {
+        setIntegrations(status);
+        setUseSchoolEmailProvider(status.schoolPrefs.email_smtp_configured);
+        setUseSchoolSmsProvider(status.schoolPrefs.sms_arkesel_configured);
+      })
       .catch(() => setIntegrations(null));
     api
       .getPdfSignatories()
@@ -187,11 +199,23 @@ export function SchoolSettingsView({
       const updated = await api.updateIntegrationsConfig({
         r2_folder_prefix: r2Prefix,
         email_sender_name: emailSenderName,
+        use_school_email_provider: useSchoolEmailProvider,
+        email_smtp_host: emailSmtpHost,
+        email_smtp_port: emailSmtpPort,
+        email_smtp_user: emailSmtpUser,
+        email_smtp_password: emailSmtpPassword,
+        use_school_sms_provider: useSchoolSmsProvider,
+        sms_api_key: smsApiKey,
+        sms_sender_id: smsSenderId,
       });
       onSchoolUpdated(updated);
       const refreshed = await api.getIntegrationsStatus();
       setIntegrations(refreshed);
-      setIntegrationsNotice('Cloud storage prefix and branded sender name saved.');
+      setUseSchoolEmailProvider(refreshed.schoolPrefs.email_smtp_configured);
+      setUseSchoolSmsProvider(refreshed.schoolPrefs.sms_arkesel_configured);
+      setEmailSmtpPassword('');
+      setSmsApiKey('');
+      setIntegrationsNotice('Provider settings and branded sender preferences saved.');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Unable to save integration preferences.');
     } finally {
@@ -1322,6 +1346,106 @@ export function SchoolSettingsView({
               )}
             </div>
           </div>
+
+          <div className="md:col-span-2 grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <fieldset className="border border-slate-200 rounded-lg p-4 space-y-3">
+              <legend className="px-1 text-xs font-semibold text-slate-800">School Gmail delivery</legend>
+              <label className="flex items-center gap-2 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  disabled={!canEdit}
+                  checked={useSchoolEmailProvider}
+                  onChange={(e) => setUseSchoolEmailProvider(e.target.checked)}
+                />
+                Use this school's Gmail SMTP; otherwise use the system provider
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  disabled={!canEdit || !useSchoolEmailProvider}
+                  value={emailSmtpHost}
+                  onChange={(e) => setEmailSmtpHost(e.target.value)}
+                  placeholder="smtp.gmail.com"
+                  aria-label="School SMTP host"
+                  className="px-3 py-2 text-xs border border-slate-200 rounded-lg disabled:bg-slate-50"
+                />
+                <input
+                  disabled={!canEdit || !useSchoolEmailProvider}
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={emailSmtpPort}
+                  onChange={(e) => setEmailSmtpPort(Number(e.target.value))}
+                  aria-label="School SMTP port"
+                  className="px-3 py-2 text-xs border border-slate-200 rounded-lg disabled:bg-slate-50"
+                />
+                <input
+                  disabled={!canEdit || !useSchoolEmailProvider}
+                  type="email"
+                  value={emailSmtpUser}
+                  onChange={(e) => setEmailSmtpUser(e.target.value)}
+                  placeholder={useSchoolEmailProvider && integrations?.schoolPrefs.email_smtp_configured ? 'Configured school Gmail address' : 'school@gmail.com'}
+                  aria-label="School Gmail address"
+                  className="px-3 py-2 text-xs border border-slate-200 rounded-lg disabled:bg-slate-50"
+                />
+                <input
+                  disabled={!canEdit || !useSchoolEmailProvider}
+                  type="password"
+                  autoComplete="new-password"
+                  value={emailSmtpPassword}
+                  onChange={(e) => setEmailSmtpPassword(e.target.value)}
+                  placeholder={integrations?.schoolPrefs.email_smtp_configured ? 'Leave blank to keep saved app password' : 'Gmail app password'}
+                  aria-label="School Gmail app password"
+                  className="px-3 py-2 text-xs border border-slate-200 rounded-lg disabled:bg-slate-50"
+                />
+              </div>
+              <p className="text-[11px] text-slate-500">The app password is encrypted before storage and is never returned to the browser.</p>
+            </fieldset>
+
+            <fieldset className="border border-slate-200 rounded-lg p-4 space-y-3">
+              <legend className="px-1 text-xs font-semibold text-slate-800">School Arkesel SMS</legend>
+              <label className="flex items-center gap-2 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  disabled={!canEdit}
+                  checked={useSchoolSmsProvider}
+                  onChange={(e) => setUseSchoolSmsProvider(e.target.checked)}
+                />
+                Use this school's Arkesel account; otherwise use the system provider
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  disabled={!canEdit || !useSchoolSmsProvider}
+                  value={smsSenderId}
+                  onChange={(e) => setSmsSenderId(e.target.value)}
+                  placeholder="School sender ID"
+                  aria-label="School SMS sender ID"
+                  className="px-3 py-2 text-xs border border-slate-200 rounded-lg disabled:bg-slate-50"
+                />
+                <input
+                  disabled={!canEdit || !useSchoolSmsProvider}
+                  type="password"
+                  autoComplete="new-password"
+                  value={smsApiKey}
+                  onChange={(e) => setSmsApiKey(e.target.value)}
+                  placeholder={integrations?.schoolPrefs.sms_arkesel_configured ? 'Leave blank to keep saved API key' : 'Arkesel API key'}
+                  aria-label="School Arkesel API key"
+                  className="px-3 py-2 text-xs border border-slate-200 rounded-lg disabled:bg-slate-50"
+                />
+              </div>
+              <p className="text-[11px] text-slate-500">SMS credentials are encrypted at rest; WhatsApp continues through its existing gateway.</p>
+            </fieldset>
+          </div>
+          {canEdit && (
+            <div className="md:col-span-2 flex justify-end">
+              <button
+                type="submit"
+                disabled={savingIntegrations}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg disabled:opacity-50"
+              >
+                {savingIntegrations ? 'Saving providers...' : 'Save Provider Settings'}
+              </button>
+            </div>
+          )}
         </form>
 
         <div className="border-t border-slate-200 pt-4 space-y-3">

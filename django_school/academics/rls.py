@@ -4,6 +4,7 @@ import json
 import os
 from contextlib import contextmanager
 from django.db import connection, transaction
+from django.conf import settings
 from django.http import JsonResponse
 
 
@@ -63,11 +64,22 @@ class TenantRLSMiddleware:
             return self.get_response(request)
 
         is_auth_route = request.path.startswith("/api/auth/")
+        configured_developer = getattr(settings, "DEVELOPER_ADMIN_EMAIL", "").strip().casefold()
+        user = getattr(request, "user", None)
+        is_developer_request = bool(
+            request.path.startswith("/developer/")
+            and configured_developer
+            and user
+            and user.is_authenticated
+            and user.is_active
+            and user.is_superuser
+            and (user.email or "").strip().casefold() == configured_developer
+        )
         with transaction.atomic():
             if is_auth_route:
                 set_postgres_tenant_context(bypass=True)
             else:
-                set_postgres_tenant_context(bypass=False)
+                set_postgres_tenant_context(bypass=is_developer_request)
             response = self.get_response(request)
             account = getattr(request, "portal_account", None)
             if account:

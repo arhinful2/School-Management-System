@@ -1,5 +1,8 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { TLSSocket } from 'node:tls';
 import Database from 'better-sqlite3';
 import crypto from 'crypto';
 import path from 'path';
@@ -26,6 +29,8 @@ import { ensureAndVerifyPostgresRls, isPostgresConfigured } from './src/server/p
 import {
   getEmailProviderStatus,
   sendBrandedSchoolEmail,
+  type BrandedSchoolMeta,
+  type GmailProviderConfig,
 } from './src/server/mailer.ts';
 import {
   fetchObjectFromR2,
@@ -45,7 +50,7 @@ import type {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const DB_PATH = process.env.SQLITE_DB_PATH
   ? path.resolve(process.env.SQLITE_DB_PATH)
   : path.join(__dirname, 'school_management.db');
@@ -687,13 +692,26 @@ function getSchoolAssessmentWeights(schoolOrId: number | Record<string, unknown>
 
 function serializeSchool(row: Record<string, unknown>) {
   const schoolId = Number(row.id || 0);
+  const schoolEmailProviderConfigured = Boolean(row.email_smtp_user && row.email_smtp_password);
+  const schoolSmsProviderConfigured = Boolean(row.sms_api_key);
+  const safeRow = { ...row };
+  delete safeRow.email_smtp_host;
+  delete safeRow.email_smtp_port;
+  delete safeRow.email_smtp_user;
+  delete safeRow.email_smtp_password;
+  delete safeRow.email_from_name;
+  delete safeRow.sms_provider;
+  delete safeRow.sms_api_key;
+  delete safeRow.sms_sender_id;
   const pdfSignatories = parsePdfSignatories(row.pdf_signatories_json as string | undefined);
   const resolvedSignatories = schoolId
     ? resolveSchoolPdfSignatories(schoolId, row, pdfSignatories)
     : undefined;
   const weights = getSchoolAssessmentWeights(row);
   return {
-    ...row,
+    ...safeRow,
+    email_smtp_configured: schoolEmailProviderConfigured,
+    sms_arkesel_configured: schoolSmsProviderConfigured,
     class_weight_pct: weights.classWeight,
     exam_weight_pct: weights.examWeight,
     educational_levels: parseLevels(row.educational_levels_json as string | undefined),
@@ -909,6 +927,10 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
     | undefined;
   if (!schoolRow) {
     res.status(401).json({ error: 'School workspace not found.' });
+    return;
+  }
+  if (String(schoolRow.account_status || 'Active') !== 'Active') {
+    res.status(403).json({ error: 'This school account is suspended or archived. Contact system support.' });
     return;
   }
 
@@ -1292,6 +1314,18 @@ function initializeDatabase() {
       reopening_date TEXT NOT NULL DEFAULT 'Tuesday, 21st April, 2026',
       plan TEXT NOT NULL DEFAULT 'Growth',
       is_demo INTEGER NOT NULL DEFAULT 0,
+      account_status TEXT NOT NULL DEFAULT 'Active' CHECK(account_status IN ('Active', 'Suspended', 'Archived')),
+      account_status_reason TEXT NOT NULL DEFAULT '',
+      account_status_changed_at TEXT,
+      account_status_changed_by TEXT NOT NULL DEFAULT '',
+      email_smtp_host TEXT NOT NULL DEFAULT 'smtp.gmail.com',
+      email_smtp_port INTEGER NOT NULL DEFAULT 465,
+      email_smtp_user TEXT NOT NULL DEFAULT '',
+      email_smtp_password TEXT NOT NULL DEFAULT '',
+      email_from_name TEXT NOT NULL DEFAULT '',
+      sms_provider TEXT NOT NULL DEFAULT 'arkesel',
+      sms_api_key TEXT NOT NULL DEFAULT '',
+      sms_sender_id TEXT NOT NULL DEFAULT '',
       educational_levels_json TEXT NOT NULL DEFAULT '["kindergarten","primary","jhs"]',
       enabled_modules_json TEXT NOT NULL DEFAULT '{}',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -2249,6 +2283,61 @@ function initializeDatabase() {
   ensureColumn('schools', 'paystack_secret_key', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn('schools', 'paystack_webhook_secret', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn('schools', 'paystack_enabled', `INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn('schools', 'account_status', `TEXT NOT NULL DEFAULT 'Active'`);
+  ensureColumn('schools', 'account_status_reason', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('schools', 'account_status_changed_at', `TEXT`);
+  ensureColumn('schools', 'account_status_changed_by', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('schools', 'email_smtp_host', `TEXT NOT NULL DEFAULT 'smtp.gmail.com'`);
+  ensureColumn('schools', 'email_smtp_port', `INTEGER NOT NULL DEFAULT 465`);
+  ensureColumn('schools', 'email_smtp_user', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('schools', 'email_smtp_password', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('schools', 'email_from_name', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('schools', 'sms_provider', `TEXT NOT NULL DEFAULT 'arkesel'`);
+  ensureColumn('schools', 'sms_api_key', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('schools', 'sms_sender_id', `TEXT NOT NULL DEFAULT ''`);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS system_provider_settings (
+      id INTEGER PRIMARY KEY CHECK(id = 1),
+      system_name TEXT NOT NULL DEFAULT 'Sirbus Campus OS',
+      system_email TEXT NOT NULL DEFAULT '',
+      system_phone TEXT NOT NULL DEFAULT '',
+      system_logo_url TEXT NOT NULL DEFAULT '',
+      system_brand_color TEXT NOT NULL DEFAULT '#047857',
+      gmail_host TEXT NOT NULL DEFAULT 'smtp.gmail.com',
+      gmail_port INTEGER NOT NULL DEFAULT 465,
+      gmail_username TEXT NOT NULL DEFAULT '',
+      gmail_password TEXT NOT NULL DEFAULT '',
+      arkesel_api_key TEXT NOT NULL DEFAULT '',
+      arkesel_sender_id TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_by TEXT NOT NULL DEFAULT ''
+    );
+    INSERT OR IGNORE INTO system_provider_settings (id) VALUES (1);
+
+    CREATE TABLE IF NOT EXISTS developer_audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor_email TEXT NOT NULL,
+      action TEXT NOT NULL,
+      school_id INTEGER,
+      details TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS developer_communications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor_email TEXT NOT NULL,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE RESTRICT,
+      channel TEXT NOT NULL CHECK(channel IN ('Email', 'SMS')),
+      recipient TEXT NOT NULL,
+      subject TEXT NOT NULL DEFAULT '',
+      message TEXT NOT NULL,
+      provider TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL,
+      error_message TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
 
   ensureColumn('fee_invoices', 'payment_reference', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn('fee_invoices', 'payment_method', `TEXT NOT NULL DEFAULT ''`);
@@ -3407,19 +3496,13 @@ app.post('/api/auth/send-signup-otp', resetLimiter, async (req, res) => {
   const labelSchool = String(school_name || 'Your New School').trim();
   const mailResult = await sendBrandedSchoolEmail({
     to: cleanEmail,
-    school: {
-      name: labelSchool,
-      district: 'School Onboarding Verification',
-      email: cleanEmail,
-      primary_color: '#047857',
-      motto: 'Ghana Multi-School Management Platform',
-    },
+    school: getSystemBrand(),
     subject: 'Verify Your School Administrator Email (OTP)',
     badgeLabel: 'Email Verification',
     bodyText: `Use the 6-digit verification code below to confirm ownership of ${cleanEmail} and finish creating the ${labelSchool} workspace.`,
     otpCode,
     footerNote: 'Sent by Sirbus Campus OS Security Verification Service.',
-  });
+  }, getSystemGmailProvider());
 
   res.json({
     sent: true,
@@ -3647,24 +3730,16 @@ app.post('/api/auth/register-school', authLimiter, async (req, res) => {
   const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId) as Record<string, unknown>;
   const serializedSchool = serializeSchool(schoolRow);
 
-  // Send branded school welcome email cleanly
   sendBrandedSchoolEmail({
     to: cleanEmail,
-    school: {
-      name: String(schoolRow.name),
-      district: String(schoolRow.district),
-      phone: String(schoolRow.phone),
-      email: cleanEmail,
-      primary_color: String(schoolRow.primary_color || '#047857'),
-      motto: String(schoolRow.motto || ''),
-    },
+    school: getSystemBrand(),
     recipientName: full_name.trim(),
     badgeLabel: 'Workspace Ready',
     subject: `Welcome to Sirbus Campus OS — ${schoolRow.name}`,
     bodyText: `Your independent multi-tenant school workspace (${slug}) has been provisioned with levels: ${selectedLevels.join(
       ', '
     )}.\n\nYou can now customize your school logo, Student & Staff ID Card designs, Cloudflare R2 media folder, and staff/student portal accounts from School Settings.`,
-  })
+  }, getSystemGmailProvider())
     .then((mailRes) => {
       db.prepare(
         `INSERT INTO notification_logs (school_id, recipient, channel, subject, message, status, preview_html)
@@ -3678,7 +3753,7 @@ app.post('/api/auth/register-school', authLimiter, async (req, res) => {
         mailRes.previewHtml
       );
     })
-    .catch(() => {});
+    .catch((error: unknown) => console.error('[School Welcome Email]', error));
 
   const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as {
     id: number;
@@ -3732,7 +3807,7 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
 
   const cleanId = identifier.trim().toLowerCase();
   let sql = `
-    SELECT u.*, s.name as school_name, s.slug as school_slug
+    SELECT u.*, s.name as school_name, s.slug as school_slug, s.account_status as school_account_status
     FROM users u
     JOIN schools s ON s.id = u.school_id
     WHERE u.role = ?
@@ -3764,6 +3839,7 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
         status: string;
         failed_attempts: number;
         locked_until: string | null;
+        school_account_status: string;
       }
     | undefined;
 
@@ -3776,6 +3852,10 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
     res.status(403).json({
       error: `Account is ${user.status.toLowerCase()}. Contact your school administrator.`,
     });
+    return;
+  }
+  if (user.school_account_status !== 'Active') {
+    res.status(403).json({ error: 'This school account is suspended or archived. Contact system support.' });
     return;
   }
 
@@ -3979,7 +4059,7 @@ app.post('/api/auth/request-reset', resetLimiter, async (req, res) => {
   );
 
   const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(user.school_id) as Record<string, unknown>;
-  const mailResult = await sendBrandedSchoolEmail({
+  const mailResult = await sendSchoolBrandedEmail(user.school_id, {
     to: cleanEmail,
     school: {
       name: String(schoolRow?.name || 'Sirbus Campus OS'),
@@ -6472,11 +6552,124 @@ function getSchoolAlertSettings(schoolId: number): { school: Record<string, unkn
   };
 }
 
+function getSystemProviderSettings() {
+  return db.prepare('SELECT * FROM system_provider_settings WHERE id = 1').get() as
+    | {
+        system_name: string;
+        system_email: string;
+        system_phone: string;
+        system_logo_url: string;
+        system_brand_color: string;
+        gmail_host: string;
+        gmail_port: number;
+        gmail_username: string;
+        gmail_password: string;
+        arkesel_api_key: string;
+        arkesel_sender_id: string;
+      }
+    | undefined;
+}
+
+function getSystemGmailProvider(): GmailProviderConfig | undefined {
+  const system = getSystemProviderSettings();
+  if (!system?.gmail_username || !system.gmail_password) return undefined;
+  return {
+    host: system.gmail_host || 'smtp.gmail.com',
+    port: Number(system.gmail_port) || 465,
+    user: system.gmail_username,
+    appPassword: decryptPaystackSecret(system.gmail_password),
+    fromName: system.system_name || undefined,
+  };
+}
+
+function getSystemBrand(): BrandedSchoolMeta {
+  const system = getSystemProviderSettings();
+  return {
+    name: system?.system_name || process.env.GMAIL_FROM_NAME || 'Sirbus Campus OS',
+    district: 'School Management Platform',
+    email: system?.system_email || '',
+    phone: system?.system_phone || '',
+    logo_url: system?.system_logo_url || '',
+    primary_color: system?.system_brand_color || '#047857',
+  };
+}
+
+function getSchoolGmailProvider(schoolId: number): GmailProviderConfig | undefined {
+  const school = db
+    .prepare('SELECT email_smtp_host, email_smtp_port, email_smtp_user, email_smtp_password, email_sender_name FROM schools WHERE id = ?')
+    .get(schoolId) as
+    | { email_smtp_host: string; email_smtp_port: number; email_smtp_user: string; email_smtp_password: string; email_sender_name: string }
+    | undefined;
+  if (school?.email_smtp_user && school.email_smtp_password) {
+    return {
+      host: school.email_smtp_host || 'smtp.gmail.com',
+      port: Number(school.email_smtp_port) || 465,
+      user: school.email_smtp_user,
+      appPassword: decryptPaystackSecret(school.email_smtp_password),
+      fromName: school.email_sender_name || undefined,
+    };
+  }
+
+  return getSystemGmailProvider();
+}
+
+function getSchoolArkeselConfig(schoolId: number): { apiKey: string; senderId: string } | null {
+  const school = db
+    .prepare('SELECT sms_api_key, sms_sender_id FROM schools WHERE id = ?')
+    .get(schoolId) as { sms_api_key: string; sms_sender_id: string } | undefined;
+  if (school?.sms_api_key) {
+    return {
+      apiKey: decryptPaystackSecret(school.sms_api_key),
+      senderId: school.sms_sender_id || '',
+    };
+  }
+
+  const system = getSystemProviderSettings();
+  const apiKey = system?.arkesel_api_key || process.env.ARKESEL_API_KEY || '';
+  if (!apiKey) return null;
+  return {
+    apiKey: decryptPaystackSecret(apiKey),
+    senderId: system?.arkesel_sender_id || process.env.ARKESEL_SENDER_ID || '',
+  };
+}
+
+async function sendSchoolBrandedEmail(
+  schoolId: number,
+  params: Parameters<typeof sendBrandedSchoolEmail>[0]
+) {
+  return sendBrandedSchoolEmail(params, getSchoolGmailProvider(schoolId));
+}
+
 function normalizePhoneDigits(phone: string): string {
   const digits = String(phone || '').replace(/[^0-9]/g, '');
   if (!digits) return '';
   if (digits.startsWith('0') && digits.length >= 9) return `233${digits.slice(1)}`;
   return digits;
+}
+
+async function tryArkeselDispatch(schoolId: number, toPhoneDigits: string, body: string): Promise<boolean | null> {
+  const config = getSchoolArkeselConfig(schoolId);
+  if (!config) return null;
+  if (!config.senderId || !toPhoneDigits) return false;
+  try {
+    const response = await fetch('https://sms.arkesel.com/api/v2/sms/send', {
+      method: 'POST',
+      headers: { 'api-key': config.apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sender: config.senderId,
+        message: body.slice(0, 1000),
+        recipients: [`+${toPhoneDigits}`],
+      }),
+      signal: AbortSignal.timeout(12000),
+    });
+    const result = (await response.json().catch(() => null)) as
+      | { status?: string; message?: string }
+      | null;
+    return response.ok && String(result?.status || '').toLowerCase() === 'success';
+  } catch (error) {
+    console.error('[Arkesel SMS Dispatch]', error);
+    return false;
+  }
 }
 
 async function tryTwilioDispatch(channel: 'SMS' | 'WhatsApp', toPhoneDigits: string, body: string): Promise<boolean> {
@@ -6528,7 +6721,7 @@ async function dispatchAlertNotification(opts: {
   let statusLabel = opts.channel === 'WhatsApp' ? 'Queued (WhatsApp Ready)' : 'Sent';
 
   if (opts.channel === 'Email' && opts.email && opts.email.includes('@')) {
-    const mailRes = await sendBrandedSchoolEmail({
+    const mailRes = await sendSchoolBrandedEmail(opts.schoolId, {
       to: [opts.email],
       school: {
         name: String(school.name || 'School'),
@@ -6547,7 +6740,10 @@ async function dispatchAlertNotification(opts: {
     previewHtml = mailRes.previewHtml;
     statusLabel = mailRes.delivered ? 'Sent (Gmail SMTP)' : 'Branded Email Ready';
   } else if ((opts.channel === 'SMS' || opts.channel === 'WhatsApp') && digits) {
-    const cloudSent = await tryTwilioDispatch(opts.channel, digits, opts.message);
+    const arkeselSent = opts.channel === 'SMS' ? await tryArkeselDispatch(opts.schoolId, digits, opts.message) : null;
+    const cloudSent = arkeselSent === null
+      ? await tryTwilioDispatch(opts.channel, digits, opts.message)
+      : arkeselSent;
     if (cloudSent) {
       statusLabel = `Sent (${opts.channel} Gateway)`;
     } else if (opts.channel === 'SMS') {
@@ -12224,7 +12420,7 @@ app.post(
           .map((r) => r.email)
           .filter((e) => Boolean(e && e.includes('@')))
           .slice(0, 50);
-        const mailRes = await sendBrandedSchoolEmail({
+        const mailRes = await sendSchoolBrandedEmail(auth.schoolId, {
           to: recipientEmails.length > 0 ? recipientEmails : String(schoolRow?.email || ''),
           school: schoolMeta,
           badgeLabel: String(audience || 'School Notice'),
@@ -12438,7 +12634,7 @@ app.post(
     if (ch === 'Email') {
       const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId) as Record<string, unknown>;
       const validRecipients = targetEmailsOrPhones.filter((addr) => addr.includes('@')).slice(0, 100);
-      const mailRes = await sendBrandedSchoolEmail({
+      const mailRes = await sendSchoolBrandedEmail(schoolId, {
         to: validRecipients.length > 0 ? validRecipients : [recipientLabel],
         school: {
           name: String(schoolRow?.name || 'School'),
@@ -12461,7 +12657,12 @@ app.post(
       let gatewayDeliveredCount = 0;
       for (const digits of phoneList) {
         if (!firstDigits) firstDigits = digits;
-        const ok = await tryTwilioDispatch(ch, digits, String(message).trim());
+        const arkeselSent = ch === 'SMS'
+          ? await tryArkeselDispatch(schoolId, digits, String(message).trim())
+          : null;
+        const ok = arkeselSent === null
+          ? await tryTwilioDispatch(ch, digits, String(message).trim())
+          : arkeselSent;
         if (ok) gatewayDeliveredCount++;
       }
       if (firstDigits) {
@@ -15279,9 +15480,9 @@ app.put(
 // Cloud Integrations Status & School Preferences (PostgreSQL Neon + Cloudflare R2 + Gmail SMTP)
 app.get('/api/integrations/status', requireAuth, async (req: AuthedRequest, res) => {
   const schoolRow = db
-    .prepare('SELECT r2_folder_prefix, email_sender_name, email_verified FROM schools WHERE id = ?')
+    .prepare('SELECT r2_folder_prefix, email_sender_name, email_verified, email_smtp_user, sms_api_key FROM schools WHERE id = ?')
     .get(req.auth!.schoolId) as
-    | { r2_folder_prefix?: string; email_sender_name?: string; email_verified?: number }
+    | { r2_folder_prefix?: string; email_sender_name?: string; email_verified?: number; email_smtp_user?: string; sms_api_key?: string }
     | undefined;
 
   const pgStatus = isPostgresConfigured()
@@ -15297,11 +15498,13 @@ app.get('/api/integrations/status', requireAuth, async (req: AuthedRequest, res)
       error: pgStatus.error,
     },
     r2: getR2Status(),
-    email: getEmailProviderStatus(),
+    email: getEmailProviderStatus(getSchoolGmailProvider(req.auth!.schoolId)),
     schoolPrefs: {
       r2_folder_prefix: schoolRow?.r2_folder_prefix || 'sirbus-media',
       email_sender_name: schoolRow?.email_sender_name || '',
       email_verified: Boolean(schoolRow?.email_verified),
+      email_smtp_configured: Boolean(schoolRow?.email_smtp_user),
+      sms_arkesel_configured: Boolean(schoolRow?.sms_api_key),
     },
   });
 });
@@ -15311,9 +15514,28 @@ app.put(
   requireAuth,
   requirePermission('school_settings', 'edit'),
   (req: AuthedRequest, res) => {
-    const { r2_folder_prefix, email_sender_name } = req.body as {
+    const {
+      r2_folder_prefix,
+      email_sender_name,
+      use_school_email_provider,
+      email_smtp_host,
+      email_smtp_port,
+      email_smtp_user,
+      email_smtp_password,
+      use_school_sms_provider,
+      sms_api_key,
+      sms_sender_id,
+    } = req.body as {
       r2_folder_prefix?: string;
       email_sender_name?: string;
+      use_school_email_provider?: boolean;
+      email_smtp_host?: string;
+      email_smtp_port?: number;
+      email_smtp_user?: string;
+      email_smtp_password?: string;
+      use_school_sms_provider?: boolean;
+      sms_api_key?: string;
+      sms_sender_id?: string;
     };
     const cleanPrefix =
       String(r2_folder_prefix || 'sirbus-media')
@@ -15321,22 +15543,90 @@ app.put(
         .replace(/^\/+|\/+$/g, '')
         .slice(0, 64) || 'sirbus-media';
     const cleanSender = String(email_sender_name || '').trim().slice(0, 80);
+    const schoolId = req.auth!.schoolId;
+    const current = db.prepare('SELECT email_smtp_user, email_smtp_password, sms_api_key FROM schools WHERE id = ?')
+      .get(schoolId) as { email_smtp_user: string; email_smtp_password: string; sms_api_key: string } | undefined;
+    let smtp = {
+      host: 'smtp.gmail.com',
+      port: 465,
+      user: '',
+      password: '',
+    };
+    if (use_school_email_provider === true) {
+      const requestedHost = String(email_smtp_host || 'smtp.gmail.com').trim().toLowerCase();
+      const requestedPort = Number(email_smtp_port) || 465;
+      if (requestedHost !== 'smtp.gmail.com' || ![465, 587].includes(requestedPort)) {
+        res.status(400).json({ error: 'School Gmail delivery must use smtp.gmail.com on port 465 or 587.' });
+        return;
+      }
+      smtp = {
+        host: requestedHost,
+        port: requestedPort,
+        user: String(email_smtp_user || current?.email_smtp_user || '').trim().slice(0, 180),
+        password: email_smtp_password
+          ? encryptPaystackSecret(String(email_smtp_password))
+          : current?.email_smtp_password || '',
+      };
+      if (!smtp.user.includes('@') || !smtp.password) {
+        res.status(400).json({ error: 'Provide a valid school Gmail address and app password to enable school email delivery.' });
+        return;
+      }
+    } else if (use_school_email_provider !== false) {
+      smtp = {
+        host: 'smtp.gmail.com',
+        port: 465,
+        user: current?.email_smtp_user || '',
+        password: current?.email_smtp_password || '',
+      };
+    }
 
-    db.prepare('UPDATE schools SET r2_folder_prefix = ?, email_sender_name = ? WHERE id = ?').run(
+    let smsApiKey = current?.sms_api_key || '';
+    let smsSenderId = '';
+    if (use_school_sms_provider === true) {
+      smsApiKey = sms_api_key
+        ? encryptPaystackSecret(String(sms_api_key))
+        : current?.sms_api_key || '';
+      const currentSender = db.prepare('SELECT sms_sender_id FROM schools WHERE id = ?')
+        .get(schoolId) as { sms_sender_id: string } | undefined;
+      smsSenderId = String(sms_sender_id || currentSender?.sms_sender_id || '').trim().slice(0, 20);
+      if (!smsApiKey || !smsSenderId) {
+        res.status(400).json({ error: 'Provide the school Arkesel API key and sender ID to enable school SMS delivery.' });
+        return;
+      }
+    } else if (use_school_sms_provider === false) {
+      smsApiKey = '';
+    } else {
+      const school = db.prepare('SELECT sms_sender_id FROM schools WHERE id = ?').get(schoolId) as { sms_sender_id: string } | undefined;
+      smsSenderId = school?.sms_sender_id || '';
+    }
+
+    db.prepare(
+      `UPDATE schools SET r2_folder_prefix = ?, email_sender_name = ?, email_from_name = ?,
+       email_smtp_host = ?, email_smtp_port = ?, email_smtp_user = ?, email_smtp_password = ?,
+       sms_api_key = ?, sms_sender_id = ?
+       WHERE id = ?`
+    ).run(
       cleanPrefix,
       cleanSender,
-      req.auth!.schoolId
+      cleanSender,
+      smtp.host,
+      smtp.port,
+      smtp.user,
+      smtp.password,
+      smsApiKey,
+      smsSenderId,
+      schoolId
     );
     writeAuditLog(
-      req.auth!.schoolId,
+      schoolId,
       req.auth!,
       'school_settings',
       'UPDATE_INTEGRATIONS',
       'School',
-      req.auth!.schoolId,
-      `Updated Cloudflare R2 prefix (${cleanPrefix}) and email sender preference`
+      schoolId,
+      `Updated Cloudflare R2, branded sender, and provider preferences`
     );
-    const updated = db.prepare('SELECT * FROM schools WHERE id = ?').get(req.auth!.schoolId) as Record<string, unknown>;
+    const updated = db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId) as Record<string, unknown>;
     res.json(serializeSchool(updated));
   }
 );
@@ -15352,7 +15642,7 @@ app.post(
       return;
     }
     const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(req.auth!.schoolId) as Record<string, unknown>;
-    const result = await sendBrandedSchoolEmail({
+    const result = await sendSchoolBrandedEmail(req.auth!.schoolId, {
       to,
       school: {
         name: String(schoolRow?.name || 'School'),
@@ -17396,24 +17686,31 @@ app.post('/api/admin/backups/email-now', requireAuth, requirePermission('school_
     ? `Backup email channel test succeeded for ${schoolRow.name} via ${settings.mail_server}:${settings.mail_port}.`
     : `Automated backup verification completed for ${schoolRow.name}. Daily schedule: ${settings.backup_frequency}.`;
 
-  await sendBrandedSchoolEmail({
+  const mailResult = await sendSchoolBrandedEmail(schoolId, {
     to: targetEmail,
     school: schoolRow,
     subject,
     badgeLabel: body.test_only ? 'Backup Email Test' : 'School Backup Dispatch Notice',
     bodyText: summaryBody,
-  }).catch(() => {});
+  });
 
   db.prepare(
     `INSERT INTO notification_logs (school_id, recipient, channel, subject, message, status)
-     VALUES (?, ?, 'Email', ?, ?, 'Sent')`
-  ).run(schoolId, targetEmail, subject, summaryBody);
+     VALUES (?, ?, 'Email', ?, ?, ?)`
+  ).run(schoolId, targetEmail, subject, summaryBody, mailResult.delivered ? 'Sent (Gmail SMTP)' : 'Preview Ready');
 
   if (body.backup_id) {
     db.prepare(`UPDATE school_backups SET emailed_at = datetime('now') WHERE id = ? AND school_id = ?`).run(Number(body.backup_id), schoolId);
   }
 
-  res.json({ sent: true, message: `Backup notice sent to ${targetEmail}.` });
+  res.json({
+    sent: mailResult.delivered,
+    provider: mailResult.provider,
+    error: mailResult.error,
+    message: mailResult.delivered
+      ? `Backup notice sent to ${targetEmail}.`
+      : 'Backup notice was rendered but not delivered; configure a school or global SMTP provider.',
+  });
 });
 
 app.get('/api/admin/backup', requireAuth, requirePermission('school_settings', 'export'), (req: AuthedRequest, res) => {
@@ -18834,6 +19131,57 @@ app.delete('/api/departments/:id', requireAuth, requirePermission('class_departm
 });
 
 async function startServer() {
+  const djangoOrigin = new URL(process.env.DEVELOPER_DJANGO_ORIGIN || 'http://127.0.0.1:8000');
+  const djangoTransport = djangoOrigin.protocol === 'https:' ? httpsRequest : httpRequest;
+  const proxyDjango = (req: Request, res: Response) => {
+    const target = new URL(req.originalUrl, djangoOrigin);
+    const forwardedProto = req.headers['x-forwarded-proto'];
+    const bodyWasParsed = Boolean(
+      req.body &&
+      String(req.headers['content-type'] || '').toLowerCase().includes('application/json')
+    );
+    const serializedBody = bodyWasParsed ? JSON.stringify(req.body) : '';
+    const proxyHeaders: Record<string, string | string[] | undefined> = {
+      ...req.headers,
+      host: djangoOrigin.host,
+      'x-forwarded-host': req.headers.host || '',
+      'x-forwarded-proto': Array.isArray(forwardedProto)
+        ? forwardedProto[0]
+        : forwardedProto || (req.socket instanceof TLSSocket ? 'https' : 'http'),
+      'x-forwarded-for': req.ip,
+    };
+    if (bodyWasParsed) {
+      proxyHeaders['content-length'] = String(Buffer.byteLength(serializedBody));
+      delete proxyHeaders['transfer-encoding'];
+    }
+    const upstream = djangoTransport(
+      target,
+      {
+        method: req.method,
+        headers: proxyHeaders,
+      },
+      (upstreamResponse) => {
+        res.status(upstreamResponse.statusCode || 502);
+        for (const [name, value] of Object.entries(upstreamResponse.headers)) {
+          if (value !== undefined) res.setHeader(name, value);
+        }
+        upstreamResponse.pipe(res);
+      }
+    );
+    upstream.on('error', (error) => {
+      console.error('[Django developer portal proxy]', error);
+      if (!res.headersSent) res.status(502).json({ error: 'Developer portal service is unavailable.' });
+      else res.destroy(error);
+    });
+    if (bodyWasParsed) upstream.end(serializedBody);
+    else req.pipe(upstream);
+  };
+  app.use('/admin', (_req, res) => {
+    res.status(404).send('Not found.');
+  });
+  app.use('/developer', proxyDjango);
+  app.use('/static', proxyDjango);
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

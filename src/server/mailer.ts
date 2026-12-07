@@ -18,15 +18,25 @@ export interface BrandedSchoolMeta {
   primary_color?: string;
 }
 
-function getGmailConfig() {
-  const user = (process.env.GMAIL_SMTP_USER || '').trim();
-  const appPassword = (process.env.GMAIL_SMTP_APP_PASSWORD || '').trim();
-  const fromName = (process.env.GMAIL_FROM_NAME || 'Sirbus Campus OS').trim();
+export interface GmailProviderConfig {
+  host: string;
+  port: number;
+  user: string;
+  appPassword: string;
+  fromName?: string;
+}
+
+function getGmailConfig(provider?: GmailProviderConfig) {
+  const user = (provider?.user || process.env.GMAIL_SMTP_USER || '').trim();
+  const appPassword = (provider?.appPassword || process.env.GMAIL_SMTP_APP_PASSWORD || '').trim();
+  const fromName = (provider?.fromName || process.env.GMAIL_FROM_NAME || 'Sirbus Campus OS').trim();
   return {
     configured: Boolean(user && appPassword),
     user,
     appPassword,
     fromName,
+    host: provider?.host || 'smtp.gmail.com',
+    port: provider?.port || 465,
   };
 }
 
@@ -34,8 +44,8 @@ export function isEmailConfigured(): boolean {
   return getGmailConfig().configured;
 }
 
-export function getEmailProviderStatus(): EmailProviderStatus {
-  const cfg = getGmailConfig();
+export function getEmailProviderStatus(provider?: GmailProviderConfig): EmailProviderStatus {
+  const cfg = getGmailConfig(provider);
   let masked: string | null = null;
   if (cfg.user) {
     const [local, domain] = cfg.user.split('@');
@@ -204,14 +214,14 @@ export async function sendBrandedSchoolEmail(params: {
   otpCode?: string;
   badgeLabel?: string;
   footerNote?: string;
-}): Promise<{
+}, provider?: GmailProviderConfig): Promise<{
   delivered: boolean;
   provider: 'gmail-smtp' | 'preview-log';
   messageId?: string;
   previewHtml: string;
   error?: string;
 }> {
-  const cfg = getGmailConfig();
+  const cfg = getGmailConfig(provider);
   const dataLogo = parseDataImage(params.school.logo_url);
   const previewHtml = buildBrandedSchoolEmailHtml({
     ...params,
@@ -232,9 +242,10 @@ export async function sendBrandedSchoolEmail(params: {
   });
 
   const transporter = nodemailer.createTransport({
-    host: 'smtp.gmail.com',
-    port: 465,
-    secure: true,
+    host: cfg.host,
+    port: cfg.port,
+    secure: cfg.port === 465,
+    requireTLS: cfg.port !== 465,
     auth: {
       user: cfg.user,
       pass: cfg.appPassword,
