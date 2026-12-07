@@ -401,6 +401,20 @@ export interface StaffAttendanceResponse {
   myStaffRecord: Teacher | null;
   myAttendance: StaffAttendanceRow | null;
   records: StaffAttendanceRow[];
+  departments?: string[];
+  total?: number;
+  page?: number;
+  limit?: number;
+  totalPages?: number;
+  summary?: {
+    present: number;
+    late: number;
+    absent: number;
+    onLeave: number;
+    excused: number;
+    unmarked: number;
+    totalStaff: number;
+  };
 }
 
 export interface StaffAttendanceReportRow {
@@ -547,6 +561,9 @@ export interface FeeInvoice {
   due_date: string;
   status: InvoiceStatus;
   paid_at: string | null;
+  paid_amount?: number;
+  scholarship_deduction?: number;
+  installment_count?: number;
   is_archived?: number;
 }
 
@@ -1704,3 +1721,294 @@ export interface VisionScanImportResponse {
   rows: Array<Record<string, string>>;
   warnings?: string[];
 }
+
+export interface PendingPaymentRecoveryItem {
+  id: number;
+  invoice_id: number;
+  reference: string;
+  amount: number;
+  currency: string;
+  channel: string;
+  authorization_url: string;
+  status: string;
+  recovery_note?: string;
+  created_at: string;
+  invoice_number: string;
+  invoice_description: string;
+  due_date: string;
+  invoice_status: string;
+  student_id: number;
+  student_code: string;
+  first_name: string;
+  last_name: string;
+  grade_level: string;
+  section: string;
+}
+
+export interface CanteenItem {
+  id: number;
+  school_id: number;
+  item_code: string;
+  name: string;
+  category: string;
+  unit_price: number;
+  available_qty: number;
+  meal_slot: string;
+  dietary_tag: string;
+  status: 'Available' | 'Sold Out' | 'Paused';
+  is_special?: number | boolean;
+  special_note?: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface CanteenSale {
+  id: number;
+  school_id: number;
+  item_id: number | null;
+  item_name: string;
+  student_id?: number | null;
+  student_name: string;
+  student_code?: string;
+  buyer_label: string;
+  quantity: number;
+  unit_price: number;
+  total_amount: number;
+  payment_method: string;
+  stock_before?: number;
+  stock_after?: number;
+  inventory_note?: string;
+  served_by?: string;
+  order_status?: 'Pending' | 'Preparing' | 'Prepared' | 'Ready for Pickup' | 'Picked Up' | 'Completed';
+  order_type?: 'Pre-order' | 'Counter POS';
+  pickup_time?: string;
+  pickup_code?: string;
+  pickup_notes?: string;
+  sold_at: string;
+}
+
+export interface CanteenDailyPerformancePoint {
+  hour: number;
+  label: string;
+  transactions: number;
+  portions: number;
+  revenue: number;
+  preorders: number;
+  counterSales: number;
+}
+
+export interface CanteenDailyPerformance {
+  date: string;
+  todayRevenue: number;
+  todayTransactions: number;
+  todayPortions: number;
+  todayPreorders: number;
+  peakHour: string;
+  series: CanteenDailyPerformancePoint[];
+}
+
+export interface VisitorPass {
+  id: number;
+  school_id: number;
+  pass_code: string;
+  visitor_name: string;
+  phone: string;
+  id_number: string;
+  purpose: string;
+  host_name: string;
+  vehicle_plate: string;
+  badge_number: string;
+  check_in_at: string;
+  check_out_at?: string | null;
+  status: 'Checked In' | 'Checked Out' | 'Escorted';
+  security_officer: string;
+  notes: string;
+  created_at: string;
+}
+
+export interface SchoolClub {
+  id: number;
+  school_id: number;
+  name: string;
+  category: string;
+  patron_teacher_id?: number | null;
+  patron_name: string;
+  meeting_day: string;
+  meeting_time: string;
+  venue: string;
+  description: string;
+  max_members: number;
+  member_count?: number;
+  created_at: string;
+}
+
+export interface ClubMembership {
+  id: number;
+  school_id: number;
+  club_id: number;
+  student_id: number;
+  student_code?: string;
+  first_name?: string;
+  last_name?: string;
+  grade_level?: string;
+  section?: string;
+  photo_url?: string;
+  role_in_club: string;
+  joined_date: string;
+  created_at: string;
+}
+
+export interface ParentWardSummary {
+  student_id: number;
+  student_code: string;
+  first_name: string;
+  last_name: string;
+  grade_level: string;
+  section: string;
+  status: string;
+  photo_url?: string;
+  unpaid_balance: number;
+}
+
+export interface ParentDirectoryEntry {
+  key: string;
+  guardian_name: string;
+  guardian_phone: string;
+  guardian_email: string;
+  has_portal_account: boolean;
+  wards: ParentWardSummary[];
+  total_unpaid_balance: number;
+}
+
+export interface SchoolDepartment {
+  id: number;
+  school_id: number;
+  name: string;
+  code: string;
+  hod_teacher_id?: number | null;
+  hod_name: string;
+  faculty_group: string;
+  description: string;
+  staff_count?: number;
+  course_count?: number;
+  created_at: string;
+}
+
+export interface PaginatedResponse<T> {
+  items: T[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  summary?: Record<string, number>;
+}
+
+export interface ReportCardAiPromptPayload {
+  student_name: string;
+  grade_level: string;
+  term: string;
+  average_score?: number;
+  class_rank?: string;
+  attendance_rate?: number;
+  conduct?: string;
+  attitude?: string;
+  interest?: string;
+  tone?: 'encouraging' | 'excellence' | 'constructive' | 'holistic';
+  subjects?: Array<{ title: string; score: number; grade: string }>;
+}
+
+export interface ReportCardAiResult {
+  success: boolean;
+  teacher_remarks: string;
+  headteacher_remarks: string;
+  conduct_recommendation: string;
+  key_strengths: string[];
+  note?: string;
+}
+
+export type CommunityBoardCategory = 'announcement' | 'event' | 'lost_found' | 'club_notice';
+export type LostFoundStatus = 'lost' | 'found' | 'claimed';
+export type CommunityBoardStatus = 'pending' | 'approved' | 'rejected';
+
+export interface CommunityBoardPost {
+  id: number;
+  school_id: number;
+  category: CommunityBoardCategory;
+  title: string;
+  description: string;
+  author_name: string;
+  author_role: string;
+  author_contact?: string;
+  event_date?: string;
+  event_location?: string;
+  lost_found_status?: LostFoundStatus;
+  lost_found_item?: string;
+  location_found?: string;
+  photo_url?: string;
+  status: CommunityBoardStatus;
+  moderated_by?: string;
+  created_at: string;
+}
+
+export interface FeeInstallmentPlan {
+  id: number;
+  school_id: number;
+  invoice_id: number;
+  invoice_number?: string;
+  student_id?: number;
+  student_name?: string;
+  student_code?: string;
+  installment_number: number;
+  total_installments: number;
+  due_date: string;
+  amount: number;
+  amount_paid: number;
+  status: 'Pending' | 'Paid' | 'Overdue';
+  paid_at?: string | null;
+  created_at: string;
+}
+
+export interface ScholarshipRecord {
+  id: number;
+  school_id: number;
+  student_id: number;
+  student_code?: string;
+  student_name?: string;
+  grade_level?: string;
+  scholarship_name: string;
+  donor_or_type: 'Merit' | 'Need-Based' | 'Staff Dependent' | 'Athletic' | 'Government Bursary' | 'Alumni Endowment';
+  discount_type: 'Percentage' | 'Fixed Amount';
+  discount_value: number;
+  academic_year: string;
+  term: string;
+  status: 'Active' | 'Revoked' | 'Graduated';
+  notes?: string;
+  created_at: string;
+}
+
+export interface CreateScholarshipPayload {
+  student_id: number;
+  scholarship_name: string;
+  donor_or_type: ScholarshipRecord['donor_or_type'];
+  discount_type: ScholarshipRecord['discount_type'];
+  discount_value: number;
+  academic_year: string;
+  term: string;
+  notes?: string;
+  apply_to_invoices?: boolean;
+}
+
+export interface CreateInstallmentPlanPayload {
+  installments_count: number;
+  installments: Array<{
+    due_date: string;
+    amount: number;
+  }>;
+}
+
+export interface PayPartialPayload {
+  amount: number;
+  payment_method?: string;
+  note?: string;
+}
+

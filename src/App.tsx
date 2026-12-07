@@ -11,6 +11,7 @@ import {
   Menu,
   Moon,
   Palette,
+  PanelLeftOpen,
   Printer,
   RefreshCw,
   Sun,
@@ -23,6 +24,7 @@ import { PrintReportProvider, usePrintReport } from './context/PrintReportContex
 import { PrintReportOverlay } from './components/PrintReportOverlay';
 import { ActionProgressProvider } from './context/ActionProgressContext';
 import { ActionProgressHud } from './components/ActionProgressHud';
+import { OverlayProvider } from './context/OverlayContext';
 import { LANGUAGE_REGIONS, LanguageProvider, SUPPORTED_LANGUAGES, getWorldLanguageMeta, translateText, useDynamicLanguagePack } from './i18n';
 import { isSupportedWorldLanguage } from './worldLanguages';
 import type {
@@ -89,6 +91,14 @@ import { AllReportsHubView } from './components/AllReportsHubView';
 import { CampusMapView } from './components/CampusMapView';
 import { StaffAttendanceView } from './components/StaffAttendanceView';
 import { StudentVoiceView } from './components/StudentVoiceView';
+import {
+  CanteenView,
+  ClubsSocietiesView,
+  DepartmentsFacultiesView,
+  GraduationCertificatesView,
+  ParentsDirectoryView,
+  VisitorSecurityView,
+} from './components/CampusExtendedModulesViews';
 import { SystemDocsModal } from './components/SystemDocsModal';
 import { FeatureTourModal } from './components/FeatureTourModal';
 import { DriverTourModal } from './components/DriverTourModal';
@@ -359,6 +369,36 @@ const SECTION_META: Record<NavSection, { group: string; title: string; subtitle:
     title: 'AI Campus Assistant',
     subtitle: 'Multi-turn school-scoped assistant across all active modules, academics, finance, attendance & voice',
   },
+  canteen: {
+    group: 'Campus Operations',
+    title: 'Canteen & Cafeteria POS',
+    subtitle: 'Daily cafeteria menu, dietary allergen tags, stock quantities, and point-of-sale counter billing',
+  },
+  visitor_security: {
+    group: 'Campus Operations',
+    title: 'Security & Visitor Gate Pass',
+    subtitle: 'Campus gate pass register, visitor sign-in/check-out tracking, vehicle plates, and badge assignments',
+  },
+  clubs: {
+    group: 'Campus Operations',
+    title: 'Clubs & Societies',
+    subtitle: 'Student clubs directory, teacher patrons, meeting schedules, and enrolled membership rosters',
+  },
+  graduation_certs: {
+    group: 'Students',
+    title: 'Graduation & Official Certificates',
+    subtitle: 'Graduating student honors audit, QR-verified diploma issuance, and printable crested certificates',
+  },
+  parents_dir: {
+    group: 'Students',
+    title: 'Parents & Guardians Directory',
+    subtitle: 'Family household directory linking guardians to wards, tuition balances, and editable contact records',
+  },
+  departments: {
+    group: 'Academics',
+    title: 'Departments & Faculties',
+    subtitle: 'Academic department structure, subject codes, and Head of Department (HOD) assignments',
+  },
 };
 
 function getInitialLanguage(): AppLanguage {
@@ -382,6 +422,24 @@ function AppContent() {
   const [section, setSection] = useState<NavSection>('overview');
   const [navHistory, setNavHistory] = useState<NavSection[]>([]);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('sirbus_sidebar_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const handleToggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('sirbus_sidebar_collapsed', String(next));
+      } catch {
+        // Ignore storage write failure
+      }
+      return next;
+    });
+  }, []);
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(false);
@@ -541,11 +599,16 @@ function AppContent() {
       'matriculation_oath',
       'students_guide',
       'student_voice',
+      'canteen',
+      'clubs',
     ]);
     if (!user || !school) return set;
     const isStudentOrParent = user.role === 'student' || user.role === 'parent';
 
-    if (!isStudentOrParent) set.add('report_schedules');
+    if (!isStudentOrParent) {
+      set.add('report_schedules');
+      set.add('visitor_security');
+    }
 
     if (can('reports_analytics', 'view')) {
       set.add('analytics');
@@ -557,11 +620,18 @@ function AppContent() {
     if (can('admissions_enrolment', 'view')) set.add('enquiries');
     if (can('student_management', 'view')) {
       set.add('students');
-      if (!isStudentOrParent) set.add('passed_out');
+      set.add('graduation_certs');
+      if (!isStudentOrParent) {
+        set.add('passed_out');
+        set.add('parents_dir');
+      }
     }
     if (!isStudentOrParent && can('admissions_enrolment', 'create')) set.add('new_admission');
     if (!isStudentOrParent && can('student_management', 'edit')) set.add('promotion');
-    if (!isStudentOrParent && can('class_department', 'view')) set.add('classes');
+    if (!isStudentOrParent && can('class_department', 'view')) {
+      set.add('classes');
+      set.add('departments');
+    }
     if (can('subject_management', 'view')) {
       set.add('courses');
       if (!isStudentOrParent) set.add('class_subject_map');
@@ -648,6 +718,18 @@ function AppContent() {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
   }, [theme]);
+
+  useEffect(() => {
+    const raw = school?.primary_color && /^#[0-9a-fA-F]{6}$/.test(school.primary_color)
+      ? school.primary_color
+      : '#047857';
+    const r = Math.max(0, Math.round(parseInt(raw.slice(1, 3), 16) * 0.82));
+    const g = Math.max(0, Math.round(parseInt(raw.slice(3, 5), 16) * 0.82));
+    const b = Math.max(0, Math.round(parseInt(raw.slice(5, 7), 16) * 0.82));
+    const hoverHex = `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+    document.documentElement.style.setProperty('--school-primary', raw);
+    document.documentElement.style.setProperty('--school-primary-hover', hoverHex);
+  }, [school?.primary_color]);
 
   useEffect(() => {
     const langMeta = getWorldLanguageMeta(preferences.language);
@@ -1036,6 +1118,36 @@ function AppContent() {
       { id: 'students_guide', label: "Students' Guide" },
       { id: 'all_reports', label: 'All Reports Hub' },
     ],
+    canteen: [
+      { id: 'clubs', label: 'Clubs & Societies' },
+      { id: 'inventory', label: 'Inventory' },
+      { id: 'fees', label: 'Fee Collection' },
+    ],
+    visitor_security: [
+      { id: 'campus_map', label: 'Campus Map' },
+      { id: 'staff_attendance', label: 'Staff Attendance' },
+      { id: 'announcements', label: 'Notices' },
+    ],
+    clubs: [
+      { id: 'canteen', label: 'Canteen & Cafeteria' },
+      { id: 'students', label: 'All Students' },
+      { id: 'announcements', label: 'Notices' },
+    ],
+    graduation_certs: [
+      { id: 'passed_out', label: 'Passed Out Archive' },
+      { id: 'transcript_requests', label: 'Transcript Requests' },
+      { id: 'terminal_report', label: 'Terminal Reports' },
+    ],
+    parents_dir: [
+      { id: 'students', label: 'All Students' },
+      { id: 'fees', label: 'Fee Collection' },
+      { id: 'whatsapp_reminder', label: 'WhatsApp Reminder' },
+    ],
+    departments: [
+      { id: 'classes', label: 'Classes & Levels' },
+      { id: 'courses', label: 'Subjects' },
+      { id: 'staff', label: 'Staff Profiles' },
+    ],
   };
 
   const quickLinks = (CROSS_PAGE_LINKS[section] || []).filter(
@@ -1057,6 +1169,8 @@ function AppContent() {
         school={school}
         mobileOpen={mobileNavOpen}
         onCloseMobile={() => setMobileNavOpen(false)}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={handleToggleSidebar}
         onOpenPublicSite={() => setShowPublicSite(true)}
         onSignOut={handleSignOut}
       />
@@ -1088,6 +1202,18 @@ function AppContent() {
             >
               <Menu className="w-5 h-5" />
             </button>
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                onClick={handleToggleSidebar}
+                aria-label="Expand sidebar navigation"
+                title="Show Sidebar Navigation"
+                className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-[#faf8f3] dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-[#047857] hover:text-[#047857] dark:hover:text-emerald-400 rounded-lg shadow-2xs transition-colors shrink-0 whitespace-nowrap"
+              >
+                <PanelLeftOpen className="w-4 h-4 text-[#047857] dark:text-emerald-400" />
+                <span className="hidden xl:inline">Menu</span>
+              </button>
+            )}
             {navHistory.length > 0 && (
               <button
                 type="button"
@@ -1529,6 +1655,7 @@ function AppContent() {
             <ExamScheduleView
               activeClassNames={activeClassNames}
               canCreate={!isStudentOrParent && can('examination_assessment', 'create')}
+              canEdit={!isStudentOrParent && (can('examination_assessment', 'edit') || can('examination_assessment', 'create'))}
               canDelete={!isStudentOrParent && can('examination_assessment', 'delete')}
               school={school}
             />
@@ -1580,8 +1707,9 @@ function AppContent() {
           {section === 'fee_structure' && allowedSections.has('fee_structure') && (
             <FeeStructureView
               activeClassNames={activeClassNames}
-              readOnly={isStudentOrParent || (!can('fees_financial', 'create') && !can('fees_financial', 'delete'))}
+              readOnly={isStudentOrParent || (!can('fees_financial', 'create') && !can('fees_financial', 'edit') && !can('fees_financial', 'delete'))}
               canCreate={can('fees_financial', 'create')}
+              canEdit={!isStudentOrParent && (can('fees_financial', 'edit') || can('fees_financial', 'create'))}
               canDelete={can('fees_financial', 'delete')}
             />
           )}
@@ -1616,6 +1744,7 @@ function AppContent() {
           {section === 'expenses' && allowedSections.has('expenses') && (
             <ExpensesView
               canCreate={can('expenses_accounting', 'create')}
+              canEdit={can('expenses_accounting', 'edit') || can('expenses_accounting', 'create')}
               canDelete={can('expenses_accounting', 'delete')}
             />
           )}
@@ -1670,6 +1799,7 @@ function AppContent() {
             <TransportView
               isStudentOrParent={isStudentOrParent}
               canCreate={!isStudentOrParent && can('transport', 'create')}
+              canEdit={!isStudentOrParent && (can('transport', 'edit') || can('transport', 'create'))}
               canDelete={!isStudentOrParent && can('transport', 'delete')}
               onOpenMap={() => navigateTo('campus_map')}
             />
@@ -1683,6 +1813,7 @@ function AppContent() {
             <HostelView
               isStudentOrParent={isStudentOrParent}
               canCreate={!isStudentOrParent && can('hostel', 'create')}
+              canEdit={!isStudentOrParent && (can('hostel', 'edit') || can('hostel', 'create'))}
               canDelete={!isStudentOrParent && can('hostel', 'delete')}
             />
           )}
@@ -1698,6 +1829,7 @@ function AppContent() {
           {section === 'announcements' && allowedSections.has('announcements') && (
             <AnnouncementsView
               canCreate={!isStudentOrParent && can('communication_announcements', 'create')}
+              canEdit={!isStudentOrParent && (can('communication_announcements', 'edit') || can('communication_announcements', 'create'))}
               canDelete={!isStudentOrParent && can('communication_announcements', 'delete')}
             />
           )}
@@ -1802,6 +1934,57 @@ function AppContent() {
 
           {section === 'ai_assistant' && (
             <AiAssistantView user={user} school={school} />
+          )}
+
+          {section === 'canteen' && allowedSections.has('canteen') && (
+            <CanteenView
+              isStudentOrParent={isStudentOrParent}
+              canCreate={!isStudentOrParent && (can('inventory', 'create') || can('school_settings', 'edit') || user.role === 'admin')}
+              canEdit={!isStudentOrParent && (can('inventory', 'edit') || can('school_settings', 'edit') || user.role === 'admin')}
+              canDelete={!isStudentOrParent && (can('inventory', 'delete') || can('school_settings', 'delete') || user.role === 'admin')}
+              currentUser={user}
+            />
+          )}
+
+          {section === 'visitor_security' && allowedSections.has('visitor_security') && (
+            <VisitorSecurityView
+              canCreate={!isStudentOrParent}
+              canEdit={!isStudentOrParent}
+              canDelete={!isStudentOrParent && (can('school_settings', 'delete') || can('staff_management', 'delete') || user.role === 'admin')}
+            />
+          )}
+
+          {section === 'clubs' && allowedSections.has('clubs') && (
+            <ClubsSocietiesView
+              isStudentOrParent={isStudentOrParent}
+              canCreate={!isStudentOrParent}
+              canEdit={!isStudentOrParent}
+              canDelete={!isStudentOrParent && (can('student_management', 'delete') || user.role === 'admin')}
+            />
+          )}
+
+          {section === 'graduation_certs' && allowedSections.has('graduation_certs') && (
+            <GraduationCertificatesView
+              isStudentOrParent={isStudentOrParent}
+              canCreate={!isStudentOrParent && (can('student_management', 'create') || can('results_reports', 'edit') || user.role === 'admin')}
+              canEdit={!isStudentOrParent && (can('student_management', 'edit') || can('results_reports', 'edit') || user.role === 'admin')}
+              canDelete={!isStudentOrParent && (can('student_management', 'delete') || user.role === 'admin')}
+              school={school}
+            />
+          )}
+
+          {section === 'parents_dir' && allowedSections.has('parents_dir') && (
+            <ParentsDirectoryView
+              canEdit={!isStudentOrParent && can('student_management', 'edit')}
+            />
+          )}
+
+          {section === 'departments' && allowedSections.has('departments') && (
+            <DepartmentsFacultiesView
+              canCreate={!isStudentOrParent && can('class_department', 'create')}
+              canEdit={!isStudentOrParent && (can('class_department', 'edit') || can('class_department', 'create'))}
+              canDelete={!isStudentOrParent && can('class_department', 'delete')}
+            />
           )}
 
           {section !== 'home' &&
@@ -1923,12 +2106,14 @@ function AppContent() {
 
 export default function App() {
   return (
-    <ActionProgressProvider>
-      <PrintReportProvider>
-        <AppContent />
-        <PrintReportOverlay />
-        <ActionProgressHud />
-      </PrintReportProvider>
-    </ActionProgressProvider>
+    <OverlayProvider>
+      <ActionProgressProvider>
+        <PrintReportProvider>
+          <AppContent />
+          <PrintReportOverlay />
+          <ActionProgressHud />
+        </PrintReportProvider>
+      </ActionProgressProvider>
+    </OverlayProvider>
   );
 }

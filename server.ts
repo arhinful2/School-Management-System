@@ -5,7 +5,7 @@ import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   ALL_MODULE_KEYS,
   BUILT_IN_ROLES,
@@ -53,6 +53,46 @@ const DB_PATH = process.env.SQLITE_DB_PATH
 const db = new Database(DB_PATH);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+db.pragma('busy_timeout = 5000');
+db.pragma('synchronous = NORMAL');
+db.pragma('cache_size = -16000');
+
+interface PaginationQuery {
+  isPaginated: boolean;
+  page: number;
+  limit: number;
+  offset: number;
+}
+
+function parsePaginationQuery(query: Record<string, unknown>, defaultLimit = 25): PaginationQuery {
+  const hasExplicit = query.page !== undefined || query.limit !== undefined || query.paginated === '1';
+  const rawPage = Number(query.page);
+  const rawLimit = Number(query.limit);
+  const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+  const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(100, Math.floor(rawLimit)) : defaultLimit;
+  return {
+    isPaginated: hasExplicit,
+    page,
+    limit,
+    offset: (page - 1) * limit,
+  };
+}
+
+function buildPaginatedResult<T>(
+  items: T[],
+  total: number,
+  pg: PaginationQuery,
+  summary?: Record<string, number>
+) {
+  return {
+    items,
+    total,
+    page: pg.page,
+    limit: pg.limit,
+    totalPages: Math.max(1, Math.ceil(total / pg.limit)),
+    ...(summary ? { summary } : {}),
+  };
+}
 
 function resolvePersistentSessionSecret(): string {
   if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16) {
@@ -2026,8 +2066,101 @@ function initializeDatabase() {
 
     CREATE UNIQUE INDEX IF NOT EXISTS idx_paystack_one_pending_invoice
       ON paystack_transactions(school_id, invoice_id) WHERE status = 'pending';
+
+    CREATE TABLE IF NOT EXISTS canteen_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      item_code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'Hot Meal',
+      unit_price REAL NOT NULL DEFAULT 0,
+      available_qty INTEGER NOT NULL DEFAULT 0,
+      meal_slot TEXT NOT NULL DEFAULT 'Lunch',
+      dietary_tag TEXT NOT NULL DEFAULT 'Standard',
+      status TEXT NOT NULL DEFAULT 'Available',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS canteen_sales (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      item_id INTEGER REFERENCES canteen_items(id) ON DELETE SET NULL,
+      item_name TEXT NOT NULL,
+      student_id INTEGER REFERENCES students(id) ON DELETE SET NULL,
+      student_name TEXT NOT NULL DEFAULT '',
+      buyer_label TEXT NOT NULL DEFAULT '',
+      quantity INTEGER NOT NULL DEFAULT 1,
+      unit_price REAL NOT NULL DEFAULT 0,
+      total_amount REAL NOT NULL DEFAULT 0,
+      payment_method TEXT NOT NULL DEFAULT 'Cash',
+      sold_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS visitor_passes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      pass_code TEXT NOT NULL,
+      visitor_name TEXT NOT NULL,
+      visitor_phone TEXT NOT NULL DEFAULT '',
+      id_type TEXT NOT NULL DEFAULT 'Ghana Card',
+      id_number TEXT NOT NULL DEFAULT '',
+      organization TEXT NOT NULL DEFAULT '',
+      purpose TEXT NOT NULL,
+      host_name TEXT NOT NULL DEFAULT '',
+      host_student_id INTEGER REFERENCES students(id) ON DELETE SET NULL,
+      security_officer TEXT NOT NULL DEFAULT 'Campus Gate Desk',
+      vehicle_plate TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'Checked In' CHECK(status IN ('Checked In', 'Checked Out', 'Denied')),
+      checked_in_at TEXT NOT NULL DEFAULT (datetime('now')),
+      checked_out_at TEXT,
+      notes TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS school_clubs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      club_code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'Academic & STEM',
+      patron_teacher_id INTEGER REFERENCES teachers(id) ON DELETE SET NULL,
+      patron_name TEXT NOT NULL DEFAULT '',
+      meeting_day TEXT NOT NULL DEFAULT 'Wednesday',
+      meeting_time TEXT NOT NULL DEFAULT '14:30',
+      venue TEXT NOT NULL DEFAULT 'Assembly Hall',
+      max_members INTEGER NOT NULL DEFAULT 40,
+      description TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'Active',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS club_memberships (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      club_id INTEGER NOT NULL REFERENCES school_clubs(id) ON DELETE CASCADE,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      role_title TEXT NOT NULL DEFAULT 'Member',
+      joined_at TEXT NOT NULL DEFAULT (date('now')),
+      UNIQUE(school_id, club_id, student_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS school_departments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      dept_code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      faculty_group TEXT NOT NULL DEFAULT 'Academic',
+      head_teacher_id INTEGER REFERENCES teachers(id) ON DELETE SET NULL,
+      head_name TEXT NOT NULL DEFAULT '',
+      office_room TEXT NOT NULL DEFAULT '',
+      annual_budget REAL NOT NULL DEFAULT 0,
+      description TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'Active',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
   ensureColumn('paystack_transactions', 'authorization_url', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('paystack_transactions', 'recovery_note', `TEXT NOT NULL DEFAULT ''`);
 
   // Migrate notification_logs CHECK constraint if an existing DB only permits ('SMS', 'Email')
   const notifTableRow = db
@@ -2121,6 +2254,9 @@ function initializeDatabase() {
   ensureColumn('fee_invoices', 'payment_method', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn('fee_invoices', 'paystack_channel', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn('fee_invoices', 'paystack_customer_phone', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('fee_invoices', 'paid_amount', `REAL NOT NULL DEFAULT 0`);
+  ensureColumn('fee_invoices', 'scholarship_deduction', `REAL NOT NULL DEFAULT 0`);
+  ensureColumn('fee_invoices', 'installment_plan_json', `TEXT NOT NULL DEFAULT '[]'`);
 
   ensureColumn('notification_logs', 'metadata_json', `TEXT NOT NULL DEFAULT '{}'`);
   ensureColumn('user_preferences', 'language', `TEXT NOT NULL DEFAULT 'en'`);
@@ -2154,6 +2290,91 @@ function initializeDatabase() {
   ensureColumn('homework_submissions', 'tab_switches', `INTEGER NOT NULL DEFAULT 0`);
   ensureColumn('homework_submissions', 'fullscreen_exits', `INTEGER NOT NULL DEFAULT 0`);
   ensureColumn('homework_submissions', 'seb_verified', `INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn('canteen_items', 'is_special', `INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn('canteen_items', 'special_note', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('canteen_sales', 'stock_before', `INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn('canteen_sales', 'stock_after', `INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn('canteen_sales', 'inventory_note', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('canteen_sales', 'served_by', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('canteen_sales', 'order_status', `TEXT NOT NULL DEFAULT 'Completed'`);
+  ensureColumn('canteen_sales', 'student_code', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('canteen_sales', 'order_type', `TEXT NOT NULL DEFAULT 'Counter POS'`);
+  ensureColumn('canteen_sales', 'pickup_time', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('canteen_sales', 'pickup_code', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('canteen_sales', 'pickup_notes', `TEXT NOT NULL DEFAULT ''`);
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_users_school_email ON users(school_id, email);
+    CREATE INDEX IF NOT EXISTS idx_students_school_archived_code ON students(school_id, is_archived, student_code);
+    CREATE INDEX IF NOT EXISTS idx_students_school_grade ON students(school_id, grade_level, status);
+    CREATE INDEX IF NOT EXISTS idx_enrollments_student_course ON enrollments(student_id, course_id);
+    CREATE INDEX IF NOT EXISTS idx_enrollments_course_school ON enrollments(course_id, school_id, student_id);
+    CREATE INDEX IF NOT EXISTS idx_attendance_school_date ON attendance(school_id, date);
+    CREATE INDEX IF NOT EXISTS idx_attendance_student_school ON attendance(student_id, school_id, status, date);
+    CREATE INDEX IF NOT EXISTS idx_attendance_course_date_school ON attendance(course_id, date, school_id, student_id);
+    CREATE INDEX IF NOT EXISTS idx_fee_invoices_school_student ON fee_invoices(school_id, student_id, status);
+    CREATE INDEX IF NOT EXISTS idx_fee_invoices_school_archived_due ON fee_invoices(school_id, is_archived, status, due_date DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_teachers_school_type_code ON teachers(school_id, staff_type, employee_code);
+    CREATE INDEX IF NOT EXISTS idx_staff_attendance_school_date ON staff_attendance(school_id, date, teacher_id);
+    CREATE INDEX IF NOT EXISTS idx_expenses_school_archived_date ON expenses(school_id, is_archived, expense_date DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_school_module_id ON audit_logs(school_id, module_key, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_canteen_items_school ON canteen_items(school_id, meal_slot, is_special);
+    CREATE INDEX IF NOT EXISTS idx_canteen_sales_school_sold ON canteen_sales(school_id, sold_at, student_id);
+    CREATE INDEX IF NOT EXISTS idx_canteen_sales_school_status_id ON canteen_sales(school_id, order_status, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_visitor_passes_school_status_id ON visitor_passes(school_id, status, id DESC);
+
+    CREATE TABLE IF NOT EXISTS fee_installments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      invoice_id INTEGER NOT NULL REFERENCES fee_invoices(id) ON DELETE CASCADE,
+      installment_number INTEGER NOT NULL,
+      total_installments INTEGER NOT NULL,
+      due_date TEXT NOT NULL,
+      amount REAL NOT NULL,
+      amount_paid REAL NOT NULL DEFAULT 0,
+      status TEXT NOT NULL CHECK(status IN ('Paid', 'Pending', 'Overdue')) DEFAULT 'Pending',
+      paid_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_fee_installments_school_inv ON fee_installments(school_id, invoice_id, status);
+
+    CREATE TABLE IF NOT EXISTS scholarships (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      scholarship_name TEXT NOT NULL,
+      donor_or_type TEXT NOT NULL DEFAULT 'Merit',
+      discount_type TEXT NOT NULL CHECK(discount_type IN ('Percentage', 'Fixed Amount')) DEFAULT 'Percentage',
+      discount_value REAL NOT NULL,
+      academic_year TEXT NOT NULL,
+      term TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('Active', 'Revoked', 'Graduated')) DEFAULT 'Active',
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_scholarships_school_student ON scholarships(school_id, student_id, status);
+
+    CREATE TABLE IF NOT EXISTS community_board_posts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      category TEXT NOT NULL CHECK(category IN ('announcement', 'event', 'lost_found', 'club_notice')),
+      title TEXT NOT NULL,
+      description TEXT NOT NULL,
+      author_name TEXT NOT NULL,
+      author_role TEXT NOT NULL DEFAULT 'student',
+      author_contact TEXT DEFAULT '',
+      event_date TEXT DEFAULT '',
+      event_location TEXT DEFAULT '',
+      lost_found_status TEXT DEFAULT '' CHECK(lost_found_status IN ('', 'lost', 'found', 'claimed')),
+      lost_found_item TEXT DEFAULT '',
+      location_found TEXT DEFAULT '',
+      photo_url TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'approved' CHECK(status IN ('pending', 'approved', 'rejected')),
+      moderated_by TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_community_board_school_cat ON community_board_posts(school_id, category, status, id DESC);
+  `);
 
   const schoolCount = (db.prepare('SELECT COUNT(*) as c FROM schools').get() as { c: number }).c;
   if (schoolCount === 0) {
@@ -2446,8 +2667,168 @@ function initializeDatabase() {
             ) VALUES (?, 'VOICE-612984', 'lost_found', 'medium', 'Lost Blue Cambridge Geometry Set & Compass Box', 'Misplaced a blue metallic Cambridge geometry set containing compass and protractor during Basic 5 afternoon mathematics practicals.', 'Junior Block Room 5B', date('now', '-1 day'), 0, 'Ethan Calloway', 'student', 'Basic 5', 'open', 'Notified estate cleaners and prefects.', 'Looking out during daily classroom sweep.', '', 'lost', 'Blue Cambridge Geometry Set & Compass', 'reported')
           `).run(s.id);
         }
+
+        ensureExtendedDemoModulesSeeded(s.id);
       }
     }
+  }
+}
+
+function makePortraitBadgeSvgDataUrl(firstName: string, lastName: string, idx: number, accent = '#047857'): string {
+  const palette = ['#047857', '#0f766e', '#1d4ed8', '#7c2d12', '#334155', '#065f46'];
+  const bg = palette[idx % palette.length] || accent;
+  const initials = `${(firstName || 'S').charAt(0)}${(lastName || 'A').charAt(0)}`.toUpperCase();
+  const safeInit = initials.replace(/[^A-Z0-9]/g, '') || 'ST';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bg}"/><stop offset="100%" stop-color="#0f172a"/></linearGradient></defs><rect width="240" height="240" rx="24" fill="url(#g)"/><circle cx="120" cy="86" r="40" fill="#faf8f3" fill-opacity="0.22"/><path d="M52 212c8-40 34-62 68-62s60 22 68 62" fill="#faf8f3" fill-opacity="0.22"/><text x="120" y="132" text-anchor="middle" font-family="Arial, sans-serif" font-size="68" font-weight="700" fill="#ffffff">${safeInit}</text></svg>`;
+  return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+}
+
+function ensureExtendedDemoModulesSeeded(schoolId: number) {
+  // Ensure demo students have valid crisp portrait photos if blank
+  const demoStudents = db
+    .prepare('SELECT id, first_name, last_name, photo_url FROM students WHERE school_id = ? ORDER BY id ASC')
+    .all(schoolId) as Array<{ id: number; first_name: string; last_name: string; photo_url: string }>;
+  demoStudents.forEach((st, idx) => {
+    if (!st.photo_url || !st.photo_url.trim()) {
+      const avatar = makePortraitBadgeSvgDataUrl(st.first_name, st.last_name, idx);
+      db.prepare('UPDATE students SET photo_url = ? WHERE id = ? AND school_id = ?').run(avatar, st.id, schoolId);
+    }
+  });
+
+  // Ensure demo teachers have crisp portrait photos if blank
+  const demoTeachers = db
+    .prepare('SELECT id, first_name, last_name, photo_url FROM teachers WHERE school_id = ? ORDER BY id ASC')
+    .all(schoolId) as Array<{ id: number; first_name: string; last_name: string; photo_url: string }>;
+  demoTeachers.forEach((tc, idx) => {
+    if (!tc.photo_url || !tc.photo_url.trim()) {
+      const avatar = makePortraitBadgeSvgDataUrl(tc.first_name, tc.last_name, idx + 2);
+      db.prepare('UPDATE teachers SET photo_url = ? WHERE id = ? AND school_id = ?').run(avatar, tc.id, schoolId);
+    }
+  });
+
+  // Canteen seed
+  const canteenCnt = (db.prepare('SELECT COUNT(*) as c FROM canteen_items WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  if (canteenCnt === 0) {
+    const insItem = db.prepare(
+      `INSERT INTO canteen_items (school_id, item_code, name, category, unit_price, available_qty, meal_slot, dietary_tag, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const i1 = insItem.run(schoolId, 'CAN-01', 'Jollof Rice & Grilled Chicken', 'Hot Meal', 18, 65, 'Lunch', 'Standard', 'Available');
+    const i2 = insItem.run(schoolId, 'CAN-02', 'Waakye Special with Egg & Stew', 'Hot Meal', 15, 50, 'Breakfast', 'Nut-Free', 'Available');
+    insItem.run(schoolId, 'CAN-03', 'Banku & Okro Stew (Fish)', 'Hot Meal', 16, 40, 'Lunch', 'Standard', 'Available');
+    insItem.run(schoolId, 'CAN-04', 'Fresh Sobolo & Meat Pie Combo', 'Snack & Drink', 10, 80, 'Break', 'Vegetarian Option', 'Available');
+    if (demoStudents[0]) {
+      db.prepare(
+        `INSERT INTO canteen_sales (school_id, item_id, item_name, student_id, student_name, buyer_label, quantity, unit_price, total_amount, payment_method)
+         VALUES (?, ?, 'Jollof Rice & Grilled Chicken', ?, ?, ?, 1, 18, 18, 'Cash')`
+      ).run(schoolId, Number(i1.lastInsertRowid), demoStudents[0].id, `${demoStudents[0].first_name} ${demoStudents[0].last_name}`, `${demoStudents[0].first_name} ${demoStudents[0].last_name}`);
+    }
+    if (demoStudents[1]) {
+      db.prepare(
+        `INSERT INTO canteen_sales (school_id, item_id, item_name, student_id, student_name, buyer_label, quantity, unit_price, total_amount, payment_method)
+         VALUES (?, ?, 'Waakye Special with Egg & Stew', ?, ?, ?, 1, 15, 15, 'Mobile Money')`
+      ).run(schoolId, Number(i2.lastInsertRowid), demoStudents[1].id, `${demoStudents[1].first_name} ${demoStudents[1].last_name}`, `${demoStudents[1].first_name} ${demoStudents[1].last_name}`);
+    }
+  }
+
+  // Security & Visitor Passes seed
+  const visitorCnt = (db.prepare('SELECT COUNT(*) as c FROM visitor_passes WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  if (visitorCnt === 0) {
+    db.prepare(
+      `INSERT INTO visitor_passes (school_id, pass_code, visitor_name, visitor_phone, id_type, id_number, organization, purpose, host_name, host_student_id, security_officer, vehicle_plate, status, notes)
+       VALUES (?, 'GATE-2026-01', 'Kwame Owusu', '024-200-1201', 'Ghana Card', 'GHA-712004911-3', 'Parent / Guardian', 'Parent Fee Clearance & Uniform Pickup', 'Samuel Mensah (Bursar)', ?, 'Sgt. Richard Mensah (Gate 1)', 'GR-4821-24', 'Checked In', 'Verified photo ID at main gate')`
+    ).run(schoolId, demoStudents[0]?.id || null);
+    db.prepare(
+      `INSERT INTO visitor_passes (school_id, pass_code, visitor_name, visitor_phone, id_type, id_number, organization, purpose, host_name, security_officer, vehicle_plate, status, checked_out_at, notes)
+       VALUES (?, 'GATE-2026-02', 'Inspector Beatrice Nartey', '020-555-8812', 'GES Staff ID', 'GES-44901', 'Accra Metro Education Directorate', 'Term 2 SBA Curriculum Inspection', 'Mr. Daniel Osei-Bonsu', 'Sgt. Richard Mensah (Gate 1)', 'GV-2019-23', 'Checked Out', datetime('now', '-2 hours'), 'Completed Science Lab audit')`
+    ).run(schoolId);
+  }
+
+  // Clubs & Societies seed
+  const clubsCnt = (db.prepare('SELECT COUNT(*) as c FROM school_clubs WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  if (clubsCnt === 0) {
+    const t0 = demoTeachers[0];
+    const t3 = demoTeachers[3] || demoTeachers[0];
+    const t4 = demoTeachers[4] || demoTeachers[0];
+    const c1 = db.prepare(
+      `INSERT INTO school_clubs (school_id, club_code, name, category, patron_teacher_id, patron_name, meeting_day, meeting_time, venue, max_members, description, status)
+       VALUES (?, 'CLB-STEM', 'STEM & Robotics Makers Club', 'Academic & STEM', ?, ?, 'Wednesday', '14:30', 'ICT & Robotics Lab', 35, 'Coding, Scratch, microcontrollers, and National Science Quiz prep.', 'Active')`
+    ).run(schoolId, t3?.id || null, t3 ? `${t3.first_name} ${t3.last_name}` : 'Devon Kulkarni');
+    const c2 = db.prepare(
+      `INSERT INTO school_clubs (school_id, club_code, name, category, patron_teacher_id, patron_name, meeting_day, meeting_time, venue, max_members, description, status)
+       VALUES (?, 'CLB-DEB', 'Literary, Debate & Civic Club', 'Leadership & Arts', ?, ?, 'Friday', '14:00', 'Room 4B / Assembly Hall', 40, 'Public speaking, inter-school debates, and creative journalism.', 'Active')`
+    ).run(schoolId, t4?.id || null, t4 ? `${t4.first_name} ${t4.last_name}` : 'Sora Takahashi');
+    db.prepare(
+      `INSERT INTO school_clubs (school_id, club_code, name, category, patron_teacher_id, patron_name, meeting_day, meeting_time, venue, max_members, description, status)
+       VALUES (?, 'CLB-CAD', 'Young Cadets & Environmental Green Club', 'Service & Sports', ?, ?, 'Thursday', '15:00', 'Campus Quadrangle', 45, 'Campus safety marshals, first aid, and tree planting drives.', 'Active')`
+    ).run(schoolId, t0?.id || null, t0 ? `${t0.first_name} ${t0.last_name}` : 'Elena Rostova');
+
+    if (demoStudents[0]) {
+      db.prepare('INSERT OR IGNORE INTO club_memberships (school_id, club_id, student_id, role_title) VALUES (?, ?, ?, ?)').run(schoolId, Number(c1.lastInsertRowid), demoStudents[0].id, 'Club Secretary');
+      db.prepare('INSERT OR IGNORE INTO club_memberships (school_id, club_id, student_id, role_title) VALUES (?, ?, ?, ?)').run(schoolId, Number(c2.lastInsertRowid), demoStudents[0].id, 'Debate Captain');
+    }
+    if (demoStudents[1]) {
+      db.prepare('INSERT OR IGNORE INTO club_memberships (school_id, club_id, student_id, role_title) VALUES (?, ?, ?, ?)').run(schoolId, Number(c1.lastInsertRowid), demoStudents[1].id, 'Member');
+    }
+  }
+
+  // Departments & Faculties seed
+  const deptCnt = (db.prepare('SELECT COUNT(*) as c FROM school_departments WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  if (deptCnt === 0) {
+    const t0 = demoTeachers[0];
+    const t1 = demoTeachers[1] || demoTeachers[0];
+    const t3 = demoTeachers[3] || demoTeachers[0];
+    const t4 = demoTeachers[4] || demoTeachers[0];
+    const t5 = demoTeachers[5] || demoTeachers[0];
+    const insDept = db.prepare(
+      `INSERT INTO school_departments (school_id, dept_code, name, faculty_group, head_teacher_id, head_name, office_room, annual_budget, description, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active')`
+    );
+    insDept.run(schoolId, 'DEPT-MTH', 'Mathematics', 'STEM & Numeracy', t0?.id || null, t0 ? `${t0.first_name} ${t0.last_name}` : 'Elena Rostova', 'Staff Wing 102', 8500, 'Core NaCCA numeracy, problem solving, and BECE Mathematics readiness.');
+    insDept.run(schoolId, 'DEPT-SCI', 'Sciences', 'STEM & Numeracy', t1?.id || null, t1 ? `${t1.first_name} ${t1.last_name}` : 'Marcus Vance', 'Science Lab 1', 12000, 'Integrated Science practicals, laboratory safety, and STEM fairs.');
+    insDept.run(schoolId, 'DEPT-CMP', 'Computing & ICT', 'Technology', t3?.id || null, t3 ? `${t3.first_name} ${t3.last_name}` : 'Devon Kulkarni', 'ICT Center', 14500, 'Digital literacy, coding, and CBT exam proctoring infrastructure.');
+    insDept.run(schoolId, 'DEPT-LNG', 'Languages & Humanities', 'Arts & Languages', t4?.id || null, t4 ? `${t4.first_name} ${t4.last_name}` : 'Sora Takahashi', 'Humanities Block B', 6200, 'English Language, Ghanaian Language (Twi), French, and History.');
+    insDept.run(schoolId, 'DEPT-OPS', 'Finance & Campus Administration', 'Operations', t5?.id || null, t5 ? `${t5.first_name} ${t5.last_name}` : 'Samuel Mensah', 'Admin Bursar Office', 18000, 'Bursary operations, procurement, estate maintenance, and security.');
+  }
+
+  // Sample Graduation Certificate if empty
+  const gradCnt = (db.prepare('SELECT COUNT(*) as c FROM graduation_certificates WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  if (gradCnt === 0 && demoStudents[0]) {
+    const hash = crypto.createHash('sha256').update(`cert:${schoolId}:${demoStudents[0].id}:2026`).digest('hex').slice(0, 16).toUpperCase();
+    db.prepare(
+      `INSERT INTO graduation_certificates (
+        school_id, student_id, certificate_no, template_key, award_title, honours_label,
+        graduation_year, issued_date, citation_text, cumulative_average, cumulative_gpa, issued_by_name, verification_hash
+      ) VALUES (?, ?, 'CERT-2026-0001', 'honours', 'Academic Excellence & Dean Honour Certificate', 'First Class Honours', '2026', date('now'), 'Awarded for exemplary scholarly conduct, active STEM participation, and distinguished academic distinction.', 91.2, 3.9, 'Dr. Margaret Hayes', ?)`
+    ).run(schoolId, demoStudents[0].id, hash);
+  }
+
+  // Community Board seed
+  const boardCnt = (db.prepare('SELECT COUNT(*) as c FROM community_board_posts WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  if (boardCnt === 0) {
+    db.prepare(`
+      INSERT INTO community_board_posts (
+        school_id, category, title, description, author_name, author_role, author_contact,
+        event_date, event_location, lost_found_status, lost_found_item, location_found, status
+      ) VALUES
+      (?, 'event', 'Inter-House Athletics & Track Championship 2026', 'Annual school sports festival featuring track events, high jump, relay, and house cheer competitions. Parents and alumni cordially invited.', 'Coach Emmanuel Bediako', 'staff', 'sports@northbridge.edu', date('now', '+12 days'), 'Northbridge Sports Complex', '', '', '', 'approved'),
+      (?, 'announcement', 'National Science & Math Quiz (NSMQ) Prep Sessions', 'Weekly intensive problem-solving workshops for Junior High School students every Tuesday and Thursday afternoon.', 'Mrs. Elena Rostova (HOD Math)', 'staff', 'erostova@northbridge.edu', '', 'Science Lab 2', '', '', '', 'approved'),
+      (?, 'lost_found', 'Found: Blue Casio fx-991ES Plus Calculator', 'Found on study table #4 in the main library study corner after the evening study hall. Please contact the librarian with serial number verification to reclaim.', 'Grace Appiah (Librarian)', 'staff', 'library@northbridge.edu', '', '', 'found', 'Casio fx-991ES Plus Scientific Calculator', 'Main Library Reception Desk', 'approved'),
+      (?, 'lost_found', 'Lost: Cambridge Metallic Geometry Compass Box', 'Misplaced during Basic 5 afternoon mathematics practicals. Dark blue tin with compass and clear protractor.', 'Ethan Calloway (Basic 5B)', 'student', 'Parent: 024-555-0192', '', '', 'lost', 'Cambridge Geometry Compass Box', 'Junior Block Room 5B', 'approved'),
+      (?, 'club_notice', 'Robotics Makers Club Demo & Coding Jam', 'Join us this Friday as we demonstrate our student-built Arduino line-following robot and Scratch interactive stories!', 'STEM & Robotics Club', 'student', 'robotics@northbridge.edu', date('now', '+3 days'), 'ICT Center Lab 1', '', '', '', 'approved')
+    `).run(schoolId, schoolId, schoolId, schoolId, schoolId);
+  }
+
+  // Scholarships seed
+  const scholCnt = (db.prepare('SELECT COUNT(*) as c FROM scholarships WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  if (scholCnt === 0 && demoStudents.length > 0) {
+    db.prepare(`
+      INSERT INTO scholarships (
+        school_id, student_id, scholarship_name, donor_or_type, discount_type, discount_value, academic_year, term, status, notes
+      ) VALUES
+      (?, ?, 'Kwame Nkrumah STEM Excellence Award', 'Merit', 'Percentage', 50, '2025/2026', 'Term 2', 'Active', 'Awarded for top marks in Mathematics and Integrated Science practicals.'),
+      (?, ?, 'Alumni Endowment Need-Based Bursary', 'Need-Based', 'Fixed Amount', 350, '2025/2026', 'Term 2', 'Active', 'Approved by School Welfare & PTA Board for student tuition support.')
+    `).run(schoolId, demoStudents[0].id, schoolId, demoStudents[1]?.id || demoStudents[0].id);
   }
 }
 
@@ -2866,6 +3247,8 @@ function seedDemoSchool() {
     'Initialized Ghana Multi-School demo tenant with Kindergarten, Primary, and JHS levels.',
     { levels: demoLevels }
   );
+
+  ensureExtendedDemoModulesSeeded(schoolId);
 }
 
 initializeDatabase();
@@ -4497,40 +4880,89 @@ app.get(
     const grade = String(req.query.grade || '').trim();
     const statusFilter = String(req.query.status || '').trim();
     const includeArchived = req.query.archived === '1' && !isStudentOrParent(auth);
+    const pg = parsePaginationQuery(req.query as Record<string, unknown>, 25);
 
-    let sql = `
-      SELECT s.*,
-        (SELECT COUNT(*) FROM enrollments e WHERE e.student_id = s.id) as enrolled_courses_count,
-        COALESCE((SELECT ROUND(AVG(CASE WHEN a.status IN ('Present', 'Late') THEN 100.0 ELSE 0.0 END), 1) FROM attendance a WHERE a.student_id = s.id), 100.0) as attendance_rate,
-        COALESCE((SELECT SUM(f.amount) FROM fee_invoices f WHERE f.student_id = s.id AND f.is_archived = 0 AND f.status NOT IN ('Paid', 'Voided')), 0) as outstanding_balance
-      FROM students s
-      WHERE s.school_id = ? AND s.is_archived = ?
-    `;
+    let whereSql = ' WHERE s.school_id = ? AND s.is_archived = ?';
     const params: Array<string | number> = [schoolId, includeArchived ? 1 : 0];
 
     if (isStudentOrParent(auth)) {
       if (auth.linkedStudentIds.length === 0) {
-        sql += ' AND 1=0';
+        whereSql += ' AND 1=0';
       } else {
-        sql += ` AND s.id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+        whereSql += ` AND s.id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
         params.push(...auth.linkedStudentIds);
       }
     }
     if (q) {
-      sql += ` AND (LOWER(s.first_name || ' ' || s.last_name) LIKE ? OR LOWER(s.student_code) LIKE ? OR LOWER(s.guardian_name) LIKE ?)`;
-      params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+      whereSql += ` AND (LOWER(s.first_name || ' ' || s.last_name) LIKE ? OR LOWER(s.student_code) LIKE ? OR LOWER(s.guardian_name) LIKE ? OR LOWER(COALESCE(s.email, '')) LIKE ?)`;
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
     }
     if (grade && grade !== 'All') {
-      sql += ' AND s.grade_level = ?';
+      whereSql += ' AND s.grade_level = ?';
       params.push(grade);
     }
     if (statusFilter && statusFilter !== 'All') {
-      sql += ' AND s.status = ?';
+      whereSql += ' AND s.status = ?';
       params.push(statusFilter);
     }
-    sql += ' ORDER BY s.student_code ASC';
 
-    res.json(db.prepare(sql).all(...params));
+    const total = pg.isPaginated
+      ? (db.prepare(`SELECT COUNT(*) as c FROM students s${whereSql}`).get(...params) as { c: number }).c
+      : 0;
+
+    const studentRows = db
+      .prepare(
+        `SELECT s.* FROM students s${whereSql} ORDER BY s.student_code ASC${
+          pg.isPaginated ? ' LIMIT ? OFFSET ?' : ''
+        }`
+      )
+      .all(...(pg.isPaginated ? [...params, pg.limit, pg.offset] : params)) as Array<Record<string, unknown> & { id: number }>;
+
+    if (studentRows.length === 0) {
+      res.json(pg.isPaginated ? buildPaginatedResult([], total, pg) : []);
+      return;
+    }
+
+    const ids = studentRows.map((r) => r.id);
+    const idPlaceholders = ids.map(() => '?').join(',');
+
+    const enrollMap = new Map<number, number>();
+    for (const row of db
+      .prepare(`SELECT student_id, COUNT(*) as cnt FROM enrollments WHERE student_id IN (${idPlaceholders}) GROUP BY student_id`)
+      .all(...ids) as Array<{ student_id: number; cnt: number }>) {
+      enrollMap.set(row.student_id, Number(row.cnt || 0));
+    }
+
+    const attMap = new Map<number, number>();
+    for (const row of db
+      .prepare(
+        `SELECT student_id, ROUND(AVG(CASE WHEN status IN ('Present', 'Late') THEN 100.0 ELSE 0.0 END), 1) as rate
+         FROM attendance WHERE school_id = ? AND student_id IN (${idPlaceholders}) GROUP BY student_id`
+      )
+      .all(schoolId, ...ids) as Array<{ student_id: number; rate: number }>) {
+      attMap.set(row.student_id, Number(row.rate ?? 100));
+    }
+
+    const balMap = new Map<number, number>();
+    for (const row of db
+      .prepare(
+        `SELECT student_id, COALESCE(SUM(amount), 0) as bal
+         FROM fee_invoices
+         WHERE school_id = ? AND is_archived = 0 AND status NOT IN ('Paid', 'Voided') AND student_id IN (${idPlaceholders})
+         GROUP BY student_id`
+      )
+      .all(schoolId, ...ids) as Array<{ student_id: number; bal: number }>) {
+      balMap.set(row.student_id, Number(row.bal || 0));
+    }
+
+    const enriched = studentRows.map((s) => ({
+      ...s,
+      enrolled_courses_count: enrollMap.get(s.id) ?? 0,
+      attendance_rate: attMap.get(s.id) ?? 100.0,
+      outstanding_balance: balMap.get(s.id) ?? 0,
+    }));
+
+    res.json(pg.isPaginated ? buildPaginatedResult(enriched, total, pg) : enriched);
   }
 );
 
@@ -5110,27 +5542,60 @@ app.get(
     const q = String(req.query.q || '').trim().toLowerCase();
     const department = String(req.query.department || '').trim();
     const staffType = String(req.query.staff_type || '').trim();
+    const statusFilter = String(req.query.status || '').trim();
+    const pg = parsePaginationQuery(req.query as Record<string, unknown>, 25);
 
-    let sql = `
-      SELECT t.*, (SELECT COUNT(*) FROM courses c WHERE c.teacher_id = t.id) as courses_count
-      FROM teachers t
-      WHERE t.school_id = ?
-    `;
+    let whereSql = ' WHERE t.school_id = ?';
     const params: Array<string | number> = [schoolId];
     if (q) {
-      sql += ` AND (LOWER(t.first_name || ' ' || t.last_name) LIKE ? OR LOWER(t.employee_code) LIKE ? OR LOWER(t.department) LIKE ?)`;
-      params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+      whereSql += ` AND (LOWER(t.first_name || ' ' || t.last_name) LIKE ? OR LOWER(t.employee_code) LIKE ? OR LOWER(t.department) LIKE ? OR LOWER(COALESCE(t.designation, '')) LIKE ?)`;
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
     }
     if (department && department !== 'All') {
-      sql += ' AND t.department = ?';
+      whereSql += ' AND t.department = ?';
       params.push(department);
     }
     if (staffType && staffType !== 'All') {
-      sql += ' AND t.staff_type = ?';
+      whereSql += ' AND t.staff_type = ?';
       params.push(staffType);
     }
-    sql += ' ORDER BY t.employee_code ASC';
-    res.json(db.prepare(sql).all(...params));
+    if (statusFilter && statusFilter !== 'All') {
+      whereSql += ' AND t.status = ?';
+      params.push(statusFilter);
+    }
+
+    const total = pg.isPaginated
+      ? (db.prepare(`SELECT COUNT(*) as c FROM teachers t${whereSql}`).get(...params) as { c: number }).c
+      : 0;
+
+    const teacherRows = db
+      .prepare(
+        `SELECT t.* FROM teachers t${whereSql} ORDER BY t.employee_code ASC${
+          pg.isPaginated ? ' LIMIT ? OFFSET ?' : ''
+        }`
+      )
+      .all(...(pg.isPaginated ? [...params, pg.limit, pg.offset] : params)) as Array<Record<string, unknown> & { id: number }>;
+
+    if (teacherRows.length === 0) {
+      res.json(pg.isPaginated ? buildPaginatedResult([], total, pg) : []);
+      return;
+    }
+
+    const ids = teacherRows.map((r) => r.id);
+    const idPlaceholders = ids.map(() => '?').join(',');
+    const courseCounts = new Map<number, number>();
+    for (const row of db
+      .prepare(`SELECT teacher_id, COUNT(*) as cnt FROM courses WHERE school_id = ? AND teacher_id IN (${idPlaceholders}) GROUP BY teacher_id`)
+      .all(schoolId, ...ids) as Array<{ teacher_id: number; cnt: number }>) {
+      courseCounts.set(row.teacher_id, Number(row.cnt || 0));
+    }
+
+    const enriched = teacherRows.map((t) => ({
+      ...t,
+      courses_count: courseCounts.get(t.id) ?? 0,
+    }));
+
+    res.json(pg.isPaginated ? buildPaginatedResult(enriched, total, pg) : enriched);
   }
 );
 
@@ -5890,28 +6355,93 @@ app.get('/api/attendance', requireAuth, requirePermission('attendance', 'view'),
   const schoolId = auth.schoolId;
   const courseId = Number(req.query.course_id);
   const date = String(req.query.date || formatDateOffset(0));
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const statusFilter = String(req.query.status || 'All').trim();
+  const pg = parsePaginationQuery(req.query as Record<string, unknown>, 25);
+
   if (!courseId) {
     res.status(400).json({ error: 'course_id is required' });
     return;
   }
-  let sql = `
-    SELECT s.id as student_id, s.student_code, s.first_name, s.last_name, s.grade_level, s.section, s.photo_url,
-           ? as course_id, ? as date, a.id as id, a.status as status, COALESCE(a.remarks, '') as remarks
+
+  let baseWhere = ' WHERE e.course_id = ? AND e.school_id = ? AND s.is_archived = 0';
+  const baseParams: Array<string | number> = [courseId, schoolId];
+  if (isStudentOrParent(auth)) {
+    if (auth.linkedStudentIds.length === 0) baseWhere += ' AND 1=0';
+    else {
+      baseWhere += ` AND s.id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+      baseParams.push(...auth.linkedStudentIds);
+    }
+  }
+
+  let filteredWhere = baseWhere;
+  const filteredParams: Array<string | number> = [...baseParams];
+  if (q) {
+    filteredWhere += ` AND (LOWER(s.first_name || ' ' || s.last_name) LIKE ? OR LOWER(s.student_code) LIKE ? OR LOWER(s.grade_level) LIKE ?)`;
+    filteredParams.push(`%${q}%`, `%${q}%`, `%${q}%`);
+  }
+  if (statusFilter && statusFilter !== 'All') {
+    if (statusFilter === 'Unmarked') {
+      filteredWhere += ' AND a.status IS NULL';
+    } else {
+      filteredWhere += ' AND a.status = ?';
+      filteredParams.push(statusFilter);
+    }
+  }
+
+  const fromJoin = `
     FROM enrollments e
     JOIN students s ON s.id = e.student_id
     LEFT JOIN attendance a ON a.student_id = s.id AND a.course_id = e.course_id AND a.date = ?
-    WHERE e.course_id = ? AND e.school_id = ? AND s.is_archived = 0
   `;
-  const params: Array<string | number> = [courseId, date, date, courseId, schoolId];
-  if (isStudentOrParent(auth)) {
-    if (auth.linkedStudentIds.length === 0) sql += ' AND 1=0';
-    else {
-      sql += ` AND s.id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
-      params.push(...auth.linkedStudentIds);
-    }
+
+  if (!pg.isPaginated) {
+    const rows = db
+      .prepare(
+        `SELECT s.id as student_id, s.student_code, s.first_name, s.last_name, s.grade_level, s.section, s.photo_url,
+                ? as course_id, ? as date, a.id as id, a.status as status, COALESCE(a.remarks, '') as remarks
+         ${fromJoin}${filteredWhere}
+         ORDER BY s.last_name ASC, s.first_name ASC`
+      )
+      .all(courseId, date, date, ...filteredParams);
+    res.json(rows);
+    return;
   }
-  sql += ' ORDER BY s.last_name ASC, s.first_name ASC';
-  res.json(db.prepare(sql).all(...params));
+
+  const summaryRows = db
+    .prepare(
+      `SELECT COALESCE(a.status, 'Unmarked') as st, COUNT(*) as cnt
+       ${fromJoin}${baseWhere}
+       GROUP BY COALESCE(a.status, 'Unmarked')`
+    )
+    .all(date, ...baseParams) as Array<{ st: string; cnt: number }>;
+
+  const summary = { present: 0, late: 0, absent: 0, excused: 0, unmarked: 0, totalRoster: 0 };
+  for (const r of summaryRows) {
+    const cnt = Number(r.cnt || 0);
+    summary.totalRoster += cnt;
+    if (r.st === 'Present') summary.present = cnt;
+    else if (r.st === 'Late') summary.late = cnt;
+    else if (r.st === 'Absent') summary.absent = cnt;
+    else if (r.st === 'Excused') summary.excused = cnt;
+    else summary.unmarked += cnt;
+  }
+
+  const total = (
+    db.prepare(`SELECT COUNT(*) as c ${fromJoin}${filteredWhere}`).get(date, ...filteredParams) as { c: number }
+  ).c;
+
+  const items = db
+    .prepare(
+      `SELECT s.id as student_id, s.student_code, s.first_name, s.last_name, s.grade_level, s.section, s.photo_url,
+              ? as course_id, ? as date, a.id as id, a.status as status, COALESCE(a.remarks, '') as remarks
+       ${fromJoin}${filteredWhere}
+       ORDER BY s.last_name ASC, s.first_name ASC
+       LIMIT ? OFFSET ?`
+    )
+    .all(courseId, date, date, ...filteredParams, pg.limit, pg.offset);
+
+  res.json(buildPaginatedResult(items, total, pg, summary));
 });
 
 interface SchoolAlertSettings {
@@ -6263,35 +6793,73 @@ app.get('/api/staff-attendance', requireAuth, (req: AuthedRequest, res) => {
   const schoolId = auth.schoolId;
   const date = String(req.query.date || formatDateOffset(0)).trim();
   const staffTypeFilter = String(req.query.staff_type || 'All').trim();
+  const departmentFilter = String(req.query.department || 'All').trim();
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const statusFilter = String(req.query.status || 'All').trim();
+  const pg = parsePaginationQuery(req.query as Record<string, unknown>, 25);
+
   const canManage = canManageStaffAttendance(auth);
   const myStaff = findStaffRecordForUser(schoolId, auth);
 
-  let sql = `
-    SELECT
-      t.id as teacher_id, t.employee_code, t.first_name, t.last_name,
-      t.staff_type, t.department, t.designation, t.photo_url, t.status as staff_status,
-      sa.id, ? as date, sa.status, COALESCE(sa.check_in_time, '') as check_in_time,
-      COALESCE(sa.check_out_time, '') as check_out_time, COALESCE(sa.sign_method, '') as sign_method,
-      COALESCE(sa.remarks, '') as remarks
-    FROM teachers t
-    LEFT JOIN staff_attendance sa ON sa.teacher_id = t.id AND sa.school_id = t.school_id AND sa.date = ?
-    WHERE t.school_id = ?
-  `;
-  const params: Array<string | number> = [date, date, schoolId];
+  let baseWhere = ' WHERE t.school_id = ?';
+  const baseParams: Array<string | number> = [schoolId];
   if (staffTypeFilter && staffTypeFilter !== 'All') {
-    sql += ' AND t.staff_type = ?';
-    params.push(staffTypeFilter);
+    baseWhere += ' AND t.staff_type = ?';
+    baseParams.push(staffTypeFilter);
   }
   if (!canManage) {
     if (myStaff) {
-      sql += ' AND t.id = ?';
-      params.push(Number(myStaff.id));
+      baseWhere += ' AND t.id = ?';
+      baseParams.push(Number(myStaff.id));
     } else {
-      sql += ' AND 1=0';
+      baseWhere += ' AND 1=0';
     }
   }
-  sql += ' ORDER BY t.staff_type ASC, t.department ASC, t.last_name ASC, t.first_name ASC';
-  const records = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+
+  let filteredWhere = baseWhere;
+  const filteredParams: Array<string | number> = [...baseParams];
+  if (departmentFilter && departmentFilter !== 'All') {
+    filteredWhere += ' AND t.department = ?';
+    filteredParams.push(departmentFilter);
+  }
+  if (q) {
+    filteredWhere += ` AND (LOWER(t.first_name || ' ' || t.last_name) LIKE ? OR LOWER(t.employee_code) LIKE ? OR LOWER(t.department) LIKE ? OR LOWER(COALESCE(t.designation, '')) LIKE ?)`;
+    filteredParams.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+  }
+  if (statusFilter && statusFilter !== 'All') {
+    if (statusFilter === 'Unmarked') filteredWhere += ' AND sa.status IS NULL';
+    else {
+      filteredWhere += ' AND sa.status = ?';
+      filteredParams.push(statusFilter);
+    }
+  }
+
+  const fromJoin = `
+    FROM teachers t
+    LEFT JOIN staff_attendance sa ON sa.teacher_id = t.id AND sa.school_id = t.school_id AND sa.date = ?
+  `;
+
+  const total = pg.isPaginated
+    ? (db.prepare(`SELECT COUNT(*) as c ${fromJoin}${filteredWhere}`).get(date, ...filteredParams) as { c: number }).c
+    : 0;
+
+  const records = db
+    .prepare(
+      `SELECT
+         t.id as teacher_id, t.employee_code, t.first_name, t.last_name,
+         t.staff_type, t.department, t.designation, t.photo_url, t.status as staff_status,
+         sa.id, ? as date, sa.status, COALESCE(sa.check_in_time, '') as check_in_time,
+         COALESCE(sa.check_out_time, '') as check_out_time, COALESCE(sa.sign_method, '') as sign_method,
+         COALESCE(sa.remarks, '') as remarks
+       ${fromJoin}${filteredWhere}
+       ORDER BY t.staff_type ASC, t.department ASC, t.last_name ASC, t.first_name ASC${
+         pg.isPaginated ? ' LIMIT ? OFFSET ?' : ''
+       }`
+    )
+    .all(
+      ...(pg.isPaginated ? [date, date, ...filteredParams, pg.limit, pg.offset] : [date, date, ...filteredParams])
+    ) as Array<Record<string, unknown>>;
+
   const myAttendance = myStaff
     ? records.find((r) => Number(r.teacher_id) === Number(myStaff.id)) ||
       (db
@@ -6300,12 +6868,53 @@ app.get('/api/staff-attendance', requireAuth, (req: AuthedRequest, res) => {
       null
     : null;
 
+  if (!pg.isPaginated) {
+    res.json({
+      date,
+      canManage,
+      myStaffRecord: myStaff,
+      myAttendance,
+      records,
+    });
+    return;
+  }
+
+  const deptRows = db
+    .prepare(`SELECT DISTINCT t.department FROM teachers t WHERE t.school_id = ? AND t.department != '' ORDER BY t.department ASC`)
+    .all(schoolId) as Array<{ department: string }>;
+
+  const statusRows = db
+    .prepare(
+      `SELECT COALESCE(sa.status, 'Unmarked') as st, COUNT(*) as cnt
+       ${fromJoin}${baseWhere}
+       GROUP BY COALESCE(sa.status, 'Unmarked')`
+    )
+    .all(date, ...baseParams) as Array<{ st: string; cnt: number }>;
+
+  const summary = { present: 0, late: 0, absent: 0, onLeave: 0, excused: 0, unmarked: 0, totalStaff: 0 };
+  for (const r of statusRows) {
+    const cnt = Number(r.cnt || 0);
+    summary.totalStaff += cnt;
+    if (r.st === 'Present') summary.present = cnt;
+    else if (r.st === 'Late') summary.late = cnt;
+    else if (r.st === 'Absent') summary.absent = cnt;
+    else if (r.st === 'On Leave') summary.onLeave = cnt;
+    else if (r.st === 'Excused') summary.excused = cnt;
+    else summary.unmarked += cnt;
+  }
+
   res.json({
     date,
     canManage,
     myStaffRecord: myStaff,
     myAttendance,
     records,
+    departments: deptRows.map((d) => d.department),
+    total,
+    page: pg.page,
+    limit: pg.limit,
+    totalPages: Math.max(1, Math.ceil(total / pg.limit)),
+    summary,
   });
 });
 
@@ -6525,10 +7134,35 @@ app.get('/api/staff-attendance/report', requireAuth, (req: AuthedRequest, res) =
   const from = String(req.query.from || formatDateOffset(-30)).trim();
   const to = String(req.query.to || formatDateOffset(0)).trim();
   const staffTypeFilter = String(req.query.staff_type || 'All').trim();
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const pg = parsePaginationQuery(req.query as Record<string, unknown>, 25);
   const canManage = canManageStaffAttendance(auth);
   const myStaff = findStaffRecordForUser(schoolId, auth);
 
-  let sql = `
+  let teacherWhere = ' WHERE t.school_id = ?';
+  const teacherParams: Array<string | number> = [schoolId];
+  if (staffTypeFilter && staffTypeFilter !== 'All') {
+    teacherWhere += ' AND t.staff_type = ?';
+    teacherParams.push(staffTypeFilter);
+  }
+  if (q) {
+    teacherWhere += ` AND (LOWER(t.first_name || ' ' || t.last_name) LIKE ? OR LOWER(t.employee_code) LIKE ? OR LOWER(t.department) LIKE ?)`;
+    teacherParams.push(`%${q}%`, `%${q}%`, `%${q}%`);
+  }
+  if (!canManage) {
+    if (myStaff) {
+      teacherWhere += ' AND t.id = ?';
+      teacherParams.push(Number(myStaff.id));
+    } else {
+      teacherWhere += ' AND 1=0';
+    }
+  }
+
+  const total = pg.isPaginated
+    ? (db.prepare(`SELECT COUNT(*) as c FROM teachers t${teacherWhere}`).get(...teacherParams) as { c: number }).c
+    : 0;
+
+  const sql = `
     SELECT
       t.id as teacher_id, t.employee_code,
       t.first_name || ' ' || t.last_name as staff_name,
@@ -6542,23 +7176,14 @@ app.get('/api/staff-attendance/report', requireAuth, (req: AuthedRequest, res) =
     FROM teachers t
     LEFT JOIN staff_attendance sa
       ON sa.teacher_id = t.id AND sa.school_id = t.school_id AND sa.date BETWEEN ? AND ?
-    WHERE t.school_id = ?
-  `;
-  const params: Array<string | number> = [from, to, schoolId];
-  if (staffTypeFilter && staffTypeFilter !== 'All') {
-    sql += ' AND t.staff_type = ?';
-    params.push(staffTypeFilter);
-  }
-  if (!canManage) {
-    if (myStaff) {
-      sql += ' AND t.id = ?';
-      params.push(Number(myStaff.id));
-    } else {
-      sql += ' AND 1=0';
+    ${teacherWhere}
+    GROUP BY t.id ORDER BY t.staff_type ASC, t.department ASC, t.last_name ASC${
+      pg.isPaginated ? ' LIMIT ? OFFSET ?' : ''
     }
-  }
-  sql += ' GROUP BY t.id ORDER BY t.staff_type ASC, t.department ASC, t.last_name ASC';
-  const rows = db.prepare(sql).all(...params) as Array<{
+  `;
+  const rows = db
+    .prepare(sql)
+    .all(...(pg.isPaginated ? [from, to, ...teacherParams, pg.limit, pg.offset] : [from, to, ...teacherParams])) as Array<{
     teacher_id: number;
     employee_code: string;
     staff_name: string;
@@ -6572,12 +7197,13 @@ app.get('/api/staff-attendance/report', requireAuth, (req: AuthedRequest, res) =
     excused: number;
     total: number;
   }>;
-  res.json(
-    rows.map((r) => ({
-      ...r,
-      attendance_rate: r.total > 0 ? Math.round(((r.present + r.late) / r.total) * 100) : 0,
-    }))
-  );
+
+  const mapped = rows.map((r) => ({
+    ...r,
+    attendance_rate: r.total > 0 ? Math.round(((r.present + r.late) / r.total) * 100) : 0,
+  }));
+
+  res.json(pg.isPaginated ? buildPaginatedResult(mapped, total, pg) : mapped);
 });
 
 app.post('/api/staff-attendance/send-supervisor-summary', requireAuth, async (req: AuthedRequest, res) => {
@@ -7416,10 +8042,34 @@ app.get(
     const auth = req.auth!;
     const schoolId = auth.schoolId;
     const gradeLevel = String(req.query.grade_level || '').trim();
+    const q = String(req.query.q || '').trim().toLowerCase();
     const fromDate = String(req.query.from || formatDateOffset(-30)).trim();
     const toDate = String(req.query.to || formatDateOffset(0)).trim();
+    const pg = parsePaginationQuery(req.query as Record<string, unknown>, 25);
 
-    let sql = `
+    let studentWhere = ' WHERE s.school_id = ? AND s.is_archived = 0';
+    const studentParams: Array<string | number> = [schoolId];
+    if (isStudentOrParent(auth)) {
+      if (auth.linkedStudentIds.length === 0) studentWhere += ' AND 1=0';
+      else {
+        studentWhere += ` AND s.id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+        studentParams.push(...auth.linkedStudentIds);
+      }
+    }
+    if (gradeLevel && gradeLevel !== 'All') {
+      studentWhere += ' AND s.grade_level = ?';
+      studentParams.push(gradeLevel);
+    }
+    if (q) {
+      studentWhere += ` AND (LOWER(s.first_name || ' ' || s.last_name) LIKE ? OR LOWER(s.student_code) LIKE ? OR LOWER(s.grade_level) LIKE ?)`;
+      studentParams.push(`%${q}%`, `%${q}%`, `%${q}%`);
+    }
+
+    const total = pg.isPaginated
+      ? (db.prepare(`SELECT COUNT(*) as c FROM students s${studentWhere}`).get(...studentParams) as { c: number }).c
+      : 0;
+
+    const sql = `
       SELECT s.id as student_id, s.student_code, s.first_name || ' ' || s.last_name as student_name,
              s.grade_level, s.section, s.photo_url,
              SUM(CASE WHEN a.status = 'Present' THEN 1 ELSE 0 END) as present,
@@ -7429,22 +8079,18 @@ app.get(
              COUNT(a.id) as total
       FROM students s
       LEFT JOIN attendance a ON a.student_id = s.id AND a.school_id = s.school_id AND a.date >= ? AND a.date <= ?
-      WHERE s.school_id = ? AND s.is_archived = 0
-    `;
-    const params: Array<string | number> = [fromDate, toDate, schoolId];
-    if (isStudentOrParent(auth)) {
-      if (auth.linkedStudentIds.length === 0) sql += ' AND 1=0';
-      else {
-        sql += ` AND s.id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
-        params.push(...auth.linkedStudentIds);
+      ${studentWhere}
+      GROUP BY s.id ORDER BY s.grade_level ASC, s.last_name ASC${
+        pg.isPaginated ? ' LIMIT ? OFFSET ?' : ''
       }
-    }
-    if (gradeLevel && gradeLevel !== 'All') {
-      sql += ' AND s.grade_level = ?';
-      params.push(gradeLevel);
-    }
-    sql += ' GROUP BY s.id ORDER BY s.grade_level ASC, s.last_name ASC';
-    const rows = db.prepare(sql).all(...params) as Array<{
+    `;
+    const rows = db
+      .prepare(sql)
+      .all(
+        ...(pg.isPaginated
+          ? [fromDate, toDate, ...studentParams, pg.limit, pg.offset]
+          : [fromDate, toDate, ...studentParams])
+      ) as Array<{
       student_id: number;
       student_code: string;
       student_name: string;
@@ -7456,12 +8102,13 @@ app.get(
       excused: number;
       total: number;
     }>;
-    res.json(
-      rows.map((r) => ({
-        ...r,
-        attendance_rate: r.total > 0 ? Math.round(((r.present + r.late) / r.total) * 1000) / 10 : 100,
-      }))
-    );
+
+    const mapped = rows.map((r) => ({
+      ...r,
+      attendance_rate: r.total > 0 ? Math.round(((r.present + r.late) / r.total) * 1000) / 10 : 100,
+    }));
+
+    res.json(pg.isPaginated ? buildPaginatedResult(mapped, total, pg) : mapped);
   }
 );
 
@@ -7507,6 +8154,35 @@ app.post('/api/exam-schedules', requireAuth, requirePermission('examination_asse
     );
   writeAuditLog(req.auth!.schoolId, req.auth!, 'examination_assessment', 'CREATE_EXAM_SCHEDULE', 'ExamSchedule', Number(info.lastInsertRowid), `Scheduled ${exam_name} for ${class_name}`);
   res.status(201).json(db.prepare('SELECT * FROM exam_schedules WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.put('/api/exam-schedules/:id', requireAuth, requirePermission('examination_assessment', 'edit'), (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  const { exam_name, term, class_name, course_id, exam_date, start_time, end_time, room, invigilator } = req.body;
+  const existing = db.prepare('SELECT * FROM exam_schedules WHERE id = ? AND school_id = ?').get(id, req.auth!.schoolId) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Exam schedule entry not found.' });
+    return;
+  }
+  db.prepare(
+    `UPDATE exam_schedules
+     SET exam_name = ?, term = ?, class_name = ?, course_id = ?, exam_date = ?, start_time = ?, end_time = ?, room = ?, invigilator = ?
+     WHERE id = ? AND school_id = ?`
+  ).run(
+    String(exam_name ?? existing.exam_name).trim(),
+    String(term ?? existing.term),
+    String(class_name ?? existing.class_name),
+    course_id !== undefined ? (course_id ? Number(course_id) : null) : existing.course_id,
+    String(exam_date ?? existing.exam_date),
+    String(start_time ?? existing.start_time),
+    String(end_time ?? existing.end_time),
+    String(room ?? existing.room).trim(),
+    String(invigilator ?? existing.invigilator).trim(),
+    id,
+    req.auth!.schoolId
+  );
+  writeAuditLog(req.auth!.schoolId, req.auth!, 'examination_assessment', 'UPDATE_EXAM_SCHEDULE', 'ExamSchedule', id, `Updated exam schedule ${exam_name ?? existing.exam_name}`);
+  res.json(db.prepare('SELECT es.*, c.course_code, c.title as course_title FROM exam_schedules es LEFT JOIN courses c ON c.id = es.course_id WHERE es.id = ?').get(id));
 });
 
 app.delete('/api/exam-schedules/:id', requireAuth, requirePermission('examination_assessment', 'delete'), (req: AuthedRequest, res) => {
@@ -7830,11 +8506,6 @@ app.patch('/api/student-voice/:id', requireAuth, (req: AuthedRequest, res) => {
   const user = req.auth!;
   const reportId = Number(req.params.id);
 
-  if (isStudentOrParent(user)) {
-    res.status(403).json({ error: 'Students and parents cannot alter staff investigation notes or report statuses.' });
-    return;
-  }
-
   const existing = db.prepare('SELECT * FROM student_voice_reports WHERE id = ? AND school_id = ?').get(reportId, schoolId) as Record<string, unknown> | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Student voice report not found.' });
@@ -7842,6 +8513,14 @@ app.patch('/api/student-voice/:id', requireAuth, (req: AuthedRequest, res) => {
   }
 
   const body = req.body as {
+    title?: string;
+    description?: string;
+    category?: string;
+    urgency?: string;
+    location?: string;
+    incident_date?: string;
+    lost_found_item_type?: string;
+    lost_found_item_name?: string;
     status?: string;
     admin_notes?: string;
     action_taken?: string;
@@ -7849,8 +8528,43 @@ app.patch('/api/student-voice/:id', requireAuth, (req: AuthedRequest, res) => {
     lost_found_status?: string;
   };
 
+  if (isStudentOrParent(user)) {
+    const ownsReport =
+      existing.reporter_student_id !== null &&
+      user.linkedStudentIds.includes(Number(existing.reporter_student_id));
+    if (!ownsReport || existing.status !== 'open') {
+      res.status(403).json({ error: 'Students and parents can only edit details of their own open reports.' });
+      return;
+    }
+    const validCategories = ['bullying', 'safety', 'academic', 'wellbeing', 'lost_found', 'suggestion', 'other'];
+    const validUrgencies = ['low', 'medium', 'high', 'critical'];
+    const nextTitle = typeof body.title === 'string' && body.title.trim() ? body.title.trim() : String(existing.title);
+    const nextDesc = typeof body.description === 'string' && body.description.trim() ? body.description.trim() : String(existing.description);
+    const nextCat = body.category && validCategories.includes(body.category.trim()) ? body.category.trim() : String(existing.category);
+    const nextUrg = body.urgency && validUrgencies.includes(body.urgency.trim()) ? body.urgency.trim() : String(existing.urgency);
+    const nextLoc = typeof body.location === 'string' ? body.location.trim() : String(existing.location || '');
+    db.prepare(`
+      UPDATE student_voice_reports
+      SET title = ?, description = ?, category = ?, urgency = ?, location = ?, updated_at = datetime('now')
+      WHERE id = ? AND school_id = ?
+    `).run(nextTitle, nextDesc, nextCat, nextUrg, nextLoc, reportId, schoolId);
+    const updatedOwn = db.prepare('SELECT * FROM student_voice_reports WHERE id = ? AND school_id = ?').get(reportId, schoolId) as Record<string, unknown>;
+    res.json({ ...updatedOwn, is_anonymous: Boolean(updatedOwn.is_anonymous) });
+    return;
+  }
+
   const validStatuses = ['open', 'investigating', 'action_taken', 'resolved', 'dismissed'];
+  const validCategories = ['bullying', 'safety', 'academic', 'wellbeing', 'lost_found', 'suggestion', 'other'];
+  const validUrgencies = ['low', 'medium', 'high', 'critical'];
   const status = body.status && validStatuses.includes(body.status.trim()) ? body.status.trim() : String(existing.status);
+  const category = body.category && validCategories.includes(body.category.trim()) ? body.category.trim() : String(existing.category);
+  const urgency = body.urgency && validUrgencies.includes(body.urgency.trim()) ? body.urgency.trim() : String(existing.urgency);
+  const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim() : String(existing.title);
+  const description = typeof body.description === 'string' && body.description.trim() ? body.description.trim() : String(existing.description);
+  const location = typeof body.location === 'string' ? body.location.trim() : String(existing.location || '');
+  const incidentDate = typeof body.incident_date === 'string' ? body.incident_date.trim() : String(existing.incident_date || '');
+  const lfType = typeof body.lost_found_item_type === 'string' ? body.lost_found_item_type.trim() : String(existing.lost_found_item_type || '');
+  const lfName = typeof body.lost_found_item_name === 'string' ? body.lost_found_item_name.trim() : String(existing.lost_found_item_name || '');
   const adminNotes = typeof body.admin_notes === 'string' ? body.admin_notes.trim() : String(existing.admin_notes || '');
   const actionTaken = typeof body.action_taken === 'string' ? body.action_taken.trim() : String(existing.action_taken || '');
   const resolvedByName = body.resolved_by_name ? String(body.resolved_by_name).trim() : (status === 'resolved' ? user.fullName : String(existing.resolved_by_name || ''));
@@ -7859,10 +8573,20 @@ app.patch('/api/student-voice/:id', requireAuth, (req: AuthedRequest, res) => {
 
   db.prepare(`
     UPDATE student_voice_reports
-    SET status = ?, admin_notes = ?, action_taken = ?, resolved_by_name = ?, resolved_at = ?,
+    SET title = ?, description = ?, category = ?, urgency = ?, location = ?, incident_date = ?,
+        lost_found_item_type = ?, lost_found_item_name = ?,
+        status = ?, admin_notes = ?, action_taken = ?, resolved_by_name = ?, resolved_at = ?,
         lost_found_status = ?, updated_at = datetime('now')
     WHERE id = ? AND school_id = ?
   `).run(
+    title,
+    description,
+    category,
+    urgency,
+    location,
+    incidentDate,
+    lfType,
+    lfName,
     status,
     adminNotes,
     actionTaken,
@@ -7882,7 +8606,7 @@ app.patch('/api/student-voice/:id', requireAuth, (req: AuthedRequest, res) => {
     'UPDATE_STUDENT_VOICE',
     'StudentVoiceReport',
     reportId,
-    `Updated Student Voice [${existing.ticket_code}] status to ${status}`
+    `Updated Student Voice [${existing.ticket_code}] (${status})`
   );
 
   res.json({
@@ -8323,6 +9047,106 @@ app.put(
   }
 );
 
+app.post(
+  '/api/terminal-report/ai-comments',
+  requireAuth,
+  requirePermission('results_reports', 'edit'),
+  async (req: AuthedRequest, res) => {
+    try {
+      const {
+        student_name,
+        grade_level,
+        term,
+        average_score,
+        class_rank,
+        attendance_rate,
+        conduct,
+        attitude,
+        interest,
+        tone = 'encouraging',
+        subjects = [],
+      } = req.body;
+
+      const ai = getGeminiClient();
+      const prompt = `You are a distinguished Ghanaian and West African school headteacher and class master writing terminal report card comments.
+Generate dignified, personalized, highly constructive, and motivational terminal report remarks for this student:
+- Student Name: ${student_name || 'The Student'}
+- Class Level: ${grade_level || 'Basic'}
+- Academic Term: ${term || 'Term 2'}
+- Overall Average: ${average_score !== undefined ? `${average_score}%` : 'N/A'}
+- Class Position / Rank: ${class_rank || 'N/A'}
+- Attendance Rate: ${attendance_rate !== undefined ? `${attendance_rate}%` : 'N/A'}
+- Behavioral Conduct: ${conduct || 'Respectful'}
+- Attitude: ${attitude || 'Hardworking'}
+- Interest: ${interest || 'Reading'}
+- Requested Tone: ${tone}
+- Subjects Performance Summary: ${JSON.stringify(subjects.slice(0, 8))}
+
+RULES:
+1. teacher_remarks: 2-3 sentences. Professional, encouraging, mentioning academic progress, areas to polish, and encouragement for the next term.
+2. headteacher_remarks: 1-2 authoritative, dignified sentences assessing overall standing.
+3. conduct_recommendation: 1-2 words (e.g. "Exemplary", "Very Good", "Pleasant").
+4. key_strengths: Array of 2 to 3 concise bullet points.
+5. ZERO RAW MARKDOWN ASTERISKS or hashes.
+Output valid JSON only.`;
+
+      const aiResp = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              teacher_remarks: { type: Type.STRING },
+              headteacher_remarks: { type: Type.STRING },
+              conduct_recommendation: { type: Type.STRING },
+              key_strengths: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+            },
+            required: ['teacher_remarks', 'headteacher_remarks'],
+          },
+        },
+      });
+
+      const parsed = JSON.parse(aiResp.text || '{}');
+      res.json({
+        success: true,
+        teacher_remarks: parsed.teacher_remarks || `${student_name || 'The student'} shows steady academic commitment and good classroom conduct. Keep aiming higher next term.`,
+        headteacher_remarks: parsed.headteacher_remarks || 'A commendable term result. Maintain this focus and discipline.',
+        conduct_recommendation: parsed.conduct_recommendation || conduct || 'Exemplary',
+        key_strengths: parsed.key_strengths || ['Consistent effort', 'Classroom attentiveness'],
+      });
+    } catch (err: unknown) {
+      console.error('[AI Report Card Comments Error]', err);
+      const { student_name, average_score, conduct } = req.body;
+      const score = Number(average_score || 70);
+      let fallbackTeacher = '';
+      let fallbackHead = '';
+      if (score >= 80) {
+        fallbackTeacher = `${student_name || 'Student'} demonstrates exceptional intellectual curiosity and commendable mastery across all subjects. A stellar role model in class.`;
+        fallbackHead = 'Outstanding academic performance. Hearty congratulations on this top-tier achievement.';
+      } else if (score >= 60) {
+        fallbackTeacher = `${student_name || 'Student'} has worked diligently this term and made consistent progress. Regular revision in core subjects will ensure even greater marks.`;
+        fallbackHead = 'Good effort shown throughout the session. Continue striving for excellence.';
+      } else {
+        fallbackTeacher = `${student_name || 'Student'} is polite and cooperative, but requires focused attention and supervised daily homework practice to realize full academic potential.`;
+        fallbackHead = 'Fair performance. Needs to redouble effort and seek extra academic consultation next term.';
+      }
+      res.json({
+        success: true,
+        teacher_remarks: fallbackTeacher,
+        headteacher_remarks: fallbackHead,
+        conduct_recommendation: conduct || 'Good',
+        key_strengths: ['Regular attendance', 'Respectful behavior'],
+        note: 'Generated via built-in pedagogical rule engine.',
+      });
+    }
+  }
+);
+
 // =======================
 // FEES, PAYMENTS, EXPENSES & FINANCE
 // =======================
@@ -8346,6 +9170,28 @@ app.post('/api/fee-structures', requireAuth, requirePermission('fees_financial',
   res.status(201).json(db.prepare('SELECT * FROM fee_structures WHERE id = ?').get(info.lastInsertRowid));
 });
 
+app.put('/api/fee-structures/:id', requireAuth, requirePermission('fees_financial', 'edit'), (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  const { grade_level, fee_name, amount, frequency } = req.body;
+  const existing = db.prepare('SELECT * FROM fee_structures WHERE id = ? AND school_id = ?').get(id, req.auth!.schoolId) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Fee structure item not found.' });
+    return;
+  }
+  db.prepare(
+    'UPDATE fee_structures SET grade_level = ?, fee_name = ?, amount = ?, frequency = ? WHERE id = ? AND school_id = ?'
+  ).run(
+    String(grade_level ?? existing.grade_level),
+    String(fee_name ?? existing.fee_name).trim(),
+    amount !== undefined ? Number(amount) : Number(existing.amount),
+    String(frequency ?? existing.frequency),
+    id,
+    req.auth!.schoolId
+  );
+  writeAuditLog(req.auth!.schoolId, req.auth!, 'fees_financial', 'UPDATE', 'FeeStructure', id, `Updated fee structure ${fee_name ?? existing.fee_name}`);
+  res.json(db.prepare('SELECT * FROM fee_structures WHERE id = ?').get(id));
+});
+
 app.delete('/api/fee-structures/:id', requireAuth, requirePermission('fees_financial', 'delete'), (req: AuthedRequest, res) => {
   db.prepare('DELETE FROM fee_structures WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
   res.json({ deleted: true });
@@ -8355,26 +9201,76 @@ app.get('/api/invoices', requireAuth, requirePermission('fees_financial', 'view'
   const auth = req.auth!;
   const schoolId = auth.schoolId;
   const statusFilter = String(req.query.status || '').trim();
-  let sql = `
-    SELECT f.*, s.student_code, s.first_name || ' ' || s.last_name as student_name, s.grade_level, s.photo_url
-    FROM fee_invoices f
-    JOIN students s ON s.id = f.student_id
-    WHERE f.school_id = ? AND f.is_archived = 0
-  `;
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const grade = String(req.query.grade || '').trim();
+  const pg = parsePaginationQuery(req.query as Record<string, unknown>, 25);
+
+  let whereSql = ' WHERE f.school_id = ? AND f.is_archived = 0';
   const params: Array<string | number> = [schoolId];
   if (isStudentOrParent(auth)) {
-    if (auth.linkedStudentIds.length === 0) sql += ' AND 1=0';
+    if (auth.linkedStudentIds.length === 0) whereSql += ' AND 1=0';
     else {
-      sql += ` AND f.student_id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+      whereSql += ` AND f.student_id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
       params.push(...auth.linkedStudentIds);
     }
   }
   if (statusFilter && statusFilter !== 'All') {
-    sql += ' AND f.status = ?';
+    whereSql += ' AND f.status = ?';
     params.push(statusFilter);
   }
-  sql += ' ORDER BY f.due_date DESC, f.id DESC';
-  res.json(db.prepare(sql).all(...params));
+  if (grade && grade !== 'All') {
+    whereSql += ' AND s.grade_level = ?';
+    params.push(grade);
+  }
+  if (q) {
+    whereSql += ` AND (LOWER(f.invoice_number) LIKE ? OR LOWER(f.description) LIKE ? OR LOWER(s.student_code) LIKE ? OR LOWER(s.first_name || ' ' || s.last_name) LIKE ?)`;
+    params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+  }
+
+  const fromJoin = `
+    FROM fee_invoices f
+    JOIN students s ON s.id = f.student_id
+  `;
+
+  if (!pg.isPaginated) {
+    res.json(
+      db
+        .prepare(
+          `SELECT f.*, s.student_code, s.first_name || ' ' || s.last_name as student_name, s.grade_level, s.photo_url
+           ${fromJoin}${whereSql}
+           ORDER BY f.due_date DESC, f.id DESC`
+        )
+        .all(...params)
+    );
+    return;
+  }
+
+  const agg = db
+    .prepare(
+      `SELECT
+         COUNT(*) as total,
+         COALESCE(SUM(CASE WHEN f.status != 'Voided' THEN f.amount ELSE 0 END), 0) as totalBilled,
+         COALESCE(SUM(CASE WHEN f.status = 'Paid' THEN f.amount ELSE 0 END), 0) as totalCollected
+       ${fromJoin}${whereSql}`
+    )
+    .get(...params) as { total: number; totalBilled: number; totalCollected: number };
+
+  const items = db
+    .prepare(
+      `SELECT f.*, s.student_code, s.first_name || ' ' || s.last_name as student_name, s.grade_level, s.photo_url
+       ${fromJoin}${whereSql}
+       ORDER BY f.due_date DESC, f.id DESC
+       LIMIT ? OFFSET ?`
+    )
+    .all(...params, pg.limit, pg.offset);
+
+  res.json(
+    buildPaginatedResult(items, Number(agg.total || 0), pg, {
+      totalBilled: Number(agg.totalBilled || 0),
+      totalCollected: Number(agg.totalCollected || 0),
+      totalOutstanding: Math.max(0, Number(agg.totalBilled || 0) - Number(agg.totalCollected || 0)),
+    })
+  );
 });
 
 app.post('/api/invoices', requireAuth, requirePermission('fees_financial', 'create'), (req: AuthedRequest, res) => {
@@ -8542,7 +9438,8 @@ async function initializePaystackCheckout(
   auth: ResolvedAuthContext,
   invoiceId: number,
   contact: string,
-  req: express.Request
+  req: express.Request,
+  forceRetry = false
 ) {
   const invoice = db
     .prepare(
@@ -8605,22 +9502,28 @@ async function initializePaystackCheckout(
 
   const activeCheckout = db
     .prepare(
-      `SELECT reference, authorization_url FROM paystack_transactions
+      `SELECT reference, authorization_url, created_at FROM paystack_transactions
        WHERE school_id = ? AND invoice_id = ? AND status = 'pending'`
     )
-    .get(auth.schoolId, invoice.id) as { reference: string; authorization_url: string } | undefined;
+    .get(auth.schoolId, invoice.id) as { reference: string; authorization_url: string; created_at?: string } | undefined;
   if (activeCheckout) {
-    if (!activeCheckout.authorization_url) {
-      throw Object.assign(new Error('A checkout is already being initialized for this invoice. Retry in a moment.'), { status: 409 });
+    if (forceRetry || !activeCheckout.authorization_url) {
+      db.prepare(
+        `UPDATE paystack_transactions
+         SET status = 'failed', recovery_note = 'Superseded by retry checkout after interrupted session'
+         WHERE school_id = ? AND invoice_id = ? AND status = 'pending'`
+      ).run(auth.schoolId, invoice.id);
+    } else {
+      return {
+        success: true,
+        reference: activeCheckout.reference,
+        authorization_url: activeCheckout.authorization_url,
+        amount: invoice.amount,
+        currency,
+        invoice_number: invoice.invoice_number,
+        recovered_existing: true,
+      };
     }
-    return {
-      success: true,
-      reference: activeCheckout.reference,
-      authorization_url: activeCheckout.authorization_url,
-      amount: invoice.amount,
-      currency,
-      invoice_number: invoice.invoice_number,
-    };
   }
 
   db.prepare(
@@ -8705,9 +9608,10 @@ app.post(
   requireAuth,
   async (req: AuthedRequest, res) => {
     const auth = req.auth!;
-    const { gateway, phone_or_email } = req.body as {
+    const { gateway, phone_or_email, force_retry } = req.body as {
       gateway?: 'paystack' | 'flutterwave' | 'mtn_momo' | 'vodafone_cash';
       phone_or_email?: string;
+      force_retry?: boolean;
     };
     if (!isStudentOrParent(auth) && !auth.permissions.payments_receipts?.create) {
       res.status(403).json({ error: 'You do not have permission to initiate online fee payments.' });
@@ -8723,7 +9627,7 @@ app.post(
       return;
     }
     try {
-      const checkout = await initializePaystackCheckout(auth, invoiceId, String(phone_or_email || ''), req);
+      const checkout = await initializePaystackCheckout(auth, invoiceId, String(phone_or_email || ''), req, Boolean(force_retry));
       res.json(checkout);
     } catch (error) {
       const status = Number((error as { status?: number }).status) || 500;
@@ -8739,10 +9643,11 @@ app.post(
   requireAuth,
   async (req: AuthedRequest, res) => {
     const auth = req.auth!;
-    const { invoiceId, phone, email } = req.body as {
+    const { invoiceId, phone, email, force_retry } = req.body as {
       invoiceId?: number;
       phone?: string;
       email?: string;
+      force_retry?: boolean;
     };
 
     if (!Number.isSafeInteger(Number(invoiceId)) || Number(invoiceId) <= 0) {
@@ -8758,7 +9663,8 @@ app.post(
         auth,
         Number(invoiceId),
         String(email || phone || ''),
-        req
+        req,
+        Boolean(force_retry)
       );
       res.json(checkout);
     } catch (error) {
@@ -8768,6 +9674,66 @@ app.post(
     }
   }
 );
+
+// PAYMENT TRANSACTION RECOVERY: CHECK PENDING OR INTERRUPTED ATTEMPTS FOR PORTAL USERS
+app.get('/api/payments/pending-recovery', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  if (!isStudentOrParent(auth) && !auth.permissions.payments_receipts?.view && !auth.permissions.fees_financial?.view) {
+    res.json([]);
+    return;
+  }
+  let sql = `
+    SELECT
+      pt.id,
+      pt.invoice_id,
+      pt.reference,
+      pt.amount_minor,
+      pt.currency,
+      pt.authorization_url,
+      pt.status as transaction_status,
+      pt.recovery_note,
+      pt.customer_email,
+      pt.customer_phone,
+      pt.created_at,
+      fi.invoice_number,
+      fi.description,
+      fi.amount,
+      fi.due_date,
+      fi.status as invoice_status,
+      s.id as student_id,
+      s.student_code,
+      (s.first_name || ' ' || s.last_name) as student_name,
+      s.grade_level
+    FROM paystack_transactions pt
+    JOIN fee_invoices fi ON fi.id = pt.invoice_id AND fi.school_id = pt.school_id
+    JOIN students s ON s.id = fi.student_id AND s.school_id = fi.school_id
+    WHERE pt.school_id = ?
+      AND pt.status IN ('pending', 'failed')
+      AND fi.is_archived = 0
+      AND fi.status IN ('Pending', 'Overdue')
+  `;
+  const params: Array<string | number> = [auth.schoolId];
+  if (isStudentOrParent(auth)) {
+    if (auth.linkedStudentIds.length === 0) {
+      res.json([]);
+      return;
+    }
+    sql += ` AND fi.student_id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+    params.push(...auth.linkedStudentIds);
+  }
+  sql += ` ORDER BY CASE WHEN pt.status = 'pending' THEN 0 ELSE 1 END, pt.id DESC LIMIT 25`;
+  const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+  // Keep latest attempt per invoice
+  const seenInvoices = new Set<number>();
+  const deduped: Array<Record<string, unknown>> = [];
+  for (const r of rows) {
+    const invId = Number(r.invoice_id);
+    if (seenInvoices.has(invId)) continue;
+    seenInvoices.add(invId);
+    deduped.push(r);
+  }
+  res.json(deduped);
+});
 
 // VERIFY ONLINE FEE CHECKOUT STATUS
 app.post(
@@ -9093,9 +10059,405 @@ app.post('/api/invoices/whatsapp-reminder', requireAuth, requirePermission('fees
   });
 });
 
+// =========================================================================
+// AUTOMATED FEE INSTALLMENTS & SCHOLARSHIP MANAGEMENT
+// =========================================================================
+
+app.get('/api/scholarships', requireAuth, requirePermission('fees_financial', 'view'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const list = db.prepare(`
+    SELECT sc.*, s.student_code, (s.first_name || ' ' || s.last_name) AS student_name, s.grade_level
+    FROM scholarships sc
+    JOIN students s ON sc.student_id = s.id
+    WHERE sc.school_id = ?
+    ORDER BY sc.id DESC
+  `).all(schoolId);
+  res.json(list);
+});
+
+app.post('/api/scholarships', requireAuth, requirePermission('fees_financial', 'create'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const {
+    student_id,
+    scholarship_name,
+    donor_or_type = 'Merit',
+    discount_type = 'Percentage',
+    discount_value = 0,
+    academic_year = '2024/2025',
+    term = 'Term 1',
+    notes = '',
+    apply_to_invoices = true,
+  } = req.body;
+  if (!student_id || !scholarship_name || !discount_value) {
+    res.status(400).json({ error: 'Student ID, scholarship name, and discount value are required.' });
+    return;
+  }
+  const info = db.prepare(`
+    INSERT INTO scholarships (school_id, student_id, scholarship_name, donor_or_type, discount_type, discount_value, academic_year, term, status, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)
+  `).run(schoolId, Number(student_id), String(scholarship_name), String(donor_or_type), String(discount_type), Number(discount_value), String(academic_year), String(term), String(notes || ''));
+
+  const newId = Number(info.lastInsertRowid);
+
+  if (apply_to_invoices) {
+    const pendingInvoices = db.prepare(`
+      SELECT id, amount, paid_amount FROM fee_invoices
+      WHERE school_id = ? AND student_id = ? AND status != 'Paid' AND is_archived = 0
+    `).all(schoolId, Number(student_id)) as Array<{ id: number; amount: number; paid_amount: number }>;
+
+    for (const inv of pendingInvoices) {
+      let deduction = 0;
+      if (discount_type === 'Percentage') {
+        deduction = (inv.amount * Number(discount_value)) / 100;
+      } else {
+        deduction = Math.min(Number(discount_value), inv.amount);
+      }
+      db.prepare(`
+        UPDATE fee_invoices
+        SET scholarship_deduction = COALESCE(scholarship_deduction, 0) + ?
+        WHERE id = ?
+      `).run(deduction, inv.id);
+    }
+  }
+
+  const record = db.prepare(`
+    SELECT sc.*, s.student_code, (s.first_name || ' ' || s.last_name) AS student_name, s.grade_level
+    FROM scholarships sc
+    JOIN students s ON sc.student_id = s.id
+    WHERE sc.id = ?
+  `).get(newId);
+
+  writeAuditLog(schoolId, req.auth!, 'fees_financial', 'AWARD_SCHOLARSHIP', 'Scholarship', newId, `Awarded ${scholarship_name} to student #${student_id}`);
+  res.status(201).json(record);
+});
+
+app.delete('/api/scholarships/:id', requireAuth, requirePermission('fees_financial', 'delete'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const id = Number(req.params.id);
+  db.prepare('DELETE FROM scholarships WHERE id = ? AND school_id = ?').run(id, schoolId);
+  writeAuditLog(schoolId, req.auth!, 'fees_financial', 'DELETE_SCHOLARSHIP', 'Scholarship', id, `Removed scholarship #${id}`);
+  res.json({ deleted: true });
+});
+
+app.get('/api/invoices/:id/installments', requireAuth, requirePermission('fees_financial', 'view'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const invoiceId = Number(req.params.id);
+  const items = db.prepare(`
+    SELECT fi.*, inv.invoice_number, inv.student_id,
+           (s.first_name || ' ' || s.last_name) AS student_name, s.student_code
+    FROM fee_installments fi
+    JOIN fee_invoices inv ON fi.invoice_id = inv.id
+    JOIN students s ON inv.student_id = s.id
+    WHERE fi.school_id = ? AND fi.invoice_id = ?
+    ORDER BY fi.installment_number ASC
+  `).all(schoolId, invoiceId);
+  res.json(items);
+});
+
+app.post('/api/invoices/:id/installments', requireAuth, requirePermission('fees_financial', 'edit'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const invoiceId = Number(req.params.id);
+  const { installments } = req.body as {
+    installments?: Array<{ due_date: string; amount: number }>;
+  };
+  if (!installments || !Array.isArray(installments) || installments.length === 0) {
+    res.status(400).json({ error: 'Valid installment list required.' });
+    return;
+  }
+  const invoice = db.prepare('SELECT id, amount, paid_amount, status FROM fee_invoices WHERE id = ? AND school_id = ?').get(invoiceId, schoolId) as { id: number; amount: number; paid_amount: number; status: string } | undefined;
+  if (!invoice) {
+    res.status(404).json({ error: 'Invoice not found.' });
+    return;
+  }
+
+  db.prepare('DELETE FROM fee_installments WHERE invoice_id = ? AND school_id = ?').run(invoiceId, schoolId);
+
+  const insertStmt = db.prepare(`
+    INSERT INTO fee_installments (school_id, invoice_id, installment_number, total_installments, due_date, amount, amount_paid, status)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const totalCount = installments.length;
+  let runningPaid = invoice.paid_amount || 0;
+
+  for (let i = 0; i < totalCount; i++) {
+    const inst = installments[i];
+    let instPaid = 0;
+    let instStatus: 'Paid' | 'Pending' | 'Overdue' = 'Pending';
+    if (runningPaid >= inst.amount) {
+      instPaid = inst.amount;
+      instStatus = 'Paid';
+      runningPaid -= inst.amount;
+    } else if (runningPaid > 0) {
+      instPaid = runningPaid;
+      instStatus = 'Pending';
+      runningPaid = 0;
+    }
+    insertStmt.run(
+      schoolId,
+      invoiceId,
+      i + 1,
+      totalCount,
+      inst.due_date,
+      inst.amount,
+      instPaid,
+      instStatus
+    );
+  }
+
+  db.prepare('UPDATE fee_invoices SET installment_plan_json = ? WHERE id = ?').run(JSON.stringify(installments), invoiceId);
+
+  const updatedList = db.prepare(`
+    SELECT fi.*, inv.invoice_number, inv.student_id,
+           (s.first_name || ' ' || s.last_name) AS student_name, s.student_code
+    FROM fee_installments fi
+    JOIN fee_invoices inv ON fi.invoice_id = inv.id
+    JOIN students s ON inv.student_id = s.id
+    WHERE fi.school_id = ? AND fi.invoice_id = ?
+    ORDER BY fi.installment_number ASC
+  `).all(schoolId, invoiceId);
+
+  writeAuditLog(schoolId, req.auth!, 'fees_financial', 'SET_INSTALLMENT_PLAN', 'FeeInvoice', invoiceId, `Created ${totalCount}-part installment plan`);
+  res.json(updatedList);
+});
+
+app.post('/api/invoices/:id/pay-partial', requireAuth, requirePermission('fees_financial', 'edit'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const invoiceId = Number(req.params.id);
+  const { amount, payment_method = 'Cash', note = '' } = req.body;
+  const payVal = Number(amount);
+  if (!payVal || payVal <= 0) {
+    res.status(400).json({ error: 'Payment amount must be greater than 0.' });
+    return;
+  }
+
+  const inv = db.prepare('SELECT * FROM fee_invoices WHERE id = ? AND school_id = ?').get(invoiceId, schoolId) as any;
+  if (!inv) {
+    res.status(404).json({ error: 'Invoice not found.' });
+    return;
+  }
+
+  const currentPaid = Number(inv.paid_amount || 0);
+  const netAmount = Math.max(0, inv.amount - Number(inv.scholarship_deduction || 0));
+  const newPaid = currentPaid + payVal;
+  const newStatus = newPaid >= netAmount ? 'Paid' : 'Pending';
+
+  db.prepare(`
+    UPDATE fee_invoices
+    SET paid_amount = ?, status = ?, paid_date = CASE WHEN ? = 'Paid' THEN date('now') ELSE paid_date END
+    WHERE id = ?
+  `).run(newPaid, newStatus, newStatus, invoiceId);
+
+  const installments = db.prepare('SELECT * FROM fee_installments WHERE invoice_id = ? AND school_id = ? ORDER BY installment_number ASC').all(invoiceId, schoolId) as any[];
+  if (installments.length > 0) {
+    let remainingPool = newPaid;
+    for (const inst of installments) {
+      let instPaid = 0;
+      let instStatus = 'Pending';
+      let paidAt: string | null = null;
+      if (remainingPool >= inst.amount) {
+        instPaid = inst.amount;
+        instStatus = 'Paid';
+        paidAt = new Date().toISOString();
+        remainingPool -= inst.amount;
+      } else if (remainingPool > 0) {
+        instPaid = remainingPool;
+        instStatus = 'Pending';
+        remainingPool = 0;
+      }
+      db.prepare('UPDATE fee_installments SET amount_paid = ?, status = ?, paid_at = ? WHERE id = ?').run(instPaid, instStatus, paidAt, inst.id);
+    }
+  }
+
+  writeAuditLog(schoolId, req.auth!, 'fees_financial', 'RECORD_PARTIAL_PAYMENT', 'FeeInvoice', invoiceId, `Recorded payment of GHS ${payVal.toFixed(2)} (${payment_method})`);
+  const updatedInvoice = db.prepare('SELECT * FROM fee_invoices WHERE id = ?').get(invoiceId);
+  res.json(updatedInvoice);
+});
+
+app.get('/api/fee-installments', requireAuth, requirePermission('fees_financial', 'view'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const status = String(req.query.status || '').trim();
+  let sql = `
+    SELECT fi.*, inv.invoice_number, inv.student_id,
+           (s.first_name || ' ' || s.last_name) AS student_name, s.student_code
+    FROM fee_installments fi
+    JOIN fee_invoices inv ON fi.invoice_id = inv.id
+    JOIN students s ON inv.student_id = s.id
+    WHERE fi.school_id = ?
+  `;
+  const params: any[] = [schoolId];
+  if (status && status !== 'All') {
+    sql += ' AND fi.status = ?';
+    params.push(status);
+  }
+  sql += ' ORDER BY fi.due_date ASC, fi.id DESC LIMIT 300';
+  const list = db.prepare(sql).all(...params);
+  res.json(list);
+});
+
+// =========================================================================
+// CAMPUS COMMUNITY BOARD & LOST & FOUND HUB
+// =========================================================================
+
+app.get('/api/community-board', requireAuth, (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const category = String(req.query.category || '').trim();
+  const status = String(req.query.status || '').trim();
+  const q = String(req.query.q || '').trim().toLowerCase();
+
+  let sql = 'SELECT * FROM community_board_posts WHERE school_id = ?';
+  const params: any[] = [schoolId];
+
+  if (category && category !== 'All') {
+    sql += ' AND category = ?';
+    params.push(category);
+  }
+  if (status && status !== 'All') {
+    sql += ' AND status = ?';
+    params.push(status);
+  }
+  if (q) {
+    sql += ' AND (LOWER(title) LIKE ? OR LOWER(description) LIKE ? OR LOWER(author_name) LIKE ? OR LOWER(lost_found_item) LIKE ?)';
+    const term = `%${q}%`;
+    params.push(term, term, term, term);
+  }
+  sql += ' ORDER BY id DESC LIMIT 200';
+  const posts = db.prepare(sql).all(...params);
+  res.json(posts);
+});
+
+app.post('/api/community-board', requireAuth, (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const auth = req.auth!;
+  const {
+    category = 'announcement',
+    title,
+    description,
+    author_name,
+    author_role,
+    author_contact = '',
+    event_date = '',
+    event_location = '',
+    lost_found_status = '',
+    lost_found_item = '',
+    location_found = '',
+    photo_url = '',
+  } = req.body;
+
+  if (!title || !description) {
+    res.status(400).json({ error: 'Title and description are required.' });
+    return;
+  }
+
+  const postAuthor = author_name || auth.fullName || 'Campus Member';
+  const postRole = author_role || auth.role || 'student';
+
+  const info = db.prepare(`
+    INSERT INTO community_board_posts (
+      school_id, category, title, description, author_name, author_role, author_contact,
+      event_date, event_location, lost_found_status, lost_found_item, location_found,
+      photo_url, status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved')
+  `).run(
+    schoolId,
+    category,
+    title,
+    description,
+    postAuthor,
+    postRole,
+    author_contact,
+    event_date,
+    event_location,
+    lost_found_status,
+    lost_found_item,
+    location_found,
+    photo_url
+  );
+
+  const post = db.prepare('SELECT * FROM community_board_posts WHERE id = ?').get(info.lastInsertRowid);
+  writeAuditLog(schoolId, auth, 'communication', 'CREATE_COMMUNITY_POST', 'CommunityBoardPost', Number(info.lastInsertRowid), `Created community post: ${title}`);
+  res.status(201).json(post);
+});
+
+app.patch('/api/community-board/:id/status', requireAuth, (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const id = Number(req.params.id);
+  const { status, lost_found_status } = req.body;
+
+  const existing = db.prepare('SELECT * FROM community_board_posts WHERE id = ? AND school_id = ?').get(id, schoolId) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Post not found.' });
+    return;
+  }
+
+  const newStatus = status || existing.status;
+  const newLfStatus = lost_found_status !== undefined ? lost_found_status : existing.lost_found_status;
+
+  db.prepare(`
+    UPDATE community_board_posts
+    SET status = ?, lost_found_status = ?, moderated_by = ?
+    WHERE id = ? AND school_id = ?
+  `).run(newStatus, newLfStatus, req.auth!.fullName, id, schoolId);
+
+  const updated = db.prepare('SELECT * FROM community_board_posts WHERE id = ?').get(id);
+  writeAuditLog(schoolId, req.auth!, 'communication', 'UPDATE_COMMUNITY_POST', 'CommunityBoardPost', id, `Updated status to ${newStatus}/${newLfStatus}`);
+  res.json(updated);
+});
+
+app.delete('/api/community-board/:id', requireAuth, (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const id = Number(req.params.id);
+  db.prepare('DELETE FROM community_board_posts WHERE id = ? AND school_id = ?').run(id, schoolId);
+  writeAuditLog(schoolId, req.auth!, 'communication', 'DELETE_COMMUNITY_POST', 'CommunityBoardPost', id, `Deleted post #${id}`);
+  res.json({ deleted: true });
+});
+
 app.get('/api/expenses', requireAuth, requirePermission('expenses_accounting', 'view'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const category = String(req.query.category || '').trim();
+  const fromDate = String(req.query.from || '').trim();
+  const toDate = String(req.query.to || '').trim();
+  const pg = parsePaginationQuery(req.query as Record<string, unknown>, 25);
+
+  let whereSql = ' WHERE school_id = ? AND is_archived = 0';
+  const params: Array<string | number> = [schoolId];
+  if (category && category !== 'All') {
+    whereSql += ' AND category = ?';
+    params.push(category);
+  }
+  if (fromDate) {
+    whereSql += ' AND expense_date >= ?';
+    params.push(fromDate);
+  }
+  if (toDate) {
+    whereSql += ' AND expense_date <= ?';
+    params.push(toDate);
+  }
+  if (q) {
+    whereSql += ` AND (LOWER(voucher_no) LIKE ? OR LOWER(description) LIKE ? OR LOWER(COALESCE(paid_to, '')) LIKE ? OR LOWER(category) LIKE ?)`;
+    params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+  }
+
+  if (!pg.isPaginated) {
+    res.json(
+      db.prepare(`SELECT * FROM expenses${whereSql} ORDER BY expense_date DESC, id DESC`).all(...params)
+    );
+    return;
+  }
+
+  const agg = db
+    .prepare(`SELECT COUNT(*) as total, COALESCE(SUM(amount), 0) as totalAmount FROM expenses${whereSql}`)
+    .get(...params) as { total: number; totalAmount: number };
+
+  const items = db
+    .prepare(`SELECT * FROM expenses${whereSql} ORDER BY expense_date DESC, id DESC LIMIT ? OFFSET ?`)
+    .all(...params, pg.limit, pg.offset);
+
   res.json(
-    db.prepare('SELECT * FROM expenses WHERE school_id = ? AND is_archived = 0 ORDER BY expense_date DESC, id DESC').all(req.auth!.schoolId)
+    buildPaginatedResult(items, Number(agg.total || 0), pg, {
+      totalAmount: Number(agg.totalAmount || 0),
+    })
   );
 });
 
@@ -9116,6 +10478,32 @@ app.post('/api/expenses', requireAuth, requirePermission('expenses_accounting', 
     .run(schoolId, voucher_no, String(category), String(description).trim(), Number(amount), String(expense_date), String(paid_to || '').trim());
   writeAuditLog(schoolId, req.auth!, 'expenses_accounting', 'CREATE', 'Expense', Number(info.lastInsertRowid), `Logged expense ${voucher_no} (${amount})`);
   res.status(201).json(db.prepare('SELECT * FROM expenses WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.put('/api/expenses/:id', requireAuth, requirePermission('expenses_accounting', 'edit'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM expenses WHERE id = ? AND school_id = ? AND is_archived = 0').get(id, schoolId) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Expense voucher not found.' });
+    return;
+  }
+  const { category, description, amount, expense_date, paid_to } = req.body;
+  db.prepare(
+    `UPDATE expenses
+     SET category = ?, description = ?, amount = ?, expense_date = ?, paid_to = ?
+     WHERE id = ? AND school_id = ?`
+  ).run(
+    String(category ?? existing.category),
+    String(description ?? existing.description).trim(),
+    amount !== undefined ? Number(amount) : Number(existing.amount),
+    String(expense_date ?? existing.expense_date),
+    String(paid_to ?? existing.paid_to).trim(),
+    id,
+    schoolId
+  );
+  writeAuditLog(schoolId, req.auth!, 'expenses_accounting', 'UPDATE', 'Expense', id, `Updated expense voucher ${existing.voucher_no}`);
+  res.json(db.prepare('SELECT * FROM expenses WHERE id = ?').get(id));
 });
 
 app.delete('/api/expenses/:id', requireAuth, requirePermission('expenses_accounting', 'delete'), (req: AuthedRequest, res) => {
@@ -10392,6 +11780,35 @@ app.post('/api/library/books', requireAuth, requirePermission('library', 'create
   res.status(201).json(db.prepare('SELECT * FROM library_books WHERE id = ?').get(info.lastInsertRowid));
 });
 
+app.put('/api/library/books/:id', requireAuth, requirePermission('library', 'edit'), (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM library_books WHERE id = ? AND school_id = ?').get(id, req.auth!.schoolId) as { total_copies: number; available_copies: number; isbn: string; title: string; author: string; category: string; shelf_location: string } | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Book not found.' });
+    return;
+  }
+  const { isbn, title, author, category, total_copies, shelf_location } = req.body;
+  const nextTotal = total_copies !== undefined ? Math.max(1, Number(total_copies)) : existing.total_copies;
+  const issuedCount = Math.max(0, existing.total_copies - existing.available_copies);
+  const nextAvail = Math.max(0, nextTotal - issuedCount);
+  db.prepare(
+    `UPDATE library_books
+     SET isbn = ?, title = ?, author = ?, category = ?, total_copies = ?, available_copies = ?, shelf_location = ?
+     WHERE id = ? AND school_id = ?`
+  ).run(
+    String(isbn ?? existing.isbn).trim(),
+    String(title ?? existing.title).trim(),
+    String(author ?? existing.author).trim(),
+    String(category ?? existing.category).trim(),
+    nextTotal,
+    nextAvail,
+    String(shelf_location ?? existing.shelf_location).trim(),
+    id,
+    req.auth!.schoolId
+  );
+  res.json(db.prepare('SELECT * FROM library_books WHERE id = ?').get(id));
+});
+
 app.delete('/api/library/books/:id', requireAuth, requirePermission('library', 'delete'), (req: AuthedRequest, res) => {
   db.prepare('DELETE FROM library_books WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
   res.json({ deleted: true });
@@ -10495,6 +11912,32 @@ app.post('/api/transport/routes', requireAuth, requirePermission('transport', 'c
   res.status(201).json(db.prepare('SELECT * FROM transport_routes WHERE id = ?').get(info.lastInsertRowid));
 });
 
+app.put('/api/transport/routes/:id', requireAuth, requirePermission('transport', 'edit'), (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM transport_routes WHERE id = ? AND school_id = ?').get(id, req.auth!.schoolId) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Transport route not found.' });
+    return;
+  }
+  const { route_name, vehicle_no, driver_name, driver_phone, stops, term_fee, capacity } = req.body;
+  db.prepare(
+    `UPDATE transport_routes
+     SET route_name = ?, vehicle_no = ?, driver_name = ?, driver_phone = ?, stops = ?, term_fee = ?, capacity = ?
+     WHERE id = ? AND school_id = ?`
+  ).run(
+    String(route_name ?? existing.route_name).trim(),
+    String(vehicle_no ?? existing.vehicle_no).trim().toUpperCase(),
+    String(driver_name ?? existing.driver_name).trim(),
+    String(driver_phone ?? existing.driver_phone).trim(),
+    String(stops ?? existing.stops).trim(),
+    term_fee !== undefined ? Number(term_fee) : Number(existing.term_fee),
+    capacity !== undefined ? Number(capacity) : Number(existing.capacity),
+    id,
+    req.auth!.schoolId
+  );
+  res.json(db.prepare('SELECT * FROM transport_routes WHERE id = ?').get(id));
+});
+
 app.delete('/api/transport/routes/:id', requireAuth, requirePermission('transport', 'delete'), (req: AuthedRequest, res) => {
   db.prepare('DELETE FROM transport_routes WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
   res.json({ deleted: true });
@@ -10575,6 +12018,36 @@ app.post('/api/hostel/rooms', requireAuth, requirePermission('hostel', 'create')
   res.status(201).json(db.prepare('SELECT * FROM hostel_rooms WHERE id = ?').get(info.lastInsertRowid));
 });
 
+app.put('/api/hostel/rooms/:id', requireAuth, requirePermission('hostel', 'edit'), (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM hostel_rooms WHERE id = ? AND school_id = ?').get(id, req.auth!.schoolId) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Dormitory room not found.' });
+    return;
+  }
+  const { hostel_name, room_no, gender_group, capacity, term_fee, warden_name } = req.body;
+  db.prepare(
+    `UPDATE hostel_rooms
+     SET hostel_name = ?, room_no = ?, gender_group = ?, capacity = ?, term_fee = ?, warden_name = ?
+     WHERE id = ? AND school_id = ?`
+  ).run(
+    String(hostel_name ?? existing.hostel_name).trim(),
+    String(room_no ?? existing.room_no).trim(),
+    String(gender_group ?? existing.gender_group),
+    capacity !== undefined ? Number(capacity) : Number(existing.capacity),
+    term_fee !== undefined ? Number(term_fee) : Number(existing.term_fee),
+    String(warden_name ?? existing.warden_name).trim(),
+    id,
+    req.auth!.schoolId
+  );
+  res.json(db.prepare('SELECT * FROM hostel_rooms WHERE id = ?').get(id));
+});
+
+app.delete('/api/hostel/rooms/:id', requireAuth, requirePermission('hostel', 'delete'), (req: AuthedRequest, res) => {
+  db.prepare('DELETE FROM hostel_rooms WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+  res.json({ deleted: true });
+});
+
 app.get('/api/hostel/allocations', requireAuth, requirePermission('hostel', 'view'), (req: AuthedRequest, res) => {
   const auth = req.auth!;
   let sql = `
@@ -10644,6 +12117,33 @@ app.post('/api/inventory', requireAuth, requirePermission('inventory', 'create')
       Number(unit_cost || 0)
     );
   res.status(201).json(db.prepare('SELECT * FROM inventory_items WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.put('/api/inventory/:id', requireAuth, requirePermission('inventory', 'edit'), (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM inventory_items WHERE id = ? AND school_id = ?').get(id, req.auth!.schoolId) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Inventory item not found.' });
+    return;
+  }
+  const { item_code, name, category, quantity, unit, reorder_level, location, unit_cost } = req.body;
+  db.prepare(
+    `UPDATE inventory_items
+     SET item_code = ?, name = ?, category = ?, quantity = ?, unit = ?, reorder_level = ?, location = ?, unit_cost = ?
+     WHERE id = ? AND school_id = ?`
+  ).run(
+    String(item_code ?? existing.item_code).trim().toUpperCase(),
+    String(name ?? existing.name).trim(),
+    String(category ?? existing.category).trim(),
+    quantity !== undefined ? Math.max(0, Number(quantity)) : Number(existing.quantity),
+    String(unit ?? existing.unit).trim(),
+    reorder_level !== undefined ? Math.max(0, Number(reorder_level)) : Number(existing.reorder_level),
+    String(location ?? existing.location).trim(),
+    unit_cost !== undefined ? Number(unit_cost) : Number(existing.unit_cost),
+    id,
+    req.auth!.schoolId
+  );
+  res.json(db.prepare('SELECT * FROM inventory_items WHERE id = ?').get(id));
 });
 
 app.patch('/api/inventory/:id', requireAuth, requirePermission('inventory', 'edit'), (req: AuthedRequest, res) => {
@@ -10742,6 +12242,33 @@ app.post(
 
     writeAuditLog(auth.schoolId, auth, 'communication_announcements', 'PUBLISH', 'Announcement', Number(info.lastInsertRowid), `Published notice: ${title}`);
     res.status(201).json(db.prepare('SELECT * FROM announcements WHERE id = ?').get(info.lastInsertRowid));
+  }
+);
+
+app.put(
+  '/api/announcements/:id',
+  requireAuth,
+  requirePermission('communication_announcements', 'edit'),
+  (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM announcements WHERE id = ? AND school_id = ?').get(id, req.auth!.schoolId) as Record<string, unknown> | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Announcement not found.' });
+      return;
+    }
+    const { title, audience, channel, body } = req.body;
+    db.prepare(
+      `UPDATE announcements SET title = ?, audience = ?, channel = ?, body = ? WHERE id = ? AND school_id = ?`
+    ).run(
+      String(title ?? existing.title).trim(),
+      String(audience ?? existing.audience),
+      String(channel ?? existing.channel),
+      String(body ?? existing.body).trim(),
+      id,
+      req.auth!.schoolId
+    );
+    writeAuditLog(req.auth!.schoolId, req.auth!, 'communication_announcements', 'UPDATE', 'Announcement', id, `Updated notice: ${title ?? existing.title}`);
+    res.json(db.prepare('SELECT * FROM announcements WHERE id = ?').get(id));
   }
 );
 
@@ -14501,19 +16028,36 @@ app.delete('/api/school/users/:id', requireAuth, requirePermission('school_setti
 // Audit Logs (immutable review)
 app.get('/api/audit-logs', requireAuth, requirePermission('school_settings', 'view'), (req: AuthedRequest, res) => {
   const moduleFilter = String(req.query.module_key || '').trim();
+  const actionFilter = String(req.query.action || '').trim();
   const q = String(req.query.q || '').trim().toLowerCase();
-  let sql = 'SELECT * FROM audit_logs WHERE school_id = ?';
+  const pg = parsePaginationQuery(req.query as Record<string, unknown>, 25);
+
+  let whereSql = ' WHERE school_id = ?';
   const params: Array<string | number> = [req.auth!.schoolId];
   if (moduleFilter && moduleFilter !== 'All') {
-    sql += ' AND module_key = ?';
+    whereSql += ' AND module_key = ?';
     params.push(moduleFilter);
   }
-  if (q) {
-    sql += ' AND (LOWER(actor_name) LIKE ? OR LOWER(action) LIKE ? OR LOWER(summary) LIKE ?)';
-    params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+  if (actionFilter && actionFilter !== 'All') {
+    whereSql += ' AND action = ?';
+    params.push(actionFilter);
   }
-  sql += ' ORDER BY id DESC LIMIT 200';
-  res.json(db.prepare(sql).all(...params));
+  if (q) {
+    whereSql += ' AND (LOWER(actor_name) LIKE ? OR LOWER(action) LIKE ? OR LOWER(summary) LIKE ? OR LOWER(module_key) LIKE ?)';
+    params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+  }
+
+  if (!pg.isPaginated) {
+    res.json(db.prepare(`SELECT * FROM audit_logs${whereSql} ORDER BY id DESC LIMIT 200`).all(...params));
+    return;
+  }
+
+  const total = (db.prepare(`SELECT COUNT(*) as c FROM audit_logs${whereSql}`).get(...params) as { c: number }).c;
+  const items = db
+    .prepare(`SELECT * FROM audit_logs${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`)
+    .all(...params, pg.limit, pg.offset);
+
+  res.json(buildPaginatedResult(items, total, pg));
 });
 
 // Clean Normalized Key Reader for Universal Bulk Data Import
@@ -15253,6 +16797,291 @@ JSON Schema:
   }
 );
 
+// AI VISION-POWERED HOMEWORK & QUIZ QUESTION EXTRACTOR
+// Extracts structured MCQ, True/False, Short Answer & Theory questions from PDFs, scanned worksheets, or text files
+// via Gemini Vision (gemini-4-hydrogen) and automatically matches Answer Keys when included in the document.
+app.post(
+  '/api/homework/vision-extract',
+  requireAuth,
+  requirePermission('homework_assignments', 'create'),
+  async (req: AuthedRequest, res) => {
+    try {
+      const auth = req.auth!;
+      if (isStudentOrParent(auth)) {
+        res.status(403).json({ error: 'Only teaching and academic staff may import quiz questions.' });
+        return;
+      }
+
+      const {
+        fileData,
+        textContent,
+        mimeType,
+        fileName,
+        startQuestion,
+        endQuestion,
+        assessmentType,
+      } = (req.body || {}) as {
+        fileData?: string;
+        textContent?: string;
+        mimeType?: string;
+        fileName?: string;
+        startQuestion?: number;
+        endQuestion?: number;
+        assessmentType?: string;
+      };
+
+      const safeFileName = path
+        .basename(String(fileName || 'questions_document'))
+        .replace(/[^a-zA-Z0-9._-]/g, '_')
+        .slice(0, 120);
+
+      const detectedMime = String(
+        mimeType ||
+          (fileData?.startsWith('data:application/pdf')
+            ? 'application/pdf'
+            : fileData?.startsWith('data:image/png')
+            ? 'image/png'
+            : fileData?.startsWith('data:image/jpeg')
+            ? 'image/jpeg'
+            : textContent
+            ? 'text/plain'
+            : '')
+      ).toLowerCase();
+
+      const parts: Array<
+        | { inlineData: { data: string; mimeType: string } }
+        | { text: string }
+      > = [];
+
+      if (['application/pdf', 'image/png', 'image/jpeg'].includes(detectedMime)) {
+        if (!fileData) {
+          res.status(400).json({ error: 'No binary document payload provided.' });
+          return;
+        }
+        const rawBase64 = fileData.includes('base64,') ? fileData.split('base64,').pop() || '' : fileData;
+        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(rawBase64) || rawBase64.length % 4 !== 0) {
+          res.status(400).json({ error: 'Uploaded document data is not valid base64.' });
+          return;
+        }
+        const documentBytes = Buffer.from(rawBase64, 'base64');
+        if (documentBytes.length === 0 || documentBytes.length > 20 * 1024 * 1024) {
+          res.status(413).json({ error: 'Document must be non-empty and no larger than 20 MB.' });
+          return;
+        }
+        const validSignature =
+          detectedMime === 'application/pdf'
+            ? documentBytes.subarray(0, 5).toString('ascii') === '%PDF-'
+            : detectedMime === 'image/png'
+            ? documentBytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+            : documentBytes[0] === 0xff && documentBytes[1] === 0xd8 && documentBytes[2] === 0xff;
+        if (!validSignature) {
+          res.status(415).json({ error: 'Document content does not match its declared PDF or image file type.' });
+          return;
+        }
+        parts.push({
+          inlineData: {
+            data: documentBytes.toString('base64'),
+            mimeType: detectedMime,
+          },
+        });
+      } else if (detectedMime.startsWith('text/') || typeof textContent === 'string') {
+        const rawText = String(
+          textContent ??
+            (fileData
+              ? Buffer.from(
+                  fileData.includes('base64,') ? fileData.split('base64,').pop() || '' : fileData,
+                  'base64'
+                ).toString('utf8')
+              : '')
+        ).trim();
+        if (!rawText) {
+          res.status(400).json({ error: 'Uploaded text file is empty.' });
+          return;
+        }
+        parts.push({ text: `DOCUMENT CONTENT (${safeFileName}):\n${rawText.slice(0, 120000)}` });
+      } else {
+        res.status(415).json({ error: 'Supported formats: PDF, PNG, JPEG, TXT, or CSV question sheets.' });
+        return;
+      }
+
+      const rangeStart = Number.isFinite(Number(startQuestion)) && Number(startQuestion) > 0 ? Math.floor(Number(startQuestion)) : null;
+      const rangeEnd = Number.isFinite(Number(endQuestion)) && Number(endQuestion) > 0 ? Math.floor(Number(endQuestion)) : null;
+      const effectiveStart = rangeStart ?? 1;
+      const effectiveEnd = rangeEnd && rangeEnd >= effectiveStart ? Math.min(rangeEnd, effectiveStart + 44) : effectiveStart + 29;
+
+      const school = db
+        .prepare('SELECT name, current_term, academic_year FROM schools WHERE id = ?')
+        .get(auth.schoolId) as { name?: string; current_term?: string; academic_year?: string } | undefined;
+
+      const extractionPrompt = `You are an expert curriculum assessment parser for "${school?.name || 'School'}" (${school?.academic_year || '2025/2026'}, ${school?.current_term || 'Term 2'}).
+Carefully read this entire uploaded document (${safeFileName}, target assessment category: ${assessmentType || 'Quiz / Exercise'}).
+
+YOUR TASK:
+1. Detect the overall document title, subject, general instructions, and the total count of numbered questions in the entire document (e.g., 100 if questions 1..100 exist).
+2. Extract questions numbered ${effectiveStart} through ${effectiveEnd} (or all questions present if the document has fewer than ${effectiveStart}..${effectiveEnd}; never exceed 45 questions in one batch so every question is complete and untruncated).
+3. If the document has an ANSWER KEY / SOLUTIONS / MARKING SCHEME section (often on later pages), match each extracted question's exact answer into "correct_answer" and/or "model_answer".
+4. Format mathematical notation cleanly in readable UTF-8 plain text (NOT raw LaTeX backslashes):
+   - Fractions: write "3/5", "12/18", "4/5 ÷ 2/3", "7/20"
+   - Roots & powers: write "√11", "√16", "6m²"
+   - Operators & currency: write "−", "×", "÷", "π", "GH¢200"
+   - Preserve subparts cleanly on new lines, e.g.:
+     "Classify each of the following numbers...\n(a) 7\n(b) 0\n(c) -9"
+5. Choose the right question type accurately:
+   - "mcq": ONLY when the question explicitly presents multiple-choice options (A, B, C, D). Include the clean options array and set "correct_answer" to the exact matching option string.
+   - "true_false": When the question asks True/False or Yes/No; options = ["True", "False"].
+   - "short_answer": Single concise numeric, algebraic, fraction, or 1-line expression answer (no A/B/C/D options; options = []). Put the exact answer in "correct_answer" and any brief steps in "model_answer".
+   - "theory": Multi-part questions ((a), (b), (c)...), explanations, word problems requiring working steps, or extended responses (options = []). Put the summary answer in "correct_answer" and the full subpart marking scheme in "model_answer".
+6. Suggest sensible points (typically 2 to 10 points depending on number of subparts/complexity).`;
+
+      parts.push({ text: extractionPrompt });
+
+      const ai = getGeminiClient();
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: [{ role: 'user', parts }],
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING, description: 'Clean assessment title detected from document' },
+              instructions: { type: Type.STRING, description: 'General student instructions from document' },
+              totalDetectedInDocument: { type: Type.INTEGER, description: 'Total numbered questions detected in full document' },
+              summary: { type: Type.STRING, description: 'Concise 1-sentence summary of extracted batch and answer key matching' },
+              questions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    number: { type: Type.STRING, description: 'Original question number from the document, e.g. 1, 2, 26' },
+                    type: { type: Type.STRING, description: 'Must be one of: mcq, true_false, short_answer, theory' },
+                    prompt: { type: Type.STRING, description: 'Complete readable question text including any subparts (a), (b), (c)' },
+                    options: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                      description: 'Choice options if mcq or true_false; empty array otherwise',
+                    },
+                    correct_answer: { type: Type.STRING, description: 'Exact answer from Answer Key or concise correct response' },
+                    model_answer: { type: Type.STRING, description: 'Detailed solution steps or marking scheme from Answer Key' },
+                    points: { type: Type.INTEGER, description: 'Point weight (1-50)' },
+                  },
+                  required: ['number', 'type', 'prompt', 'options', 'correct_answer', 'model_answer', 'points'],
+                },
+              },
+            },
+            required: ['title', 'instructions', 'totalDetectedInDocument', 'summary', 'questions'],
+          },
+        },
+      });
+
+      const textOutput = (response.text || '').trim();
+      const cleaned = textOutput.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(cleaned);
+      } catch {
+        res.status(502).json({
+          error: 'AI Vision could not format the extracted questions cleanly. Try importing a smaller question range (e.g. 1–25).',
+        });
+        return;
+      }
+
+      const rawQuestions = Array.isArray(parsed.questions) ? parsed.questions : [];
+      const allowedTypes = new Set(['mcq', 'true_false', 'short_answer', 'theory']);
+      const normalizedQuestions = rawQuestions
+        .map((q: any, idx: number) => {
+          const rawType = String(q?.type || 'short_answer').toLowerCase().trim();
+          const type = allowedTypes.has(rawType) ? rawType : 'short_answer';
+          const promptText = String(q?.prompt || '').trim();
+          if (!promptText) return null;
+          const opts = Array.isArray(q?.options)
+            ? q.options.map((o: unknown) => String(o || '').trim()).filter(Boolean).slice(0, 8)
+            : [];
+          const normalizedOpts =
+            type === 'true_false'
+              ? ['True', 'False']
+              : type === 'mcq'
+              ? opts.length >= 2
+                ? opts
+                : ['Option A', 'Option B', 'Option C', 'Option D']
+              : [];
+          const pts = Math.max(1, Math.min(50, Math.round(Number(q?.points) || (type === 'theory' ? 5 : 2))));
+          const qNum = String(q?.number || idx + effectiveStart).trim();
+          return {
+            id: `q_ai_${Date.now()}_${idx + 1}`,
+            number: qNum,
+            type,
+            prompt: promptText,
+            options: normalizedOpts,
+            correct_answer: String(q?.correct_answer || (normalizedOpts[0] || '')).trim(),
+            model_answer: String(q?.model_answer || '').trim(),
+            points: pts,
+            required: true,
+          };
+        })
+        .filter((q): q is NonNullable<typeof q> => q !== null);
+
+      if (normalizedQuestions.length === 0) {
+        res.status(422).json({
+          error: 'No questions were detected in the requested range. Check the question numbers or upload a clearer PDF/image.',
+        });
+        return;
+      }
+
+      const totalDetected = Math.max(
+        normalizedQuestions.length,
+        Number(parsed.totalDetectedInDocument) || normalizedQuestions.length
+      );
+
+      writeAuditLog(
+        auth.schoolId,
+        auth,
+        'homework_assignments',
+        'AI_HOMEWORK_EXTRACT',
+        'Homework',
+        0,
+        `AI Vision extracted ${normalizedQuestions.length} question(s) from "${safeFileName}" (range ${effectiveStart}-${effectiveEnd})`
+      );
+
+      res.json({
+        title: String(parsed.title || '').trim(),
+        instructions: String(parsed.instructions || '').trim(),
+        totalDetectedInDocument: totalDetected,
+        rangeStart: effectiveStart,
+        rangeEnd: effectiveEnd,
+        summary: String(
+          parsed.summary ||
+            `Extracted ${normalizedQuestions.length} questions (of ~${totalDetected} detected) with matched answer keys.`
+        ).trim(),
+        questions: normalizedQuestions,
+      });
+    } catch (err: any) {
+      console.error('[Homework AI Vision Extract Error]', err);
+      const msg = String(err?.message || '');
+      if (msg === 'GEMINI_API_KEY_MISSING') {
+        res.status(503).json({
+          error: 'Gemini AI API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets and retry.',
+        });
+        return;
+      }
+      if (msg.includes('403') || msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID')) {
+        res.status(502).json({
+          error: 'Gemini API key rejected. Please verify GEMINI_API_KEY in Settings > Secrets.',
+        });
+        return;
+      }
+      if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) {
+        res.status(429).json({
+          error: 'AI Vision rate limit reached. Wait a moment or import a smaller question range (e.g. 25 questions at a time).',
+        });
+        return;
+      }
+      res.status(500).json({ error: msg || 'Failed to extract questions from document with AI Vision.' });
+    }
+  }
+);
+
 // Scoped School Backup & Recovery Helpers
 function buildSchoolBackupSnapshot(schoolId: number) {
   const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId) as Record<string, unknown>;
@@ -15720,6 +17549,1288 @@ app.post('/api/public/license-inquiry', authLimiter, (req, res) => {
     status: 'Received',
     message: `Thank you, ${contactName}. Your ${edition} negotiation request (${ticket}) is logged — our licensing desk will contact you via ${channel} shortly.`,
   });
+});
+
+// =======================
+// CANTEEN & CAFETERIA, VISITOR SECURITY, CLUBS, GRADUATION CERTIFICATES, PARENTS DIRECTORY & DEPARTMENTS
+// =======================
+
+// Canteen & Cafeteria POS
+app.get('/api/canteen/items', requireAuth, (req: AuthedRequest, res) => {
+  res.json(
+    db
+      .prepare('SELECT * FROM canteen_items WHERE school_id = ? ORDER BY is_special DESC, meal_slot ASC, name ASC')
+      .all(req.auth!.schoolId)
+  );
+});
+
+app.post('/api/canteen/items', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Only school staff can manage canteen menu items.' });
+    return;
+  }
+  const {
+    item_code,
+    name,
+    category,
+    unit_price,
+    price,
+    available_qty,
+    daily_stock,
+    meal_slot,
+    dietary_tag,
+    allergens,
+    status,
+    is_available,
+    is_special,
+    special_note,
+  } = req.body;
+  if (!name) {
+    res.status(400).json({ error: 'Meal or item name is required.' });
+    return;
+  }
+  const resolvedQty = Math.max(0, Number(available_qty ?? daily_stock ?? 30));
+  const resolvedPrice = Math.max(0, Number(unit_price ?? price ?? 0));
+  const resolvedDietary = String(dietary_tag || allergens || 'Standard').trim();
+  const resolvedStatus =
+    status ||
+    (is_available === 0 || is_available === false ? 'Paused' : resolvedQty <= 0 ? 'Sold Out' : 'Available');
+  const resolvedSpecial = is_special === true || Number(is_special) === 1 ? 1 : 0;
+  const resolvedSpecialNote = String(special_note || '').trim().slice(0, 140);
+  const cnt = (db.prepare('SELECT COUNT(*) as c FROM canteen_items WHERE school_id = ?').get(req.auth!.schoolId) as { c: number }).c;
+  const info = db
+    .prepare(
+      `INSERT INTO canteen_items (school_id, item_code, name, category, unit_price, available_qty, meal_slot, dietary_tag, status, is_special, special_note)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      req.auth!.schoolId,
+      String(item_code || `CAN-${String(cnt + 1).padStart(2, '0')}`).trim().toUpperCase(),
+      String(name).trim(),
+      String(category || 'Hot Meal').trim(),
+      resolvedPrice,
+      resolvedQty,
+      String(meal_slot || 'Lunch').trim(),
+      resolvedDietary,
+      String(resolvedStatus).trim(),
+      resolvedSpecial,
+      resolvedSpecialNote
+    );
+  res.status(201).json(db.prepare('SELECT * FROM canteen_items WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.put('/api/canteen/items/:id', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Only school staff can edit canteen menu items.' });
+    return;
+  }
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM canteen_items WHERE id = ? AND school_id = ?').get(id, req.auth!.schoolId) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Canteen menu item not found.' });
+    return;
+  }
+  const {
+    item_code,
+    name,
+    category,
+    unit_price,
+    price,
+    available_qty,
+    daily_stock,
+    meal_slot,
+    dietary_tag,
+    allergens,
+    status,
+    is_available,
+    is_special,
+    special_note,
+  } = req.body;
+  const nextQty =
+    available_qty !== undefined
+      ? Math.max(0, Number(available_qty))
+      : daily_stock !== undefined
+      ? Math.max(0, Number(daily_stock))
+      : Number(existing.available_qty);
+  const nextPrice =
+    unit_price !== undefined
+      ? Math.max(0, Number(unit_price))
+      : price !== undefined
+      ? Math.max(0, Number(price))
+      : Number(existing.unit_price);
+  const nextDietary = dietary_tag ?? allergens ?? existing.dietary_tag;
+  const nextStatus =
+    status !== undefined
+      ? String(status).trim()
+      : is_available !== undefined
+      ? is_available
+        ? nextQty > 0
+          ? 'Available'
+          : 'Sold Out'
+        : 'Paused'
+      : nextQty > 0 && String(existing.status) === 'Sold Out'
+      ? 'Available'
+      : String(existing.status);
+  const nextSpecial =
+    is_special !== undefined
+      ? is_special === true || Number(is_special) === 1
+        ? 1
+        : 0
+      : Number(existing.is_special || 0);
+  const nextSpecialNote =
+    special_note !== undefined ? String(special_note || '').trim().slice(0, 140) : String(existing.special_note || '');
+  db.prepare(
+    `UPDATE canteen_items
+     SET item_code = ?, name = ?, category = ?, unit_price = ?, available_qty = ?, meal_slot = ?, dietary_tag = ?, status = ?, is_special = ?, special_note = ?, updated_at = datetime('now')
+     WHERE id = ? AND school_id = ?`
+  ).run(
+    String(item_code ?? existing.item_code).trim().toUpperCase(),
+    String(name ?? existing.name).trim(),
+    String(category ?? existing.category).trim(),
+    nextPrice,
+    nextQty,
+    String(meal_slot ?? existing.meal_slot).trim(),
+    String(nextDietary).trim(),
+    nextStatus,
+    nextSpecial,
+    nextSpecialNote,
+    id,
+    req.auth!.schoolId
+  );
+  res.json(db.prepare('SELECT * FROM canteen_items WHERE id = ?').get(id));
+});
+
+app.delete('/api/canteen/items/:id', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Only school staff can remove canteen menu items.' });
+    return;
+  }
+  db.prepare('DELETE FROM canteen_items WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+  res.json({ deleted: true });
+});
+
+app.get('/api/canteen/daily-performance', requireAuth, (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const rows = db
+    .prepare(
+      `SELECT id, quantity, total_amount, order_type, order_status, sold_at
+       FROM canteen_sales
+       WHERE school_id = ? AND date(sold_at) = date('now')
+       ORDER BY id ASC`
+    )
+    .all(schoolId) as Array<{
+    id: number;
+    quantity: number;
+    total_amount: number;
+    order_type: string;
+    order_status: string;
+    sold_at: string;
+  }>;
+
+  const bucketMap = new Map<
+    number,
+    {
+      hour: number;
+      label: string;
+      transactions: number;
+      portions: number;
+      revenue: number;
+      preorders: number;
+      counterSales: number;
+    }
+  >();
+
+  // Baseline school canteen hours (07:00 to 17:00) plus any active hours
+  for (let h = 7; h <= 17; h++) {
+    const label = `${String(h).padStart(2, '0')}:00`;
+    bucketMap.set(h, {
+      hour: h,
+      label,
+      transactions: 0,
+      portions: 0,
+      revenue: 0,
+      preorders: 0,
+      counterSales: 0,
+    });
+  }
+
+  let todayRevenue = 0;
+  let todayPortions = 0;
+  let todayPreorders = 0;
+
+  for (const r of rows) {
+    const dt = new Date((r.sold_at || '').replace(' ', 'T') + ((r.sold_at || '').includes('Z') ? '' : 'Z'));
+    const h = Number.isNaN(dt.getTime()) ? new Date().getHours() : dt.getHours();
+    if (!bucketMap.has(h)) {
+      bucketMap.set(h, {
+        hour: h,
+        label: `${String(h).padStart(2, '0')}:00`,
+        transactions: 0,
+        portions: 0,
+        revenue: 0,
+        preorders: 0,
+        counterSales: 0,
+      });
+    }
+    const bucket = bucketMap.get(h)!;
+    const amt = Number(r.total_amount || 0);
+    const qty = Number(r.quantity || 0);
+    const isPreorder = r.order_type === 'Pre-order';
+    bucket.transactions += 1;
+    bucket.portions += qty;
+    bucket.revenue = Math.round((bucket.revenue + amt) * 100) / 100;
+    if (isPreorder) {
+      bucket.preorders += 1;
+      todayPreorders += 1;
+    } else {
+      bucket.counterSales += 1;
+    }
+    todayRevenue = Math.round((todayRevenue + amt) * 100) / 100;
+    todayPortions += qty;
+  }
+
+  const series = Array.from(bucketMap.values()).sort((a, b) => a.hour - b.hour);
+  const peakBucket = series.reduce(
+    (best, cur) => (cur.transactions > best.transactions || cur.revenue > best.revenue ? cur : best),
+    series[0]
+  );
+
+  res.json({
+    date: new Date().toISOString().slice(0, 10),
+    todayRevenue,
+    todayTransactions: rows.length,
+    todayPortions,
+    todayPreorders,
+    peakHour: peakBucket && peakBucket.transactions > 0 ? peakBucket.label : '—',
+    series,
+  });
+});
+
+app.get('/api/canteen/sales', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const statusFilter = String(req.query.status || 'All').trim();
+  const orderTypeFilter = String(req.query.order_type || 'All').trim();
+  const pg = parsePaginationQuery(req.query as Record<string, unknown>, 20);
+
+  let baseWhere = ' WHERE school_id = ?';
+  const baseParams: Array<string | number> = [auth.schoolId];
+  if (isStudentOrParent(auth)) {
+    if (auth.linkedStudentIds.length > 0) {
+      baseWhere += ` AND student_id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+      baseParams.push(...auth.linkedStudentIds);
+    } else {
+      baseWhere += ' AND served_by = ?';
+      baseParams.push(auth.fullName);
+    }
+  }
+
+  let filteredWhere = baseWhere;
+  const filteredParams: Array<string | number> = [...baseParams];
+  if (statusFilter === 'Pending') {
+    filteredWhere += " AND order_status IN ('Pending', 'Preparing')";
+  } else if (statusFilter === 'Prepared') {
+    filteredWhere += " AND order_status IN ('Prepared', 'Ready for Pickup')";
+  } else if (statusFilter === 'Picked Up') {
+    filteredWhere += " AND (order_status IN ('Picked Up', 'Completed') OR order_status IS NULL)";
+  } else if (statusFilter && statusFilter !== 'All') {
+    filteredWhere += ' AND order_status = ?';
+    filteredParams.push(statusFilter);
+  }
+  if (orderTypeFilter && orderTypeFilter !== 'All') {
+    filteredWhere += " AND COALESCE(order_type, 'Counter POS') = ?";
+    filteredParams.push(orderTypeFilter);
+  }
+  if (q) {
+    filteredWhere += ` AND (
+      LOWER(item_name) LIKE ? OR
+      LOWER(COALESCE(buyer_label, '')) LIKE ? OR
+      LOWER(COALESCE(student_name, '')) LIKE ? OR
+      LOWER(COALESCE(student_code, '')) LIKE ? OR
+      LOWER(COALESCE(pickup_code, '')) LIKE ? OR
+      LOWER(COALESCE(pickup_time, '')) LIKE ? OR
+      LOWER(COALESCE(payment_method, '')) LIKE ?
+    )`;
+    filteredParams.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+  }
+
+  if (!pg.isPaginated) {
+    res.json(db.prepare(`SELECT * FROM canteen_sales${filteredWhere} ORDER BY id DESC LIMIT 200`).all(...filteredParams));
+    return;
+  }
+
+  const total = (db.prepare(`SELECT COUNT(*) as c FROM canteen_sales${filteredWhere}`).get(...filteredParams) as { c: number }).c;
+  const items = db
+    .prepare(`SELECT * FROM canteen_sales${filteredWhere} ORDER BY id DESC LIMIT ? OFFSET ?`)
+    .all(...filteredParams, pg.limit, pg.offset);
+
+  const agg = db
+    .prepare(
+      `SELECT
+         COUNT(*) as totalAll,
+         COALESCE(SUM(quantity), 0) as totalPortions,
+         COALESCE(SUM(CASE WHEN order_status IN ('Pending', 'Preparing', 'Prepared', 'Ready for Pickup') THEN 1 ELSE 0 END), 0) as activePreorders,
+         COALESCE(SUM(CASE WHEN substr(sold_at, 1, 10) = date('now') THEN total_amount ELSE 0 END), 0) as todayRevenue
+       FROM canteen_sales${baseWhere}`
+    )
+    .get(...baseParams) as {
+    totalAll: number;
+    totalPortions: number;
+    activePreorders: number;
+    todayRevenue: number;
+  };
+
+  res.json(
+    buildPaginatedResult(items, total, pg, {
+      totalAll: Number(agg.totalAll || 0),
+      totalPortions: Number(agg.totalPortions || 0),
+      activePreorders: Number(agg.activePreorders || 0),
+      todayRevenue: Number(agg.todayRevenue || 0),
+    })
+  );
+});
+
+app.post('/api/canteen/sales', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const studentPortalUser = isStudentOrParent(auth);
+  const {
+    item_id,
+    quantity,
+    items: batchItems,
+    student_id,
+    buyer_label,
+    buyer_name,
+    payment_method,
+    order_type,
+    pickup_time,
+    pickup_notes,
+  } = req.body;
+
+  const requestedLines: Array<{ item_id: number; quantity: number }> = Array.isArray(batchItems) && batchItems.length > 0
+    ? batchItems.map((l: { item_id: number; quantity: number }) => ({
+        item_id: Number(l.item_id),
+        quantity: Math.max(1, Math.floor(Number(l.quantity || 1))),
+      }))
+    : item_id
+    ? [{ item_id: Number(item_id), quantity: Math.max(1, Math.floor(Number(quantity || 1))) }]
+    : [];
+
+  if (requestedLines.length === 0) {
+    res.status(400).json({ error: 'Select at least one menu item and quantity.' });
+    return;
+  }
+
+  const resolvedOrderType =
+    order_type === 'Pre-order' || studentPortalUser || Boolean(String(pickup_time || '').trim())
+      ? 'Pre-order'
+      : 'Counter POS';
+  const resolvedPickupTime =
+    resolvedOrderType === 'Pre-order'
+      ? String(pickup_time || '').trim() || '12:30 PM · Lunch Window'
+      : '';
+  const resolvedPickupNotes = String(pickup_notes || '').trim().slice(0, 200);
+  const pickupCode =
+    resolvedOrderType === 'Pre-order'
+      ? `PK-${Math.floor(1000 + Math.random() * 9000)}`
+      : '';
+
+  let resolvedStudentId: number | null = student_id ? Number(student_id) : null;
+  if (studentPortalUser) {
+    if (resolvedStudentId && !auth.linkedStudentIds.includes(resolvedStudentId)) {
+      resolvedStudentId = auth.linkedStudentIds[0] || null;
+    } else if (!resolvedStudentId) {
+      resolvedStudentId = auth.linkedStudentIds[0] || null;
+    }
+  }
+
+  let studentName = '';
+  let studentCode = '';
+  if (resolvedStudentId) {
+    const st = db
+      .prepare('SELECT first_name, last_name, student_code FROM students WHERE id = ? AND school_id = ?')
+      .get(resolvedStudentId, auth.schoolId) as
+      | { first_name: string; last_name: string; student_code: string }
+      | undefined;
+    if (st) {
+      studentName = `${st.first_name} ${st.last_name}`;
+      studentCode = st.student_code || '';
+    }
+  }
+
+  const resolvedBuyer = studentPortalUser
+    ? studentName || auth.fullName
+    : String(buyer_label || buyer_name || studentName || 'Walk-in').trim();
+  const orderStatus = resolvedOrderType === 'Pre-order' ? 'Preparing' : 'Completed';
+  const method = String(payment_method || (studentPortalUser ? 'Mobile Money' : 'Cash')).trim();
+
+  try {
+    const insertedSales = db.transaction(() => {
+      const createdRows: Array<Record<string, unknown>> = [];
+      for (const line of requestedLines) {
+        const item = db
+          .prepare('SELECT * FROM canteen_items WHERE id = ? AND school_id = ?')
+          .get(line.item_id, auth.schoolId) as
+          | { id: number; name: string; unit_price: number; available_qty: number; status: string }
+          | undefined;
+        if (!item) {
+          throw new Error('Selected canteen menu item not found.');
+        }
+        if (item.status === 'Paused') {
+          throw new Error(`"${item.name}" is currently paused on the daily menu.`);
+        }
+        if (item.available_qty < line.quantity) {
+          throw new Error(`Insufficient stock for "${item.name}" (${item.available_qty} portion(s) remaining).`);
+        }
+
+        const stockBefore = Number(item.available_qty);
+        const stockAfter = Math.max(0, stockBefore - line.quantity);
+        const nextItemStatus = stockAfter <= 0 ? 'Sold Out' : 'Available';
+        const totalAmount = Math.round(item.unit_price * line.quantity * 100) / 100;
+        const inventoryNote = `-${line.quantity} portion${line.quantity > 1 ? 's' : ''} (${stockBefore} → ${stockAfter} left)`;
+
+        db.prepare(
+          `UPDATE canteen_items SET available_qty = ?, status = ?, updated_at = datetime('now') WHERE id = ? AND school_id = ?`
+        ).run(stockAfter, nextItemStatus, item.id, auth.schoolId);
+
+        const info = db
+          .prepare(
+            `INSERT INTO canteen_sales (
+               school_id, item_id, item_name, student_id, student_name, student_code,
+               buyer_label, quantity, unit_price, total_amount, payment_method,
+               stock_before, stock_after, inventory_note, served_by, order_status,
+               order_type, pickup_time, pickup_code, pickup_notes
+             )
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            auth.schoolId,
+            item.id,
+            item.name,
+            resolvedStudentId,
+            studentName,
+            studentCode,
+            resolvedBuyer,
+            line.quantity,
+            item.unit_price,
+            totalAmount,
+            method,
+            stockBefore,
+            stockAfter,
+            inventoryNote,
+            auth.fullName,
+            orderStatus,
+            resolvedOrderType,
+            resolvedPickupTime,
+            pickupCode,
+            resolvedPickupNotes
+          );
+        const row = db.prepare('SELECT * FROM canteen_sales WHERE id = ?').get(info.lastInsertRowid) as Record<string, unknown>;
+        createdRows.push(row);
+      }
+      return createdRows;
+    })();
+
+    res.status(201).json(Array.isArray(batchItems) ? { orders: insertedSales, pickup_code: pickupCode, pickup_time: resolvedPickupTime } : insertedSales[0]);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to complete canteen order.' });
+  }
+});
+
+app.patch('/api/canteen/sales/:id/status', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Only canteen or school staff can update order status.' });
+    return;
+  }
+  const id = Number(req.params.id);
+  const nextStatus = String(req.body?.order_status || 'Completed').trim();
+  const allowedStatuses = ['Pending', 'Preparing', 'Prepared', 'Ready for Pickup', 'Picked Up', 'Completed'];
+  if (!allowedStatuses.includes(nextStatus)) {
+    res.status(400).json({ error: 'Invalid order status.' });
+    return;
+  }
+  const existing = db.prepare('SELECT id FROM canteen_sales WHERE id = ? AND school_id = ?').get(id, req.auth!.schoolId);
+  if (!existing) {
+    res.status(404).json({ error: 'Canteen transaction not found.' });
+    return;
+  }
+  db.prepare('UPDATE canteen_sales SET order_status = ? WHERE id = ? AND school_id = ?').run(nextStatus, id, req.auth!.schoolId);
+  res.json(db.prepare('SELECT * FROM canteen_sales WHERE id = ?').get(id));
+});
+
+app.delete('/api/canteen/sales/:id', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const id = Number(req.params.id);
+  const sale = db
+    .prepare('SELECT id, item_id, quantity, student_id, served_by, order_status FROM canteen_sales WHERE id = ? AND school_id = ?')
+    .get(id, auth.schoolId) as
+    | { id: number; item_id: number | null; quantity: number; student_id: number | null; served_by: string; order_status: string }
+    | undefined;
+  if (!sale) {
+    res.status(404).json({ error: 'Canteen sale not found.' });
+    return;
+  }
+  if (isStudentOrParent(auth)) {
+    const ownsSale =
+      (sale.student_id && auth.linkedStudentIds.includes(sale.student_id)) ||
+      sale.served_by === auth.fullName;
+    const isPending = sale.order_status === 'Preparing' || sale.order_status === 'Pending';
+    if (!ownsSale || !isPending) {
+      res.status(403).json({ error: 'Students can only cancel their own pre-orders while Pending / Preparing.' });
+      return;
+    }
+  }
+  db.transaction(() => {
+    if (sale.item_id) {
+      db.prepare(
+        `UPDATE canteen_items
+         SET available_qty = available_qty + ?,
+             status = CASE WHEN status = 'Sold Out' THEN 'Available' ELSE status END,
+             updated_at = datetime('now')
+         WHERE id = ? AND school_id = ?`
+      ).run(Math.max(0, Number(sale.quantity || 0)), sale.item_id, auth.schoolId);
+    }
+    db.prepare('DELETE FROM canteen_sales WHERE id = ? AND school_id = ?').run(id, auth.schoolId);
+  })();
+  res.json({ deleted: true, stock_restored: Boolean(sale.item_id) });
+});
+
+// Visitor Pass & Security Officer Gate Log
+app.get('/api/security/visitors', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Security gate logs are restricted to authorized campus personnel.' });
+    return;
+  }
+  const schoolId = req.auth!.schoolId;
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const statusFilter = String(req.query.status || 'All').trim();
+  const pg = parsePaginationQuery(req.query as Record<string, unknown>, 25);
+
+  const baseWhere = ' WHERE school_id = ?';
+  let filteredWhere = baseWhere;
+  const params: Array<string | number> = [schoolId];
+  if (statusFilter && statusFilter !== 'All') {
+    filteredWhere += ' AND status = ?';
+    params.push(statusFilter);
+  }
+  if (q) {
+    filteredWhere += ` AND (
+      LOWER(visitor_name) LIKE ? OR
+      LOWER(pass_code) LIKE ? OR
+      LOWER(COALESCE(visitor_phone, '')) LIKE ? OR
+      LOWER(COALESCE(host_name, '')) LIKE ? OR
+      LOWER(COALESCE(purpose, '')) LIKE ? OR
+      LOWER(COALESCE(id_number, '')) LIKE ?
+    )`;
+    params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+  }
+
+  if (!pg.isPaginated) {
+    res.json(db.prepare(`SELECT * FROM visitor_passes${filteredWhere} ORDER BY id DESC LIMIT 150`).all(...params));
+    return;
+  }
+
+  const total = (db.prepare(`SELECT COUNT(*) as c FROM visitor_passes${filteredWhere}`).get(...params) as { c: number }).c;
+  const items = db
+    .prepare(`SELECT * FROM visitor_passes${filteredWhere} ORDER BY id DESC LIMIT ? OFFSET ?`)
+    .all(...params, pg.limit, pg.offset);
+
+  const agg = db
+    .prepare(
+      `SELECT
+         COUNT(*) as totalCount,
+         COALESCE(SUM(CASE WHEN status = 'Checked In' THEN 1 ELSE 0 END), 0) as insideCount,
+         COALESCE(SUM(CASE WHEN status = 'Escorted' THEN 1 ELSE 0 END), 0) as escortedCount,
+         COALESCE(SUM(CASE WHEN status = 'Checked Out' THEN 1 ELSE 0 END), 0) as checkedOutCount
+       FROM visitor_passes${baseWhere}`
+    )
+    .get(schoolId) as { totalCount: number; insideCount: number; escortedCount: number; checkedOutCount: number };
+
+  res.json(
+    buildPaginatedResult(items, total, pg, {
+      totalCount: Number(agg.totalCount || 0),
+      insideCount: Number(agg.insideCount || 0),
+      escortedCount: Number(agg.escortedCount || 0),
+      checkedOutCount: Number(agg.checkedOutCount || 0),
+    })
+  );
+});
+
+app.post('/api/security/visitors', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Only security or front-desk staff can issue visitor gate passes.' });
+    return;
+  }
+  const { visitor_name, visitor_phone, id_type, id_number, organization, purpose, host_name, host_student_id, security_officer, vehicle_plate, notes } = req.body;
+  if (!visitor_name || !purpose) {
+    res.status(400).json({ error: 'Visitor name and purpose of visit are required.' });
+    return;
+  }
+  const cnt = (db.prepare('SELECT COUNT(*) as c FROM visitor_passes WHERE school_id = ?').get(req.auth!.schoolId) as { c: number }).c;
+  const passCode = `GATE-${new Date().getFullYear()}-${String(cnt + 1).padStart(3, '0')}`;
+  const info = db
+    .prepare(
+      `INSERT INTO visitor_passes (
+        school_id, pass_code, visitor_name, visitor_phone, id_type, id_number, organization,
+        purpose, host_name, host_student_id, security_officer, vehicle_plate, status, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Checked In', ?)`
+    )
+    .run(
+      req.auth!.schoolId,
+      passCode,
+      String(visitor_name).trim(),
+      String(visitor_phone || '').trim(),
+      String(id_type || 'Ghana Card').trim(),
+      String(id_number || '').trim(),
+      String(organization || '').trim(),
+      String(purpose).trim(),
+      String(host_name || '').trim(),
+      host_student_id ? Number(host_student_id) : null,
+      String(security_officer || req.auth!.fullName).trim(),
+      String(vehicle_plate || '').trim().toUpperCase(),
+      String(notes || '').trim()
+    );
+  res.status(201).json(db.prepare('SELECT * FROM visitor_passes WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.put('/api/security/visitors/:id', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Restricted to campus staff.' });
+    return;
+  }
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM visitor_passes WHERE id = ? AND school_id = ?').get(id, req.auth!.schoolId) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Visitor pass not found.' });
+    return;
+  }
+  const { visitor_name, visitor_phone, id_type, id_number, organization, purpose, host_name, security_officer, vehicle_plate, status, notes } = req.body;
+  const nextStatus = ['Checked In', 'Checked Out', 'Denied'].includes(String(status)) ? String(status) : String(existing.status);
+  const checkedOutAt = nextStatus === 'Checked Out' && !existing.checked_out_at ? new Date().toISOString() : existing.checked_out_at;
+  db.prepare(
+    `UPDATE visitor_passes
+     SET visitor_name = ?, visitor_phone = ?, id_type = ?, id_number = ?, organization = ?, purpose = ?,
+         host_name = ?, security_officer = ?, vehicle_plate = ?, status = ?, checked_out_at = ?, notes = ?
+     WHERE id = ? AND school_id = ?`
+  ).run(
+    String(visitor_name ?? existing.visitor_name).trim(),
+    String(visitor_phone ?? existing.visitor_phone).trim(),
+    String(id_type ?? existing.id_type).trim(),
+    String(id_number ?? existing.id_number).trim(),
+    String(organization ?? existing.organization).trim(),
+    String(purpose ?? existing.purpose).trim(),
+    String(host_name ?? existing.host_name).trim(),
+    String(security_officer ?? existing.security_officer).trim(),
+    String(vehicle_plate ?? existing.vehicle_plate).trim().toUpperCase(),
+    nextStatus,
+    checkedOutAt,
+    String(notes ?? existing.notes).trim(),
+    id,
+    req.auth!.schoolId
+  );
+  res.json(db.prepare('SELECT * FROM visitor_passes WHERE id = ?').get(id));
+});
+
+app.patch('/api/security/visitors/:id/checkout', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Restricted to campus staff.' });
+    return;
+  }
+  const id = Number(req.params.id);
+  db.prepare("UPDATE visitor_passes SET status = 'Checked Out', checked_out_at = datetime('now') WHERE id = ? AND school_id = ?").run(id, req.auth!.schoolId);
+  res.json(db.prepare('SELECT * FROM visitor_passes WHERE id = ? AND school_id = ?').get(id, req.auth!.schoolId));
+});
+
+app.delete('/api/security/visitors/:id', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Restricted to campus staff.' });
+    return;
+  }
+  db.prepare('DELETE FROM visitor_passes WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+  res.json({ deleted: true });
+});
+
+// Clubs & Societies
+app.get('/api/clubs', requireAuth, (req: AuthedRequest, res) => {
+  const rows = db
+    .prepare(
+      `SELECT c.*, (SELECT COUNT(*) FROM club_memberships m WHERE m.club_id = c.id) as member_count
+       FROM school_clubs c WHERE c.school_id = ? ORDER BY c.name ASC`
+    )
+    .all(req.auth!.schoolId);
+  res.json(rows);
+});
+
+app.post('/api/clubs', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Only school staff can create clubs.' });
+    return;
+  }
+  const { club_code, name, category, patron_teacher_id, patron_name, meeting_day, meeting_time, venue, max_members, description, status } = req.body;
+  if (!name) {
+    res.status(400).json({ error: 'Club name is required.' });
+    return;
+  }
+  let resolvedPatronName = String(patron_name || '').trim();
+  if (patron_teacher_id && !resolvedPatronName) {
+    const t = db.prepare('SELECT first_name, last_name FROM teachers WHERE id = ? AND school_id = ?').get(Number(patron_teacher_id), req.auth!.schoolId) as
+      | { first_name: string; last_name: string }
+      | undefined;
+    if (t) resolvedPatronName = `${t.first_name} ${t.last_name}`;
+  }
+  const cnt = (db.prepare('SELECT COUNT(*) as c FROM school_clubs WHERE school_id = ?').get(req.auth!.schoolId) as { c: number }).c;
+  const info = db
+    .prepare(
+      `INSERT INTO school_clubs (school_id, club_code, name, category, patron_teacher_id, patron_name, meeting_day, meeting_time, venue, max_members, description, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      req.auth!.schoolId,
+      String(club_code || `CLB-${String(cnt + 1).padStart(2, '0')}`).trim().toUpperCase(),
+      String(name).trim(),
+      String(category || 'Academic & STEM').trim(),
+      patron_teacher_id ? Number(patron_teacher_id) : null,
+      resolvedPatronName,
+      String(meeting_day || 'Wednesday').trim(),
+      String(meeting_time || '14:30').trim(),
+      String(venue || 'Assembly Hall').trim(),
+      Math.max(1, Number(max_members || 40)),
+      String(description || '').trim(),
+      String(status || 'Active').trim()
+    );
+  res.status(201).json(db.prepare('SELECT *, 0 as member_count FROM school_clubs WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.put('/api/clubs/:id', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Only school staff can edit clubs.' });
+    return;
+  }
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM school_clubs WHERE id = ? AND school_id = ?').get(id, req.auth!.schoolId) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Club not found.' });
+    return;
+  }
+  const { club_code, name, category, patron_teacher_id, patron_name, meeting_day, meeting_time, venue, max_members, description, status } = req.body;
+  let resolvedPatronName = patron_name !== undefined ? String(patron_name).trim() : String(existing.patron_name || '');
+  if (patron_teacher_id) {
+    const t = db.prepare('SELECT first_name, last_name FROM teachers WHERE id = ? AND school_id = ?').get(Number(patron_teacher_id), req.auth!.schoolId) as
+      | { first_name: string; last_name: string }
+      | undefined;
+    if (t && patron_name === undefined) resolvedPatronName = `${t.first_name} ${t.last_name}`;
+  }
+  db.prepare(
+    `UPDATE school_clubs
+     SET club_code = ?, name = ?, category = ?, patron_teacher_id = ?, patron_name = ?, meeting_day = ?, meeting_time = ?, venue = ?, max_members = ?, description = ?, status = ?
+     WHERE id = ? AND school_id = ?`
+  ).run(
+    String(club_code ?? existing.club_code).trim().toUpperCase(),
+    String(name ?? existing.name).trim(),
+    String(category ?? existing.category).trim(),
+    patron_teacher_id !== undefined ? (patron_teacher_id ? Number(patron_teacher_id) : null) : existing.patron_teacher_id,
+    resolvedPatronName,
+    String(meeting_day ?? existing.meeting_day).trim(),
+    String(meeting_time ?? existing.meeting_time).trim(),
+    String(venue ?? existing.venue).trim(),
+    max_members !== undefined ? Math.max(1, Number(max_members)) : Number(existing.max_members),
+    String(description ?? existing.description).trim(),
+    String(status ?? existing.status).trim(),
+    id,
+    req.auth!.schoolId
+  );
+  res.json(db.prepare('SELECT c.*, (SELECT COUNT(*) FROM club_memberships m WHERE m.club_id = c.id) as member_count FROM school_clubs c WHERE c.id = ?').get(id));
+});
+
+app.delete('/api/clubs/:id', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Only school staff can delete clubs.' });
+    return;
+  }
+  db.prepare('DELETE FROM school_clubs WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+  res.json({ deleted: true });
+});
+
+app.get('/api/clubs/:id/members', requireAuth, (req: AuthedRequest, res) => {
+  const clubId = Number(req.params.id);
+  const rows = db
+    .prepare(
+      `SELECT m.*, s.student_code, (s.first_name || ' ' || s.last_name) as student_name, s.grade_level
+       FROM club_memberships m
+       JOIN students s ON s.id = m.student_id
+       WHERE m.school_id = ? AND m.club_id = ?
+       ORDER BY s.last_name ASC`
+    )
+    .all(req.auth!.schoolId, clubId);
+  res.json(rows);
+});
+
+app.post('/api/clubs/:id/members', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const clubId = Number(req.params.id);
+  const { student_id, role_title } = req.body;
+  const targetStudentId = isStudentOrParent(auth)
+    ? (auth.linkedStudentIds.includes(Number(student_id)) ? Number(student_id) : auth.linkedStudentIds[0])
+    : Number(student_id);
+  if (!targetStudentId) {
+    res.status(400).json({ error: 'Student selection is required.' });
+    return;
+  }
+  db.prepare(
+    `INSERT INTO club_memberships (school_id, club_id, student_id, role_title)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(school_id, club_id, student_id) DO UPDATE SET role_title = excluded.role_title`
+  ).run(auth.schoolId, clubId, targetStudentId, String(role_title || 'Member').trim());
+  res.status(201).json({ joined: true });
+});
+
+app.delete('/api/clubs/:clubId/members/:memberId', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    const member = db.prepare('SELECT student_id FROM club_memberships WHERE id = ? AND school_id = ?').get(Number(req.params.memberId), req.auth!.schoolId) as { student_id: number } | undefined;
+    if (!member || !req.auth!.linkedStudentIds.includes(member.student_id)) {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+  }
+  db.prepare('DELETE FROM club_memberships WHERE id = ? AND school_id = ?').run(Number(req.params.memberId), req.auth!.schoolId);
+  res.json({ deleted: true });
+});
+
+// Graduation & Official Certificate Printing
+app.get('/api/graduation/candidates', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  let sql = `
+    SELECT
+      s.id as student_id,
+      s.student_code,
+      s.first_name,
+      s.last_name,
+      s.grade_level,
+      s.section,
+      s.status,
+      s.photo_url,
+      s.enrollment_date,
+      COUNT(DISTINCT g.course_id) as graded_subjects,
+      COALESCE(ROUND(AVG(g.score), 1), 0) as cumulative_average,
+      (SELECT COUNT(*) FROM graduation_certificates gc WHERE gc.student_id = s.id AND gc.school_id = s.school_id) as issued_certificates_count
+    FROM students s
+    LEFT JOIN grades g ON g.student_id = s.id AND g.school_id = s.school_id AND g.is_archived = 0
+    WHERE s.school_id = ? AND s.is_archived = 0
+  `;
+  const params: number[] = [auth.schoolId];
+  if (isStudentOrParent(auth)) {
+    if (auth.linkedStudentIds.length === 0) {
+      res.json([]);
+      return;
+    }
+    sql += ` AND s.id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+    params.push(...auth.linkedStudentIds);
+  }
+  sql += ' GROUP BY s.id ORDER BY s.grade_level ASC, s.last_name ASC';
+  const rows = db.prepare(sql).all(...params) as Array<{
+    student_id: number;
+    student_code: string;
+    first_name: string;
+    last_name: string;
+    grade_level: string;
+    section: string;
+    status: string;
+    photo_url: string;
+    enrollment_date: string;
+    graded_subjects: number;
+    cumulative_average: number;
+    issued_certificates_count: number;
+  }>;
+  res.json(
+    rows.map((r) => {
+      const avg = Number(r.cumulative_average || 0);
+      const gpa = Math.round(Math.min(4.0, Math.max(1.0, avg / 23.5)) * 100) / 100;
+      const suggested_honours = avg >= 85 ? 'First Class Honours' : avg >= 70 ? 'Second Class Honours' : avg >= 55 ? 'Merit Pass' : 'Completion Standing';
+      return { ...r, cumulative_gpa: avg > 0 ? gpa : 3.4, suggested_honours };
+    })
+  );
+});
+
+app.get('/api/graduation/certificates', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  let sql = `
+    SELECT gc.*, s.student_code, (s.first_name || ' ' || s.last_name) as student_name, s.grade_level, s.section, s.status as student_status, s.photo_url
+    FROM graduation_certificates gc
+    JOIN students s ON s.id = gc.student_id AND s.school_id = gc.school_id
+    WHERE gc.school_id = ?
+  `;
+  const params: number[] = [auth.schoolId];
+  if (isStudentOrParent(auth)) {
+    if (auth.linkedStudentIds.length === 0) {
+      res.json([]);
+      return;
+    }
+    sql += ` AND gc.student_id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+    params.push(...auth.linkedStudentIds);
+  }
+  sql += ' ORDER BY gc.id DESC';
+  res.json(db.prepare(sql).all(...params));
+});
+
+app.post('/api/graduation/certificates', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Only school leadership can issue graduation certificates.' });
+    return;
+  }
+  const { student_id, template_key, award_title, honours_label, graduation_year, issued_date, citation_text, cumulative_average, cumulative_gpa } = req.body;
+  if (!student_id || !award_title) {
+    res.status(400).json({ error: 'Student and certificate award title are required.' });
+    return;
+  }
+  const cnt = (db.prepare('SELECT COUNT(*) as c FROM graduation_certificates WHERE school_id = ?').get(req.auth!.schoolId) as { c: number }).c;
+  const yr = String(graduation_year || new Date().getFullYear());
+  const certNo = `CERT-${yr}-${String(cnt + 1).padStart(4, '0')}`;
+  const hash = crypto.createHash('sha256').update(`${req.auth!.schoolId}:${student_id}:${certNo}:${Date.now()}`).digest('hex').slice(0, 16).toUpperCase();
+  const info = db
+    .prepare(
+      `INSERT INTO graduation_certificates (
+        school_id, student_id, certificate_no, template_key, award_title, honours_label,
+        graduation_year, issued_date, citation_text, cumulative_average, cumulative_gpa,
+        issued_by_user_id, issued_by_name, verification_hash
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      req.auth!.schoolId,
+      Number(student_id),
+      certNo,
+      ['diploma', 'completion', 'honours', 'leadership'].includes(String(template_key)) ? String(template_key) : 'diploma',
+      String(award_title).trim(),
+      String(honours_label || 'Merit Standing').trim(),
+      yr,
+      String(issued_date || new Date().toISOString().slice(0, 10)),
+      String(citation_text || 'Awarded upon satisfactory completion of institutional academic and conduct requirements.').trim(),
+      Number(cumulative_average || 0),
+      Number(cumulative_gpa || 0),
+      req.auth!.userId,
+      req.auth!.fullName,
+      hash
+    );
+  const created = db
+    .prepare(
+      `SELECT gc.*, s.student_code, (s.first_name || ' ' || s.last_name) as student_name, s.grade_level, s.section, s.status as student_status, s.photo_url
+       FROM graduation_certificates gc JOIN students s ON s.id = gc.student_id WHERE gc.id = ?`
+    )
+    .get(info.lastInsertRowid);
+  res.status(201).json(created);
+});
+
+app.put('/api/graduation/certificates/:id', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Only school leadership can update certificates.' });
+    return;
+  }
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM graduation_certificates WHERE id = ? AND school_id = ?').get(id, req.auth!.schoolId) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Certificate not found.' });
+    return;
+  }
+  const { template_key, award_title, honours_label, graduation_year, issued_date, citation_text, cumulative_average, cumulative_gpa } = req.body;
+  db.prepare(
+    `UPDATE graduation_certificates
+     SET template_key = ?, award_title = ?, honours_label = ?, graduation_year = ?, issued_date = ?, citation_text = ?, cumulative_average = ?, cumulative_gpa = ?
+     WHERE id = ? AND school_id = ?`
+  ).run(
+    ['diploma', 'completion', 'honours', 'leadership'].includes(String(template_key)) ? String(template_key) : String(existing.template_key),
+    String(award_title ?? existing.award_title).trim(),
+    String(honours_label ?? existing.honours_label).trim(),
+    String(graduation_year ?? existing.graduation_year).trim(),
+    String(issued_date ?? existing.issued_date),
+    String(citation_text ?? existing.citation_text).trim(),
+    cumulative_average !== undefined ? Number(cumulative_average) : Number(existing.cumulative_average),
+    cumulative_gpa !== undefined ? Number(cumulative_gpa) : Number(existing.cumulative_gpa),
+    id,
+    req.auth!.schoolId
+  );
+  res.json(
+    db
+      .prepare(
+        `SELECT gc.*, s.student_code, (s.first_name || ' ' || s.last_name) as student_name, s.grade_level, s.section, s.status as student_status, s.photo_url
+         FROM graduation_certificates gc JOIN students s ON s.id = gc.student_id WHERE gc.id = ?`
+      )
+      .get(id)
+  );
+});
+
+app.delete('/api/graduation/certificates/:id', requireAuth, (req: AuthedRequest, res) => {
+  if (isStudentOrParent(req.auth!)) {
+    res.status(403).json({ error: 'Restricted to school leadership.' });
+    return;
+  }
+  db.prepare('DELETE FROM graduation_certificates WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+  res.json({ deleted: true });
+});
+
+// Parents & Guardians Directory
+app.get('/api/parents', requireAuth, requirePermission('parent_guardian', 'view'), (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const pg = parsePaginationQuery(req.query as Record<string, unknown>, 25);
+
+  let studentSql = `
+    SELECT id, student_code, first_name, last_name, grade_level, section, status,
+           guardian_name, mother_name, guardian_phone, address, email, photo_url
+    FROM students WHERE school_id = ? AND is_archived = 0
+  `;
+  const params: number[] = [auth.schoolId];
+  if (isStudentOrParent(auth)) {
+    if (auth.linkedStudentIds.length === 0) {
+      res.json(pg.isPaginated ? buildPaginatedResult([], 0, pg, { totalHouseholds: 0, totalWards: 0, totalUnpaid: 0 }) : []);
+      return;
+    }
+    studentSql += ` AND id IN (${auth.linkedStudentIds.map(() => '?').join(',')})`;
+    params.push(...auth.linkedStudentIds);
+  }
+  const studentRows = db.prepare(studentSql).all(...params) as Array<{
+    id: number;
+    student_code: string;
+    first_name: string;
+    last_name: string;
+    grade_level: string;
+    section: string;
+    status: string;
+    guardian_name: string;
+    mother_name: string;
+    guardian_phone: string;
+    address: string;
+    email: string;
+    photo_url: string;
+  }>;
+
+  const balMap = new Map<number, number>();
+  for (const b of db
+    .prepare(
+      `SELECT student_id, COALESCE(SUM(amount), 0) as bal
+       FROM fee_invoices
+       WHERE school_id = ? AND is_archived = 0 AND status NOT IN ('Paid', 'Voided')
+       GROUP BY student_id`
+    )
+    .all(auth.schoolId) as Array<{ student_id: number; bal: number }>) {
+    balMap.set(b.student_id, Number(b.bal || 0));
+  }
+
+  const parentUsers = db
+    .prepare("SELECT id, email, full_name, linked_student_ids_json, status FROM users WHERE school_id = ? AND role = 'parent'")
+    .all(auth.schoolId) as Array<{ id: number; email: string; full_name: string; linked_student_ids_json: string; status: string }>;
+
+  const grouped = new Map<string, {
+    key: string;
+    guardian_name: string;
+    mother_name: string;
+    guardian_phone: string;
+    guardian_email: string;
+    address: string;
+    has_portal_account: boolean;
+    portal_user_id: number | null;
+    portal_email: string;
+    wards: Array<{
+      id: number;
+      student_id: number;
+      student_code: string;
+      first_name: string;
+      last_name: string;
+      full_name: string;
+      grade_level: string;
+      section: string;
+      status: string;
+      photo_url?: string;
+      unpaid_balance: number;
+    }>;
+    total_unpaid_balance: number;
+  }>();
+
+  for (const st of studentRows) {
+    const key = `${(st.guardian_name || 'Guardian').trim().toLowerCase()}|${(st.guardian_phone || '').trim()}`;
+    const unpaid = balMap.get(st.id) ?? 0;
+    const existing = grouped.get(key) || {
+      key,
+      guardian_name: st.guardian_name || 'Parent / Guardian',
+      mother_name: st.mother_name || '',
+      guardian_phone: st.guardian_phone || '',
+      guardian_email: st.email || '',
+      address: st.address || '',
+      has_portal_account: false,
+      portal_user_id: null,
+      portal_email: '',
+      wards: [],
+      total_unpaid_balance: 0,
+    };
+    existing.wards.push({
+      id: st.id,
+      student_id: st.id,
+      student_code: st.student_code,
+      first_name: st.first_name,
+      last_name: st.last_name,
+      full_name: `${st.first_name} ${st.last_name}`,
+      grade_level: st.grade_level,
+      section: st.section,
+      status: st.status,
+      photo_url: st.photo_url,
+      unpaid_balance: unpaid,
+    });
+    existing.total_unpaid_balance = Math.round((existing.total_unpaid_balance + unpaid) * 100) / 100;
+    const matchedPortal = parentUsers.find((pu) => {
+      const ids = safeJsonParse<number[]>(pu.linked_student_ids_json, []);
+      return ids.includes(st.id);
+    });
+    if (matchedPortal) {
+      existing.has_portal_account = true;
+      existing.portal_user_id = matchedPortal.id;
+      existing.portal_email = matchedPortal.email;
+      if (!existing.guardian_email) existing.guardian_email = matchedPortal.email;
+    }
+    grouped.set(key, existing);
+  }
+
+  const allHouseholds = Array.from(grouped.values()).sort((a, b) =>
+    a.guardian_name.localeCompare(b.guardian_name)
+  );
+  const filteredHouseholds = q
+    ? allHouseholds.filter(
+        (p) =>
+          p.guardian_name.toLowerCase().includes(q) ||
+          p.guardian_phone.toLowerCase().includes(q) ||
+          p.guardian_email.toLowerCase().includes(q) ||
+          p.wards.some((w) => `${w.first_name} ${w.last_name} ${w.student_code}`.toLowerCase().includes(q))
+      )
+    : allHouseholds;
+
+  if (!pg.isPaginated) {
+    res.json(filteredHouseholds);
+    return;
+  }
+
+  const paged = filteredHouseholds.slice(pg.offset, pg.offset + pg.limit);
+  const totalWards = allHouseholds.reduce((sum, p) => sum + p.wards.length, 0);
+  const totalUnpaid = allHouseholds.reduce((sum, p) => sum + Number(p.total_unpaid_balance || 0), 0);
+
+  res.json(
+    buildPaginatedResult(paged, filteredHouseholds.length, pg, {
+      totalHouseholds: allHouseholds.length,
+      totalWards,
+      totalUnpaid: Math.round(totalUnpaid * 100) / 100,
+    })
+  );
+});
+
+app.put('/api/parents/guardian', requireAuth, requirePermission('parent_guardian', 'edit'), (req: AuthedRequest, res) => {
+  const { student_ids, guardian_name, mother_name, guardian_phone, address } = req.body as {
+    student_ids?: number[];
+    guardian_name?: string;
+    mother_name?: string;
+    guardian_phone?: string;
+    address?: string;
+  };
+  if (!Array.isArray(student_ids) || student_ids.length === 0 || !guardian_name) {
+    res.status(400).json({ error: 'Select at least one ward and enter guardian name.' });
+    return;
+  }
+  const stmt = db.prepare(
+    'UPDATE students SET guardian_name = ?, mother_name = ?, guardian_phone = ?, address = ? WHERE id = ? AND school_id = ?'
+  );
+  for (const sid of student_ids) {
+    stmt.run(
+      String(guardian_name).trim(),
+      String(mother_name || '').trim(),
+      String(guardian_phone || '').trim(),
+      String(address || '').trim(),
+      Number(sid),
+      req.auth!.schoolId
+    );
+  }
+  res.json({ updated: student_ids.length });
+});
+
+// Departments & Faculties
+app.get('/api/departments', requireAuth, (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const rows = db
+    .prepare(
+      `SELECT d.*,
+        (SELECT COUNT(*) FROM courses c WHERE c.school_id = d.school_id AND LOWER(c.department) = LOWER(d.name)) as subject_count,
+        (SELECT COUNT(*) FROM teachers t WHERE t.school_id = d.school_id AND LOWER(t.department) = LOWER(d.name)) as staff_count
+       FROM school_departments d WHERE d.school_id = ? ORDER BY d.name ASC`
+    )
+    .all(schoolId);
+  res.json(rows);
+});
+
+app.post('/api/departments', requireAuth, requirePermission('class_department', 'create'), (req: AuthedRequest, res) => {
+  const { dept_code, name, faculty_group, head_teacher_id, head_name, office_room, annual_budget, description, status } = req.body;
+  if (!name) {
+    res.status(400).json({ error: 'Department name is required.' });
+    return;
+  }
+  let resolvedHead = String(head_name || '').trim();
+  if (head_teacher_id && !resolvedHead) {
+    const t = db.prepare('SELECT first_name, last_name FROM teachers WHERE id = ? AND school_id = ?').get(Number(head_teacher_id), req.auth!.schoolId) as
+      | { first_name: string; last_name: string }
+      | undefined;
+    if (t) resolvedHead = `${t.first_name} ${t.last_name}`;
+  }
+  const cnt = (db.prepare('SELECT COUNT(*) as c FROM school_departments WHERE school_id = ?').get(req.auth!.schoolId) as { c: number }).c;
+  const info = db
+    .prepare(
+      `INSERT INTO school_departments (school_id, dept_code, name, faculty_group, head_teacher_id, head_name, office_room, annual_budget, description, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      req.auth!.schoolId,
+      String(dept_code || `DEPT-${String(cnt + 1).padStart(2, '0')}`).trim().toUpperCase(),
+      String(name).trim(),
+      String(faculty_group || 'Academic').trim(),
+      head_teacher_id ? Number(head_teacher_id) : null,
+      resolvedHead,
+      String(office_room || '').trim(),
+      Number(annual_budget || 0),
+      String(description || '').trim(),
+      String(status || 'Active').trim()
+    );
+  res.status(201).json(db.prepare('SELECT *, 0 as subject_count, 0 as staff_count FROM school_departments WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.put('/api/departments/:id', requireAuth, requirePermission('class_department', 'edit'), (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM school_departments WHERE id = ? AND school_id = ?').get(id, req.auth!.schoolId) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Department not found.' });
+    return;
+  }
+  const { dept_code, name, faculty_group, head_teacher_id, head_name, office_room, annual_budget, description, status } = req.body;
+  let resolvedHead = head_name !== undefined ? String(head_name).trim() : String(existing.head_name || '');
+  if (head_teacher_id) {
+    const t = db.prepare('SELECT first_name, last_name FROM teachers WHERE id = ? AND school_id = ?').get(Number(head_teacher_id), req.auth!.schoolId) as
+      | { first_name: string; last_name: string }
+      | undefined;
+    if (t && head_name === undefined) resolvedHead = `${t.first_name} ${t.last_name}`;
+  }
+  db.prepare(
+    `UPDATE school_departments
+     SET dept_code = ?, name = ?, faculty_group = ?, head_teacher_id = ?, head_name = ?, office_room = ?, annual_budget = ?, description = ?, status = ?
+     WHERE id = ? AND school_id = ?`
+  ).run(
+    String(dept_code ?? existing.dept_code).trim().toUpperCase(),
+    String(name ?? existing.name).trim(),
+    String(faculty_group ?? existing.faculty_group).trim(),
+    head_teacher_id !== undefined ? (head_teacher_id ? Number(head_teacher_id) : null) : existing.head_teacher_id,
+    resolvedHead,
+    String(office_room ?? existing.office_room).trim(),
+    annual_budget !== undefined ? Number(annual_budget) : Number(existing.annual_budget),
+    String(description ?? existing.description).trim(),
+    String(status ?? existing.status).trim(),
+    id,
+    req.auth!.schoolId
+  );
+  res.json(db.prepare('SELECT d.*, (SELECT COUNT(*) FROM courses c WHERE c.school_id = d.school_id AND LOWER(c.department) = LOWER(d.name)) as subject_count, (SELECT COUNT(*) FROM teachers t WHERE t.school_id = d.school_id AND LOWER(t.department) = LOWER(d.name)) as staff_count FROM school_departments d WHERE d.id = ?').get(id));
+});
+
+app.delete('/api/departments/:id', requireAuth, requirePermission('class_department', 'delete'), (req: AuthedRequest, res) => {
+  db.prepare('DELETE FROM school_departments WHERE id = ? AND school_id = ?').run(Number(req.params.id), req.auth!.schoolId);
+  res.json({ deleted: true });
 });
 
 async function startServer() {

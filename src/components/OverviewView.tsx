@@ -20,6 +20,7 @@ import {
   ShieldCheck,
   Sparkles,
   Layers,
+  UtensilsCrossed,
 } from 'lucide-react';
 import { usePrintReport } from '../context/PrintReportContext';
 import {
@@ -39,9 +40,11 @@ import {
 } from 'recharts';
 import { api } from '../api';
 import type {
+  CanteenItem,
   NotificationCategory,
   NotificationItem,
   OverviewData,
+  PendingPaymentRecoveryItem,
   RecentActivityEvent,
   School,
 } from '../types';
@@ -101,6 +104,47 @@ export function OverviewView({
   const [loadingMonthly, setLoadingMonthly] = useState(false);
   const [recentActivity, setRecentActivity] = useState<RecentActivityEvent[]>(data?.recentActivity || []);
   const [activityRefreshing, setActivityRefreshing] = useState(false);
+  const [pendingRecovery, setPendingRecovery] = useState<PendingPaymentRecoveryItem[]>([]);
+  const [canteenMenu, setCanteenMenu] = useState<CanteenItem[]>([]);
+  const [dashPreorderItemId, setDashPreorderItemId] = useState<string>('');
+  const [dashPreorderQty, setDashPreorderQty] = useState<number>(1);
+  const [dashPickupSlot, setDashPickupSlot] = useState<string>('12:30 PM · First Lunch');
+  const [dashCustomTime, setDashCustomTime] = useState<string>('12:30');
+  const [dashPaymentMethod, setDashPaymentMethod] = useState<string>('Mobile Money');
+  const [dashPreorderBusy, setDashPreorderBusy] = useState<boolean>(false);
+  const [dashPreorderResult, setDashPreorderResult] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getPendingRecoveryTransactions()
+      .then((rows) => {
+        if (!cancelled) setPendingRecovery(Array.isArray(rows) ? rows : []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!readOnly || (allowedSections && !allowedSections.has('canteen'))) return;
+    let cancelled = false;
+    api
+      .getCanteenItems()
+      .then((list) => {
+        if (cancelled || !Array.isArray(list)) return;
+        setCanteenMenu(list);
+        const firstAvail = list.find((m) => m.status === 'Available' && Number(m.available_qty) > 0);
+        if (firstAvail) {
+          setDashPreorderItemId((prev) => prev || String(firstAvail.id));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [readOnly, allowedSections]);
 
   useEffect(() => {
     if (data?.recentActivity) {
@@ -307,6 +351,37 @@ export function OverviewView({
     }
   }
 
+  async function handleDashboardPreorderSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!dashPreorderItemId) return;
+    const pickupLabel =
+      dashPickupSlot === 'custom' ? `${dashCustomTime || '12:30'} · Custom Pickup` : dashPickupSlot;
+    setDashPreorderBusy(true);
+    setDashPreorderResult(null);
+    try {
+      const res = await api.createCanteenSale({
+        items: [{ item_id: Number(dashPreorderItemId), quantity: dashPreorderQty }],
+        payment_method: dashPaymentMethod,
+        order_type: 'Pre-order',
+        pickup_time: pickupLabel,
+      });
+      const ticketCode = 'pickup_code' in res ? res.pickup_code : '';
+      setDashPreorderResult({
+        ok: true,
+        text: `Pre-order confirmed! Ticket ${ticketCode || 'assigned'} scheduled for ${pickupLabel}.`,
+      });
+      const updated = await api.getCanteenItems().catch(() => canteenMenu);
+      setCanteenMenu(updated);
+    } catch (err) {
+      setDashPreorderResult({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to submit canteen pre-order.',
+      });
+    } finally {
+      setDashPreorderBusy(false);
+    }
+  }
+
   function handlePrintExecutiveReport() {
     if (!data) return;
     openPrintReport({
@@ -385,20 +460,20 @@ export function OverviewView({
 
   return (
     <div className="space-y-8">
-      {/* Persistent Status Checker & Policy Quick Links Widget */}
-      <div className="bg-gradient-to-r from-emerald-900 via-[#047857] to-teal-900 text-white rounded-xl p-5 shadow-md space-y-3.5">
+      {/* Persistent Status Checker & Policy Quick Links Widget — Unified Cream & White */}
+      <div className="bg-[#faf8f3] border border-slate-200 text-slate-900 rounded-xl p-5 shadow-xs space-y-3.5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1.5">
             <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
-              <span className="text-xs font-mono font-bold uppercase tracking-wider text-emerald-200">
+              <span className="w-2 h-2 rounded-full bg-[#047857]" />
+              <span className="text-xs font-mono font-bold uppercase tracking-wider text-[#047857]">
                 System Health: 100% Operational · RLS Tenant Encryption Active
               </span>
             </div>
-            <h2 className="text-base font-display font-bold">
+            <h2 className="text-base font-display font-bold text-slate-900">
               {school?.name || 'Sirbus Campus OS'} — Status Checker &amp; Privacy Hub
             </h2>
-            <p className="text-xs text-emerald-100/90 max-w-xl">
+            <p className="text-xs text-slate-600 max-w-xl">
               PostgreSQL/SQLite verified, tenant data isolated, continuous 30/70 SBA arithmetic online. Active unread alerts: {activeAlerts.length}.
             </p>
           </div>
@@ -408,7 +483,7 @@ export function OverviewView({
               <button
                 type="button"
                 onClick={onOpenTour}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-950 bg-emerald-300 hover:bg-emerald-200 rounded-lg shadow-xs transition-colors"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg shadow-xs transition-colors"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>Getting Started Tour</span>
@@ -418,9 +493,9 @@ export function OverviewView({
               <button
                 type="button"
                 onClick={onOpenDocs}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-white/15 hover:bg-white/25 border border-white/20 rounded-lg transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors"
               >
-                <ShieldCheck className="w-3.5 h-3.5" />
+                <ShieldCheck className="w-3.5 h-3.5 text-[#047857]" />
                 <span>Data Privacy &amp; Policy</span>
               </button>
             )}
@@ -428,7 +503,7 @@ export function OverviewView({
               <button
                 type="button"
                 onClick={() => onNavigate('status_checker')}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-white/15 hover:bg-white/25 border border-white/20 rounded-lg transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors"
               >
                 <span>Status Standing</span>
               </button>
@@ -437,7 +512,7 @@ export function OverviewView({
               <button
                 type="button"
                 onClick={() => onNavigate('settings')}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-white/15 hover:bg-white/25 border border-white/20 rounded-lg transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors"
               >
                 <span>School Settings</span>
               </button>
@@ -445,9 +520,9 @@ export function OverviewView({
             <button
               type="button"
               onClick={() => onNavigate('governance')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-white/15 hover:bg-white/25 border border-white/20 rounded-lg transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors"
             >
-              <Layers className="w-3.5 h-3.5" />
+              <Layers className="w-3.5 h-3.5 text-[#047857]" />
               <span>Subscription Pricing</span>
             </button>
           </div>
@@ -455,17 +530,17 @@ export function OverviewView({
 
         {/* Recent Notifications Strip inside Status Checker */}
         {activeAlerts.length > 0 && (
-          <div className="pt-2.5 border-t border-emerald-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div className="pt-2.5 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 flex-wrap min-w-0">
-              <span className="font-semibold text-emerald-200 uppercase tracking-wider text-[10px]">
+              <span className="font-semibold text-slate-700 uppercase tracking-wider text-[10px]">
                 Recent Notifications:
               </span>
               {activeAlerts.slice(0, 2).map((alert) => (
                 <span
                   key={alert.key}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-950/70 border border-emerald-700/60 text-emerald-100 text-[11px] truncate max-w-xs"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white border border-slate-200 text-slate-800 text-[11px] truncate max-w-xs"
                 >
-                  <Bell className="w-3 h-3 text-amber-300 shrink-0" />
+                  <Bell className="w-3 h-3 text-[#047857] shrink-0" />
                   <span className="truncate">{alert.title}</span>
                 </span>
               ))}
@@ -476,13 +551,174 @@ export function OverviewView({
                 const el = document.getElementById('recent-alerts');
                 el?.scrollIntoView({ behavior: 'smooth' });
               }}
-              className="text-emerald-200 hover:text-white underline text-[11px] font-medium shrink-0 text-left"
+              className="text-[#047857] hover:underline text-[11px] font-semibold shrink-0 text-left"
             >
               View all {activeAlerts.length} alerts &darr;
             </button>
           </div>
         )}
       </div>
+
+      {/* Payment Transaction Recovery Banner (shown when interrupted/pending checkouts exist) */}
+      {pendingRecovery.length > 0 && canOpenSection('fees') && (
+        <div className="bg-white border border-amber-300 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <CreditCard className="w-5 h-5 stroke-[1.75] text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-xs font-display font-bold text-slate-900">
+                Payment Transaction Recovery Available ({pendingRecovery.length} pending{' '}
+                {pendingRecovery.length === 1 ? 'checkout' : 'checkouts'})
+              </p>
+              <p className="text-xs text-slate-600 mt-0.5">
+                An online fee payment for{' '}
+                <span className="font-semibold text-slate-800">
+                  {pendingRecovery[0].first_name} {pendingRecovery[0].last_name} ({pendingRecovery[0].invoice_number})
+                </span>{' '}
+                was interrupted or awaiting confirmation. Verify its status or retry checkout safely.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('fees')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Verify or Retry Payment</span>
+          </button>
+        </div>
+      )}
+
+      {/* Student & Parent Quick Meal Pre-Order Widget on Dashboard */}
+      {readOnly && canOpenSection('canteen') && canteenMenu.length > 0 && (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 bg-[#faf8f3] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <UtensilsCrossed className="w-4 h-4 text-[#047857] shrink-0" />
+              <div>
+                <h2 className="text-sm font-display font-bold text-slate-900">
+                  Canteen Pre-Order — Reserve Meal &amp; Pickup Time
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Select a meal and schedule your break or lunch collection time directly from your dashboard
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('canteen')}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#047857] hover:underline whitespace-nowrap shrink-0"
+            >
+              <span>Browse Full Menu &amp; My Pre-Orders</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <form onSubmit={handleDashboardPreorderSubmit} className="p-5 space-y-3">
+            {dashPreorderResult && (
+              <div
+                className={`px-3.5 py-2.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 ${
+                  dashPreorderResult.ok
+                    ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                    : 'bg-rose-50 border border-rose-200 text-rose-800'
+                }`}
+              >
+                <span>{dashPreorderResult.text}</span>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('canteen')}
+                  className="font-semibold underline whitespace-nowrap shrink-0"
+                >
+                  View Ticket
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+              <div className="md:col-span-4">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Select Meal / Daily Special</label>
+                <select
+                  value={dashPreorderItemId}
+                  onChange={(e) => setDashPreorderItemId(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                >
+                  {canteenMenu
+                    .filter((m) => m.status === 'Available' && Number(m.available_qty) > 0)
+                    .map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {Boolean(m.is_special) ? '★ ' : ''}
+                        {m.name} — GH₵ {Number(m.unit_price).toFixed(2)} ({m.available_qty} left)
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div className="md:col-span-3">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Pickup Time</label>
+                <select
+                  value={dashPickupSlot}
+                  onChange={(e) => setDashPickupSlot(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                >
+                  <option value="07:45 AM · Breakfast Window">07:45 AM · Breakfast</option>
+                  <option value="10:15 AM · Morning Break">10:15 AM · Morning Break</option>
+                  <option value="12:30 PM · First Lunch">12:30 PM · First Lunch</option>
+                  <option value="01:15 PM · Second Lunch">01:15 PM · Second Lunch</option>
+                  <option value="04:30 PM · Supper Window">04:30 PM · Supper</option>
+                  <option value="custom">Custom Time...</option>
+                </select>
+              </div>
+
+              {dashPickupSlot === 'custom' && (
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Exact Time</label>
+                  <input
+                    type="time"
+                    value={dashCustomTime}
+                    onChange={(e) => setDashCustomTime(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+              )}
+
+              <div className={dashPickupSlot === 'custom' ? 'md:col-span-1' : 'md:col-span-2'}>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Qty</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={dashPreorderQty}
+                  onChange={(e) => setDashPreorderQty(Math.max(1, Number(e.target.value || 1)))}
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg tabular-nums"
+                />
+              </div>
+
+              <div className="md:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Payment</label>
+                <select
+                  value={dashPaymentMethod}
+                  onChange={(e) => setDashPaymentMethod(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                >
+                  <option value="Mobile Money">Mobile Money</option>
+                  <option value="Canteen Meal Card">Meal Card</option>
+                  <option value="School Wallet">Student Wallet</option>
+                </select>
+              </div>
+
+              <div className={dashPickupSlot === 'custom' ? 'md:col-span-12 flex justify-end' : 'md:col-span-1'}>
+                <button
+                  type="submit"
+                  disabled={dashPreorderBusy || !dashPreorderItemId}
+                  className="w-full px-3.5 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap disabled:opacity-50"
+                >
+                  {dashPreorderBusy ? 'Saving...' : 'Pre-order'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </section>
+      )}
 
       {/* Primary 4-column metric grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 bg-white border border-slate-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
@@ -897,7 +1133,7 @@ export function OverviewView({
 
               if (ev.category === 'admission') {
                 EvIcon = UserPlus;
-                badgeClass = 'bg-sky-50 text-sky-700 border border-sky-200';
+                badgeClass = 'bg-[#faf8f3] text-[#047857] border border-emerald-200';
                 categoryText = 'New Admission';
               } else if (ev.category === 'payment') {
                 EvIcon = CreditCard;
@@ -909,7 +1145,7 @@ export function OverviewView({
                 categoryText = 'Exam Result';
               } else if (ev.category === 'staff' || ev.category === 'attendance') {
                 EvIcon = Users;
-                badgeClass = 'bg-indigo-50 text-indigo-700 border border-indigo-200';
+                badgeClass = 'bg-[#faf8f3] text-slate-700 border border-slate-200';
                 categoryText = ev.category === 'staff' ? 'Staff Update' : 'Attendance';
               }
 
@@ -1103,6 +1339,8 @@ export function OverviewView({
         </section>
       </div>
 
+      <CategorizedFeatureSlideshow onNavigate={onNavigate} canOpenSection={canOpenSection} />
+
       {/* Fee Ledger Priority Queue */}
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
@@ -1241,5 +1479,148 @@ export function OverviewView({
         </form>
       </Modal>
     </div>
+  );
+}
+
+const SYSTEM_MODULE_CATEGORIES = [
+  {
+    category: 'Academics & Admissions',
+    badge: 'Core Curriculum',
+    description: 'Student lifecycle management, automated 30/70 SBA marks entry, terminal reports, and official transcript generation.',
+    features: [
+      { name: 'New Admission', section: 'admission' as NavSection, desc: 'Register students with QR ID and guardian details.' },
+      { name: 'Classes & Levels', section: 'classes' as NavSection, desc: 'Manage class sections and grade capacities.' },
+      { name: 'Marks Entry (30/70)', section: 'marks' as NavSection, desc: 'Weighted continuous assessment and exam scoring.' },
+      { name: 'Terminal Report Studio', section: 'terminal_reports' as NavSection, desc: 'Official signed A4 terminal report cards.' },
+    ],
+  },
+  {
+    category: 'Attendance & QR',
+    badge: 'Roll-Call & Heatmap',
+    description: 'Real-time student attendance tracking, QR code camera check-ins, and D3 yearly absenteeism heatmaps.',
+    features: [
+      { name: 'Attendance Register', section: 'attendance' as NavSection, desc: 'Daily roll-call tracking and status updates.' },
+      { name: 'QR ID Scanner', section: 'qr_scanner' as NavSection, desc: 'Instant camera scanner for gate arrival.' },
+      { name: 'Attendance Report', section: 'attendance_report' as NavSection, desc: 'Yearly D3 heatmap and seasonal trends.' },
+      { name: 'Staff Attendance', section: 'staff_attendance' as NavSection, desc: 'Teacher sign-in and monthly logs.' },
+    ],
+  },
+  {
+    category: 'Finance & Payroll',
+    badge: 'Fees & Accounting',
+    description: 'Fast fee collection, automated invoice generation, WhatsApp payment reminders, and immutable deletion audit logs.',
+    features: [
+      { name: 'Quick Fee Collect', section: 'quick_fee' as NavSection, desc: 'One-click payment collection and official receipts.' },
+      { name: 'Fee Invoices', section: 'fees' as NavSection, desc: 'Tuition ledger, billing, and payment tracking.' },
+      { name: 'Fee Deletion Audit Log', section: 'fee_deletion_log' as NavSection, desc: 'Tamper-evident record of voided invoices.' },
+      { name: 'Staff Payroll', section: 'payroll' as NavSection, desc: 'Monthly salary disbursements and tax deductions.' },
+    ],
+  },
+  {
+    category: 'Canteen & POS',
+    badge: 'Cafeteria & Pre-orders',
+    description: 'Daily canteen menu configuration, student meal pre-orders with pickup time selection, and sales performance charts.',
+    features: [
+      { name: 'Canteen POS & Menu', section: 'canteen' as NavSection, desc: 'Daily menu specials, inventory stock, and sales logs.' },
+      { name: 'Student Pre-Order', section: 'canteen' as NavSection, desc: 'Schedule pickup windows and mobile money checkout.' },
+      { name: 'Sales Performance', section: 'canteen' as NavSection, desc: 'Recharts analytics visualizing daily transactions.' },
+    ],
+  },
+  {
+    category: 'Comms & Analytics',
+    badge: 'Reports & AI Assistant',
+    description: 'WhatsApp guardian fee reminders, all-reports hub, advanced analytics, and AI vision homework extraction.',
+    features: [
+      { name: 'WhatsApp Reminders', section: 'whatsapp_reminder' as NavSection, desc: 'Direct guardian fee follow-up messages.' },
+      { name: 'All Reports Hub', section: 'all_reports' as NavSection, desc: 'Consolidated PDF and CSV reporting suite.' },
+      { name: 'AI Campus Assistant', section: 'ai_assistant' as NavSection, desc: 'Intelligent query helper and PDF vision extractor.' },
+    ],
+  },
+  {
+    category: 'Governance & Settings',
+    badge: 'System Administration',
+    description: 'School profile configuration, system status check, RLS security standing, and data backup archives.',
+    features: [
+      { name: 'School Settings', section: 'settings' as NavSection, desc: 'Crest, motto, grading scale, and headteacher signature.' },
+      { name: 'Status Checker', section: 'status_checker' as NavSection, desc: 'Real-time infrastructure health and RLS encryption.' },
+      { name: 'Passed-Out Archive', section: 'passed_out' as NavSection, desc: 'Graduated alumni records and transcript vault.' },
+    ],
+  },
+];
+
+function CategorizedFeatureSlideshow({ onNavigate, canOpenSection }: { onNavigate: (s: NavSection) => void; canOpenSection: (s: NavSection) => boolean }) {
+  const [activeIdx, setActiveIdx] = useState(0);
+  const mod = SYSTEM_MODULE_CATEGORIES[activeIdx];
+
+  return (
+    <section className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
+      <div className="px-6 py-4 bg-[#faf8f3] border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-[#047857] text-white uppercase tracking-wider">
+              {mod.badge}
+            </span>
+            <span className="text-xs text-slate-500 font-mono">Module {activeIdx + 1} of {SYSTEM_MODULE_CATEGORIES.length}</span>
+          </div>
+          <h2 className="text-base font-display font-bold text-slate-900 mt-1">{mod.category}</h2>
+          <p className="text-xs text-slate-600 mt-0.5">{mod.description}</p>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveIdx((prev) => (prev === 0 ? SYSTEM_MODULE_CATEGORIES.length - 1 : prev - 1))}
+            className="p-2 text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg text-xs font-semibold"
+          >
+            &larr; Prev Module
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveIdx((prev) => (prev === SYSTEM_MODULE_CATEGORIES.length - 1 ? 0 : prev + 1))}
+            className="p-2 text-white bg-[#047857] hover:bg-[#065f46] rounded-lg text-xs font-semibold"
+          >
+            Next Module &rarr;
+          </button>
+        </div>
+      </div>
+
+      <div className="p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {mod.features.map((f) => (
+          <div key={f.name} className="p-4 bg-slate-50 border border-slate-200 rounded-xl hover:border-[#047857] transition-colors flex flex-col justify-between space-y-3">
+            <div className="space-y-1">
+              <h3 className="text-xs font-display font-bold text-slate-900">{f.name}</h3>
+              <p className="text-xs text-slate-600">{f.desc}</p>
+            </div>
+            {canOpenSection(f.section) && (
+              <button
+                type="button"
+                onClick={() => onNavigate(f.section)}
+                className="inline-flex items-center justify-center gap-1.5 w-full px-3 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg transition-colors"
+              >
+                <span>Launch {f.name}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+        <div className="flex items-center gap-1.5 overflow-x-auto py-1">
+          {SYSTEM_MODULE_CATEGORIES.map((cat, idx) => (
+            <button
+              key={cat.category}
+              type="button"
+              onClick={() => setActiveIdx(idx)}
+              className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                activeIdx === idx ? 'bg-[#047857] text-white shadow-xs' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              {cat.category}
+            </button>
+          ))}
+        </div>
+      </div>
+    </section>
   );
 }

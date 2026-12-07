@@ -32,6 +32,7 @@ import type {
 import { drawSchoolLetterhead, drawSchoolPdfFooter } from '../utils/schoolPdf';
 import { Avatar } from './Avatar';
 import { Modal } from './Modal';
+import { TablePagination } from './TablePagination';
 
 const STATUS_OPTIONS: StaffAttendanceStatus[] = ['Present', 'Late', 'Absent', 'On Leave', 'Excused'];
 
@@ -55,7 +56,18 @@ export function StaffAttendanceView({ user, school }: StaffAttendanceViewProps) 
   const [date, setDate] = useState<string>(todayIso());
   const [staffTypeFilter, setStaffTypeFilter] = useState<'All' | 'Teaching' | 'Non-Teaching'>('All');
   const [departmentFilter, setDepartmentFilter] = useState<string>('All');
+  const [statusFilter, setStatusFilter] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [regPage, setRegPage] = useState<number>(1);
+  const [regLimit, setRegLimit] = useState<number>(25);
+  const [regTotal, setRegTotal] = useState<number>(0);
+  const [regTotalPages, setRegTotalPages] = useState<number>(1);
+  const [departments, setDepartments] = useState<string[]>([]);
+  const [regSummary, setRegSummary] = useState({ present: 0, late: 0, absent: 0, onLeave: 0, excused: 0, unmarked: 0, totalStaff: 0 });
+  const dirtyEditsRef = useRef<
+    Record<number, { status: StaffAttendanceStatus; check_in_time: string; check_out_time: string; remarks: string }>
+  >({});
+  const [dirtyCount, setDirtyCount] = useState(0);
 
   const [data, setData] = useState<StaffAttendanceResponse | null>(null);
   const [rows, setRows] = useState<StaffAttendanceRow[]>([]);
@@ -69,6 +81,11 @@ export function StaffAttendanceView({ user, school }: StaffAttendanceViewProps) 
   // Report state
   const [fromDate, setFromDate] = useState<string>(offsetIso(-30));
   const [toDate, setToDate] = useState<string>(todayIso());
+  const [reportQuery, setReportQuery] = useState<string>('');
+  const [reportPage, setReportPage] = useState<number>(1);
+  const [reportLimit, setReportLimit] = useState<number>(25);
+  const [reportTotal, setReportTotal] = useState<number>(0);
+  const [reportTotalPages, setReportTotalPages] = useState<number>(1);
   const [reportRows, setReportRows] = useState<StaffAttendanceReportRow[]>([]);
   const [reportLoading, setReportLoading] = useState(false);
 
@@ -98,61 +115,71 @@ export function StaffAttendanceView({ user, school }: StaffAttendanceViewProps) 
     setLoading(true);
     setError(null);
     try {
-      const res = await api.getStaffAttendance(date, staffTypeFilter);
+      const res = await api.getStaffAttendancePaginated({
+        date,
+        staffType: staffTypeFilter,
+        department: departmentFilter,
+        status: statusFilter,
+        q: searchQuery,
+        page: regPage,
+        limit: regLimit,
+      });
       setData(res);
-      setRows(res.records || []);
+      const merged = (res.records || []).map((r) => {
+        const dirty = dirtyEditsRef.current[r.teacher_id];
+        return dirty ? { ...r, ...dirty } : r;
+      });
+      setRows(merged);
+      setRegTotal(res.total ?? merged.length);
+      setRegTotalPages(res.totalPages ?? 1);
+      if (res.departments) setDepartments(res.departments);
+      if (res.summary) setRegSummary(res.summary);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Unable to load staff attendance register');
     } finally {
       setLoading(false);
     }
-  }, [date, staffTypeFilter]);
+  }, [date, staffTypeFilter, departmentFilter, statusFilter, searchQuery, regPage, regLimit]);
 
   useEffect(() => {
-    loadDaily();
+    const t = setTimeout(() => {
+      loadDaily();
+    }, 150);
+    return () => clearTimeout(t);
   }, [loadDaily]);
 
   const loadReport = useCallback(async () => {
     setReportLoading(true);
     setError(null);
     try {
-      const res = await api.getStaffAttendanceReport({
+      const res = await api.getStaffAttendanceReportPaginated({
         from: fromDate,
         to: toDate,
         staff_type: staffTypeFilter,
+        q: reportQuery,
+        page: reportPage,
+        limit: reportLimit,
       });
-      setReportRows(res);
+      setReportRows(res.items || []);
+      setReportTotal(res.total || 0);
+      setReportTotalPages(res.totalPages || 1);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Unable to load staff attendance report');
     } finally {
       setReportLoading(false);
     }
-  }, [fromDate, toDate, staffTypeFilter]);
+  }, [fromDate, toDate, staffTypeFilter, reportQuery, reportPage, reportLimit]);
 
   useEffect(() => {
     if (tab === 'report') {
-      loadReport();
+      const t = setTimeout(() => {
+        loadReport();
+      }, 150);
+      return () => clearTimeout(t);
     }
   }, [tab, loadReport]);
 
-  const departments = useMemo(() => {
-    return Array.from(new Set(rows.map((r) => r.department).filter(Boolean))).sort();
-  }, [rows]);
-
-  const visibleRows = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return rows.filter((r) => {
-      if (departmentFilter !== 'All' && r.department !== departmentFilter) return false;
-      if (!q) return true;
-      return (
-        `${r.first_name} ${r.last_name}`.toLowerCase().includes(q) ||
-        r.employee_code.toLowerCase().includes(q) ||
-        r.department.toLowerCase().includes(q) ||
-        r.designation.toLowerCase().includes(q)
-      );
-    });
-  }, [rows, departmentFilter, searchQuery]);
-
+  const visibleRows = rows;
   const canManage = Boolean(data?.canManage);
 
   async function handleSelfSign(action: 'sign_in' | 'sign_out') {
@@ -179,39 +206,73 @@ export function StaffAttendanceView({ user, school }: StaffAttendanceViewProps) 
     }
   }
 
+  function clearDirty() {
+    dirtyEditsRef.current = {};
+    setDirtyCount(0);
+  }
+
   function updateRow(teacherId: number, patch: Partial<StaffAttendanceRow>) {
     if (!canManage) return;
     setNotice(null);
-    setRows((prev) => prev.map((r) => (r.teacher_id === teacherId ? { ...r, ...patch } : r)));
+    setRows((prev) =>
+      prev.map((r) => {
+        if (r.teacher_id !== teacherId) return r;
+        const next = { ...r, ...patch };
+        dirtyEditsRef.current[teacherId] = {
+          status: (next.status || 'Present') as StaffAttendanceStatus,
+          check_in_time: next.check_in_time || '',
+          check_out_time: next.check_out_time || '',
+          remarks: next.remarks || '',
+        };
+        return next;
+      })
+    );
+    setDirtyCount(Object.keys(dirtyEditsRef.current).length);
   }
 
   function markVisiblePresent() {
     if (!canManage) return;
-    const visibleIds = new Set(visibleRows.map((r) => r.teacher_id));
     setNotice(null);
     setRows((prev) =>
-      prev.map((r) =>
-        visibleIds.has(r.teacher_id)
-          ? { ...r, status: 'Present', check_in_time: r.check_in_time || '07:45' }
-          : r
-      )
+      prev.map((r) => {
+        const nextCheckIn = r.check_in_time || '07:45';
+        dirtyEditsRef.current[r.teacher_id] = {
+          status: 'Present',
+          check_in_time: nextCheckIn,
+          check_out_time: r.check_out_time || '',
+          remarks: r.remarks || '',
+        };
+        return { ...r, status: 'Present', check_in_time: nextCheckIn };
+      })
     );
+    setDirtyCount(Object.keys(dirtyEditsRef.current).length);
   }
 
   async function handleSaveBulk() {
-    if (!canManage || rows.length === 0) return;
+    if (!canManage || (rows.length === 0 && dirtyCount === 0)) return;
     setSaving(true);
     setError(null);
     setNotice(null);
     try {
-      const payload = rows.map((r) => ({
-        teacher_id: r.teacher_id,
-        status: (r.status || 'Present') as StaffAttendanceStatus,
-        check_in_time: r.check_in_time || '',
-        check_out_time: r.check_out_time || '',
-        remarks: r.remarks || '',
-      }));
-      const res = await api.saveStaffAttendanceBulk(date, payload);
+      const mergedMap = new Map<
+        number,
+        { teacher_id: number; status: StaffAttendanceStatus; check_in_time?: string; check_out_time?: string; remarks?: string }
+      >();
+      for (const r of rows) {
+        mergedMap.set(r.teacher_id, {
+          teacher_id: r.teacher_id,
+          status: (r.status || 'Present') as StaffAttendanceStatus,
+          check_in_time: r.check_in_time || '',
+          check_out_time: r.check_out_time || '',
+          remarks: r.remarks || '',
+        });
+      }
+      for (const [idStr, edit] of Object.entries(dirtyEditsRef.current)) {
+        const tid = Number(idStr);
+        mergedMap.set(tid, { teacher_id: tid, ...edit });
+      }
+      const res = await api.saveStaffAttendanceBulk(date, Array.from(mergedMap.values()));
+      clearDirty();
       setNotice(`Saved daily staff attendance for ${res.saved} staff & non-teaching workers (${date}).`);
       await loadDaily();
     } catch (err: unknown) {
@@ -334,9 +395,16 @@ export function StaffAttendanceView({ user, school }: StaffAttendanceViewProps) 
     };
   }, [qrOpen, processStaffQr]);
 
-  function exportReportCsv() {
+  async function exportReportCsv() {
+    const allRows = await api.getStaffAttendanceReport({
+      from: fromDate,
+      to: toDate,
+      staff_type: staffTypeFilter,
+      q: reportQuery,
+    });
+    if (allRows.length === 0) return;
     const headers = ['Employee ID', 'Staff Name', 'Category', 'Department', 'Role', 'Present', 'Late', 'Absent', 'On Leave', 'Excused', 'Rate (%)'];
-    const csvRows = reportRows.map((r) => [
+    const csvRows = allRows.map((r) => [
       r.employee_code,
       r.staff_name,
       r.staff_type,
@@ -362,7 +430,13 @@ export function StaffAttendanceView({ user, school }: StaffAttendanceViewProps) 
   }
 
   async function exportReportPdf() {
-    if (reportRows.length === 0) return;
+    const allRows = await api.getStaffAttendanceReport({
+      from: fromDate,
+      to: toDate,
+      staff_type: staffTypeFilter,
+      q: reportQuery,
+    });
+    if (allRows.length === 0) return;
     const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
     const ref = `STF-ATT-${toDate.replace(/-/g, '')}`;
     const startY = await drawSchoolLetterhead(doc, school, {
@@ -374,7 +448,7 @@ export function StaffAttendanceView({ user, school }: StaffAttendanceViewProps) 
       startY,
       margin: { left: 38, right: 38, bottom: 48 },
       head: [['Staff ID', 'Employee Name', 'Category', 'Department / Role', 'Present', 'Late', 'Absent', 'Leave', 'Excused', 'Rate %']],
-      body: reportRows.map((r) => [
+      body: allRows.map((r) => [
         r.employee_code,
         r.staff_name,
         r.staff_type,
@@ -393,10 +467,10 @@ export function StaffAttendanceView({ user, school }: StaffAttendanceViewProps) 
     doc.save(`staff_attendance_report_${fromDate}_to_${toDate}.pdf`);
   }
 
-  const presentCount = rows.filter((r) => r.status === 'Present').length;
-  const lateCount = rows.filter((r) => r.status === 'Late').length;
-  const absentCount = rows.filter((r) => r.status === 'Absent').length;
-  const leaveCount = rows.filter((r) => r.status === 'On Leave' || r.status === 'Excused').length;
+  const presentCount = regSummary.present;
+  const lateCount = regSummary.late;
+  const absentCount = regSummary.absent;
+  const leaveCount = regSummary.onLeave + regSummary.excused;
 
   const myStaff = data?.myStaffRecord;
   const myAtt = data?.myAttendance;
@@ -499,7 +573,11 @@ export function StaffAttendanceView({ user, school }: StaffAttendanceViewProps) 
 
           <select
             value={staffTypeFilter}
-            onChange={(e) => setStaffTypeFilter(e.target.value as 'All' | 'Teaching' | 'Non-Teaching')}
+            onChange={(e) => {
+              setStaffTypeFilter(e.target.value as 'All' | 'Teaching' | 'Non-Teaching');
+              setRegPage(1);
+              setReportPage(1);
+            }}
             className="px-3 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200"
           >
             <option value="All">All Staff & Workers</option>
@@ -512,13 +590,20 @@ export function StaffAttendanceView({ user, school }: StaffAttendanceViewProps) 
               <input
                 type="date"
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(e) => {
+                  clearDirty();
+                  setDate(e.target.value);
+                  setRegPage(1);
+                }}
                 className="px-3 py-2 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
               />
               {departments.length > 0 && (
                 <select
                   value={departmentFilter}
-                  onChange={(e) => setDepartmentFilter(e.target.value)}
+                  onChange={(e) => {
+                    setDepartmentFilter(e.target.value);
+                    setRegPage(1);
+                  }}
                   className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200"
                 >
                   <option value="All">All Departments</option>
@@ -529,20 +614,56 @@ export function StaffAttendanceView({ user, school }: StaffAttendanceViewProps) 
                   ))}
                 </select>
               )}
+              <select
+                aria-label="Filter staff status"
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setRegPage(1);
+                }}
+                className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200"
+              >
+                <option value="All">All Statuses</option>
+                <option value="Present">Present</option>
+                <option value="Late">Late</option>
+                <option value="Absent">Absent</option>
+                <option value="On Leave">On Leave</option>
+                <option value="Excused">Excused</option>
+                <option value="Unmarked">Unmarked</option>
+              </select>
             </>
           ) : (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={reportQuery}
+                  onChange={(e) => {
+                    setReportQuery(e.target.value);
+                    setReportPage(1);
+                  }}
+                  placeholder="Search staff or ID..."
+                  className="pl-8 pr-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white w-44"
+                />
+              </div>
               <input
                 type="date"
                 value={fromDate}
-                onChange={(e) => setFromDate(e.target.value)}
+                onChange={(e) => {
+                  setFromDate(e.target.value);
+                  setReportPage(1);
+                }}
                 className="px-2.5 py-2 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
               />
               <span className="text-xs text-slate-400">to</span>
               <input
                 type="date"
                 value={toDate}
-                onChange={(e) => setToDate(e.target.value)}
+                onChange={(e) => {
+                  setToDate(e.target.value);
+                  setReportPage(1);
+                }}
                 className="px-2.5 py-2 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
               />
             </div>
@@ -557,7 +678,10 @@ export function StaffAttendanceView({ user, school }: StaffAttendanceViewProps) 
                 <input
                   type="text"
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setRegPage(1);
+                  }}
                   placeholder="Filter staff..."
                   className="pl-8 pr-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white w-44"
                 />
@@ -577,16 +701,18 @@ export function StaffAttendanceView({ user, school }: StaffAttendanceViewProps) 
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg whitespace-nowrap disabled:opacity-50"
               >
                 <CheckCheck className="w-4 h-4" />
-                <span>Mark All Present</span>
+                <span>Mark Page Present</span>
               </button>
               <button
                 type="button"
                 onClick={handleSaveBulk}
-                disabled={saving || rows.length === 0}
+                disabled={saving || (rows.length === 0 && dirtyCount === 0)}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap disabled:opacity-50"
               >
                 <Save className="w-4 h-4" />
-                <span>{saving ? 'Saving...' : 'Save Roll Call'}</span>
+                <span>
+                  {saving ? 'Saving...' : dirtyCount > 0 ? `Save Roll Call (${dirtyCount})` : 'Save Roll Call'}
+                </span>
               </button>
             </div>
           )
@@ -595,7 +721,7 @@ export function StaffAttendanceView({ user, school }: StaffAttendanceViewProps) 
             <button
               type="button"
               onClick={exportReportPdf}
-              disabled={reportRows.length === 0}
+              disabled={reportTotal === 0}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 rounded-lg disabled:opacity-50"
             >
               <FileText className="w-4 h-4" />
@@ -604,7 +730,7 @@ export function StaffAttendanceView({ user, school }: StaffAttendanceViewProps) 
             <button
               type="button"
               onClick={exportReportCsv}
-              disabled={reportRows.length === 0}
+              disabled={reportTotal === 0}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 rounded-lg disabled:opacity-50"
             >
               <Download className="w-4 h-4" />
@@ -766,6 +892,18 @@ export function StaffAttendanceView({ user, school }: StaffAttendanceViewProps) 
                 </table>
               </div>
             )}
+            <TablePagination
+              page={regPage}
+              limit={regLimit}
+              total={regTotal}
+              totalPages={regTotalPages}
+              onPageChange={setRegPage}
+              onLimitChange={(nextLimit) => {
+                setRegLimit(nextLimit);
+                setRegPage(1);
+              }}
+              noun="staff members"
+            />
           </div>
         </>
       ) : (
@@ -816,6 +954,18 @@ export function StaffAttendanceView({ user, school }: StaffAttendanceViewProps) 
               </table>
             </div>
           )}
+          <TablePagination
+            page={reportPage}
+            limit={reportLimit}
+            total={reportTotal}
+            totalPages={reportTotalPages}
+            onPageChange={setReportPage}
+            onLimitChange={(nextLimit) => {
+              setReportLimit(nextLimit);
+              setReportPage(1);
+            }}
+            noun="staff members"
+          />
         </div>
       )}
 

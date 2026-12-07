@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Modal } from './Modal';
 import {
   AlertCircle,
   ArrowRight,
@@ -859,7 +860,7 @@ export function TranscriptRequestsView({
                                   type="button"
                                   disabled={generatingPdfId === reqItem.id}
                                   onClick={() => handleDownloadTranscriptPdf(reqItem)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold text-white bg-slate-900 dark:bg-emerald-700 hover:bg-slate-800 dark:hover:bg-emerald-600 rounded-md disabled:opacity-50"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-md disabled:opacity-50"
                                   title="Download Official Registrar Transcript PDF"
                                 >
                                   <Download className="w-3.5 h-3.5" />
@@ -918,38 +919,35 @@ export function TranscriptRequestsView({
       </div>
 
       {/* Official Academic Transcript Preview Modal */}
-      {previewTranscript && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 bg-slate-50/70 dark:bg-slate-800/40">
-              <div>
-                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                  Official Academic Transcript — {previewTranscript.student.first_name} {previewTranscript.student.last_name}
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Control No: <span className="font-mono font-semibold">{previewTranscript.cumulative.verificationCode}</span> · {previewTranscript.student.is_alumni ? 'Alumni Graduate Record' : 'Active Student Record'}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => downloadOfficialTranscriptPdf(previewTranscript, school)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Download Official PDF</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewTranscript(null)}
-                  className="p-2 text-slate-500 hover:text-slate-900 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+      <Modal
+        open={previewTranscript !== null}
+        onClose={() => setPreviewTranscript(null)}
+        title={
+          previewTranscript
+            ? `Official Academic Transcript — ${previewTranscript.student.first_name} ${previewTranscript.student.last_name}`
+            : 'Official Academic Transcript'
+        }
+        subtitle={
+          previewTranscript
+            ? `Control No: ${previewTranscript.cumulative.verificationCode} · ${
+                previewTranscript.student.is_alumni ? 'Alumni Graduate Record' : 'Active Student Record'
+              }`
+            : undefined
+        }
+        maxWidth="max-w-4xl"
+      >
+        {previewTranscript && (
+          <div className="space-y-5 text-sm">
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => downloadOfficialTranscriptPdf(previewTranscript, school)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg"
+              >
+                <Download className="w-4 h-4" />
+                <span>Download Official PDF</span>
+              </button>
             </div>
-
-            <div className="p-6 overflow-y-auto space-y-5 text-sm">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-xl p-4 text-xs">
                 <div>
                   <span className="text-slate-500 dark:text-slate-400 block">Student / Alumni ID</span>
@@ -980,7 +978,7 @@ export function TranscriptRequestsView({
               ) : (
                 previewTranscript.terms.map((term) => (
                   <div key={term.term} className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                    <div className="bg-slate-900 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
+                    <div className="bg-[#faf8f3] dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
                       <span>{term.academicYear} · {term.term}</span>
                       <span className="font-mono">
                         Mean: {term.termAverage.toFixed(1)}% · Term GPA: {term.termGpa.toFixed(2)} / 4.00
@@ -1018,9 +1016,8 @@ export function TranscriptRequestsView({
                 ))
               )}
             </div>
-          </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </div>
   );
 }

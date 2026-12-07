@@ -11,6 +11,7 @@ import {
   Mail,
   Megaphone,
   MessageSquareText,
+  Pencil,
   Plus,
   Printer,
   Send,
@@ -56,13 +57,17 @@ import { useTranslation } from '../i18n';
 
 export function AnnouncementsView({
   canCreate = false,
+  canEdit,
   canDelete = false,
 }: {
   canCreate?: boolean;
+  canEdit?: boolean;
   canDelete?: boolean;
 }) {
+  const allowEdit = canEdit ?? canCreate;
   const [items, setItems] = useState<AnnouncementItem[]>([]);
   const [modalOpen, setModalOpen] = useState(false);
+  const [editingNotice, setEditingNotice] = useState<AnnouncementItem | null>(null);
   const [form, setForm] = useState({
     title: '',
     audience: 'All Parents & Staff',
@@ -78,10 +83,32 @@ export function AnnouncementsView({
     loadData();
   }, [loadData]);
 
+  function openCreate() {
+    setEditingNotice(null);
+    setForm({ title: '', audience: 'All Parents & Staff', channel: 'In-App', body: '' });
+    setModalOpen(true);
+  }
+
+  function openEdit(a: AnnouncementItem) {
+    setEditingNotice(a);
+    setForm({
+      title: a.title || '',
+      audience: a.audience || 'All Parents & Staff',
+      channel: a.channel || 'In-App',
+      body: a.body || '',
+    });
+    setModalOpen(true);
+  }
+
   async function handlePublish(e: React.FormEvent) {
     e.preventDefault();
-    await api.createAnnouncement(form);
+    if (editingNotice) {
+      await api.updateAnnouncement(editingNotice.id, form);
+    } else {
+      await api.createAnnouncement(form);
+    }
     setModalOpen(false);
+    setEditingNotice(null);
     setForm({ title: '', audience: 'All Parents & Staff', channel: 'In-App', body: '' });
     await loadData();
   }
@@ -93,7 +120,7 @@ export function AnnouncementsView({
         {canCreate && (
           <button
             type="button"
-            onClick={() => setModalOpen(true)}
+            onClick={openCreate}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
@@ -110,7 +137,7 @@ export function AnnouncementsView({
           </div>
         ) : (
           items.map((a) => (
-            <article key={a.id} className="p-5 flex items-start justify-between gap-4 hover:bg-slate-50/50">
+            <article key={a.id} className="p-5 flex items-start justify-between gap-4 hover:bg-[#faf8f3]/70">
               <div className="space-y-1.5 min-w-0">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
                   <span className="font-semibold text-[#047857]">{a.audience}</span>
@@ -123,21 +150,43 @@ export function AnnouncementsView({
                 <p className="text-xs text-slate-600 leading-relaxed">{a.body}</p>
                 <p className="text-[11px] text-slate-400">Posted by {a.author_name}</p>
               </div>
-              {canDelete && (
-                <button
-                  type="button"
-                  onClick={() => api.deleteAnnouncement(a.id).then(loadData)}
-                  className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded shrink-0"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+              {(allowEdit || canDelete) && (
+                <div className="inline-flex items-center gap-1 shrink-0">
+                  {allowEdit && (
+                    <button
+                      type="button"
+                      onClick={() => openEdit(a)}
+                      title="Edit announcement"
+                      className="p-1.5 text-slate-500 hover:text-[#047857] hover:bg-emerald-50 rounded"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                  )}
+                  {canDelete && (
+                    <button
+                      type="button"
+                      onClick={() => api.deleteAnnouncement(a.id).then(loadData)}
+                      title="Delete announcement"
+                      className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
               )}
             </article>
           ))
         )}
       </div>
 
-      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title="Publish School Announcement">
+      <Modal
+        open={modalOpen}
+        onClose={() => {
+          setModalOpen(false);
+          setEditingNotice(null);
+        }}
+        title={editingNotice ? 'Edit School Announcement' : 'Publish School Announcement'}
+      >
         <form onSubmit={handlePublish} className="space-y-4">
           <div className="space-y-3">
             <div>
@@ -190,11 +239,18 @@ export function AnnouncementsView({
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
-            <button type="button" onClick={() => setModalOpen(false)} className="px-4 py-2 text-xs text-slate-700">
+            <button
+              type="button"
+              onClick={() => {
+                setModalOpen(false);
+                setEditingNotice(null);
+              }}
+              className="px-4 py-2 text-xs text-slate-700"
+            >
               Cancel
             </button>
             <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] rounded-lg">
-              Publish Notice
+              {editingNotice ? 'Update Notice' : 'Publish Notice'}
             </button>
           </div>
         </form>
@@ -1784,7 +1840,7 @@ export function AnalyticsView({ canExport = false, school }: { canExport?: boole
               type="button"
               onClick={exportAllReportsPdf}
               disabled={exportingAllPdf}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-slate-900 dark:bg-[#047857] hover:bg-slate-800 dark:hover:bg-[#065f46] rounded-lg whitespace-nowrap shadow-sm disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#047857] dark:text-emerald-300 bg-[#faf8f3] dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-800 hover:bg-emerald-50 dark:hover:bg-emerald-900/50 rounded-lg whitespace-nowrap shadow-2xs disabled:opacity-60"
               title="Download consolidated All-in-One Executive Report PDF (Census, Classes, 30/70 Subjects, Students & Fee Ledger)"
             >
               {exportingAllPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}

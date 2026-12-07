@@ -88,6 +88,28 @@ import type {
   UserPreferences,
   UserRole,
   VisionScanResult,
+  CommunityBoardCategory,
+  CommunityBoardPost,
+  CommunityBoardStatus,
+  CreateInstallmentPlanPayload,
+  CreateScholarshipPayload,
+  FeeInstallmentPlan,
+  LostFoundStatus,
+  PayPartialPayload,
+  ReportCardAiPromptPayload,
+  ReportCardAiResult,
+  ScholarshipRecord,
+  PendingPaymentRecoveryItem,
+  CanteenItem,
+  CanteenSale,
+  VisitorPass,
+  SchoolClub,
+  ClubMembership,
+  GraduationCandidateItem,
+  GraduationCertificateItem,
+  GraduationTemplateKey,
+  ParentDirectoryEntry,
+  SchoolDepartment,
 } from './types';
 import {
   clearCachedEncryptionKey,
@@ -349,6 +371,23 @@ export const api = {
     const qs = sp.toString();
     return request<Student[]>(`/api/students${qs ? `?${qs}` : ''}`);
   },
+  getStudentsPaginated: (params?: {
+    q?: string;
+    grade?: string;
+    status?: string;
+    archived?: boolean;
+    page?: number;
+    limit?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set('q', params.q);
+    if (params?.grade) sp.set('grade', params.grade);
+    if (params?.status) sp.set('status', params.status);
+    if (params?.archived) sp.set('archived', '1');
+    sp.set('page', String(params?.page || 1));
+    sp.set('limit', String(params?.limit || 25));
+    return request<import('./types').PaginatedResponse<Student>>(`/api/students?${sp.toString()}`);
+  },
   getStudentDossier: (id: number) => request<StudentDossier>(`/api/students/${id}/dossier`),
   createStudent: (payload: Partial<Student> & { portal_password?: string }) =>
     encryptedRequest<Student>('/api/students', 'POST', payload),
@@ -374,13 +413,31 @@ export const api = {
     }),
 
   // Teachers / Staff & Payroll
-  getTeachers: (params?: { q?: string; department?: string; staff_type?: string }) => {
+  getTeachers: (params?: { q?: string; department?: string; staff_type?: string; status?: string }) => {
     const sp = new URLSearchParams();
     if (params?.q) sp.set('q', params.q);
     if (params?.department) sp.set('department', params.department);
     if (params?.staff_type) sp.set('staff_type', params.staff_type);
+    if (params?.status) sp.set('status', params.status);
     const qs = sp.toString();
     return request<Teacher[]>(`/api/teachers${qs ? `?${qs}` : ''}`);
+  },
+  getTeachersPaginated: (params?: {
+    q?: string;
+    department?: string;
+    staff_type?: string;
+    status?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set('q', params.q);
+    if (params?.department) sp.set('department', params.department);
+    if (params?.staff_type) sp.set('staff_type', params.staff_type);
+    if (params?.status) sp.set('status', params.status);
+    sp.set('page', String(params?.page || 1));
+    sp.set('limit', String(params?.limit || 25));
+    return request<import('./types').PaginatedResponse<Teacher>>(`/api/teachers?${sp.toString()}`);
   },
   getTeacherProfile: (id: number) => request<TeacherProfile>(`/api/teachers/${id}/profile`),
   createTeacher: (payload: Partial<Teacher>) =>
@@ -435,6 +492,24 @@ export const api = {
   // Attendance & QR Scan
   getAttendance: (courseId: number, date: string) =>
     request<AttendanceRecord[]>(`/api/attendance?course_id=${courseId}&date=${encodeURIComponent(date)}`),
+  getAttendancePaginated: (params: {
+    courseId: number;
+    date: string;
+    q?: string;
+    status?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const sp = new URLSearchParams({
+      course_id: String(params.courseId),
+      date: params.date,
+      page: String(params.page || 1),
+      limit: String(params.limit || 25),
+    });
+    if (params.q) sp.set('q', params.q);
+    if (params.status && params.status !== 'All') sp.set('status', params.status);
+    return request<import('./types').PaginatedResponse<AttendanceRecord>>(`/api/attendance?${sp.toString()}`);
+  },
   saveAttendanceBulk: (
     courseId: number,
     date: string,
@@ -464,6 +539,26 @@ export const api = {
   getStaffAttendance: (date: string, staffType = 'All') => {
     const sp = new URLSearchParams({ date });
     if (staffType && staffType !== 'All') sp.set('staff_type', staffType);
+    return request<StaffAttendanceResponse>(`/api/staff-attendance?${sp.toString()}`);
+  },
+  getStaffAttendancePaginated: (params: {
+    date: string;
+    staffType?: string;
+    department?: string;
+    status?: string;
+    q?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const sp = new URLSearchParams({
+      date: params.date,
+      page: String(params.page || 1),
+      limit: String(params.limit || 25),
+    });
+    if (params.staffType && params.staffType !== 'All') sp.set('staff_type', params.staffType);
+    if (params.department && params.department !== 'All') sp.set('department', params.department);
+    if (params.status && params.status !== 'All') sp.set('status', params.status);
+    if (params.q) sp.set('q', params.q);
     return request<StaffAttendanceResponse>(`/api/staff-attendance?${sp.toString()}`);
   },
   selfSignStaffAttendance: (payload: {
@@ -505,13 +600,33 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ date, qr_payload: qrPayload }),
     }),
-  getStaffAttendanceReport: (params?: { from?: string; to?: string; staff_type?: string }) => {
+  getStaffAttendanceReport: (params?: { from?: string; to?: string; staff_type?: string; q?: string }) => {
     const sp = new URLSearchParams();
     if (params?.from) sp.set('from', params.from);
     if (params?.to) sp.set('to', params.to);
     if (params?.staff_type && params.staff_type !== 'All') sp.set('staff_type', params.staff_type);
+    if (params?.q) sp.set('q', params.q);
     const qs = sp.toString();
     return request<StaffAttendanceReportRow[]>(`/api/staff-attendance/report${qs ? `?${qs}` : ''}`);
+  },
+  getStaffAttendanceReportPaginated: (params?: {
+    from?: string;
+    to?: string;
+    staff_type?: string;
+    q?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.from) sp.set('from', params.from);
+    if (params?.to) sp.set('to', params.to);
+    if (params?.staff_type && params.staff_type !== 'All') sp.set('staff_type', params.staff_type);
+    if (params?.q) sp.set('q', params.q);
+    sp.set('page', String(params?.page || 1));
+    sp.set('limit', String(params?.limit || 25));
+    return request<import('./types').PaginatedResponse<StaffAttendanceReportRow>>(
+      `/api/staff-attendance/report?${sp.toString()}`
+    );
   },
   sendSupervisorStaffAttendanceSummary: (date?: string) =>
     request<{
@@ -609,13 +724,33 @@ export const api = {
     }),
 
   // Attendance Report, Class Results, Exam Schedules, Class-Subject Mapping & Session Report
-  getAttendanceReport: (params?: { from?: string; to?: string; grade_level?: string }) => {
+  getAttendanceReport: (params?: { from?: string; to?: string; grade_level?: string; q?: string }) => {
     const sp = new URLSearchParams();
     if (params?.from) sp.set('from', params.from);
     if (params?.to) sp.set('to', params.to);
     if (params?.grade_level && params.grade_level !== 'All') sp.set('grade_level', params.grade_level);
+    if (params?.q) sp.set('q', params.q);
     const qs = sp.toString();
     return request<AttendanceReportRow[]>(`/api/attendance/report${qs ? `?${qs}` : ''}`);
+  },
+  getAttendanceReportPaginated: (params?: {
+    from?: string;
+    to?: string;
+    grade_level?: string;
+    q?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.from) sp.set('from', params.from);
+    if (params?.to) sp.set('to', params.to);
+    if (params?.grade_level && params.grade_level !== 'All') sp.set('grade_level', params.grade_level);
+    if (params?.q) sp.set('q', params.q);
+    sp.set('page', String(params?.page || 1));
+    sp.set('limit', String(params?.limit || 25));
+    return request<import('./types').PaginatedResponse<AttendanceReportRow>>(
+      `/api/attendance/report?${sp.toString()}`
+    );
   },
   getClassResults: (gradeLevel: string, term: string) =>
     request<ClassResultsResponse>(
@@ -630,6 +765,8 @@ export const api = {
   },
   createExamSchedule: (payload: Partial<ExamScheduleItem>) =>
     request<ExamScheduleItem>('/api/exam-schedules', { method: 'POST', body: JSON.stringify(payload) }),
+  updateExamSchedule: (id: number, payload: Partial<ExamScheduleItem>) =>
+    request<ExamScheduleItem>(`/api/exam-schedules/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteExamSchedule: (id: number) =>
     request<{ deleted: boolean }>(`/api/exam-schedules/${id}`, { method: 'DELETE' }),
 
@@ -725,12 +862,23 @@ export const api = {
   getFeeStructures: () => request<FeeStructure[]>('/api/fee-structures'),
   createFeeStructure: (payload: Partial<FeeStructure>) =>
     request<FeeStructure>('/api/fee-structures', { method: 'POST', body: JSON.stringify(payload) }),
+  updateFeeStructure: (id: number, payload: Partial<FeeStructure>) =>
+    request<FeeStructure>(`/api/fee-structures/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteFeeStructure: (id: number) =>
     request<{ deleted: boolean }>(`/api/fee-structures/${id}`, { method: 'DELETE' }),
 
   getInvoices: (status?: string) => {
     const qs = status && status !== 'All' ? `?status=${encodeURIComponent(status)}` : '';
     return request<FeeInvoice[]>(`/api/invoices${qs}`);
+  },
+  getInvoicesPaginated: (params?: { status?: string; q?: string; grade?: string; page?: number; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.status && params.status !== 'All') sp.set('status', params.status);
+    if (params?.q) sp.set('q', params.q);
+    if (params?.grade && params.grade !== 'All') sp.set('grade', params.grade);
+    sp.set('page', String(params?.page || 1));
+    sp.set('limit', String(params?.limit || 25));
+    return request<import('./types').PaginatedResponse<FeeInvoice>>(`/api/invoices?${sp.toString()}`);
   },
   createInvoice: (payload: {
     student_id: number;
@@ -746,6 +894,7 @@ export const api = {
     payload: {
       gateway: 'paystack' | 'flutterwave' | 'mtn_momo' | 'vodafone_cash';
       phone_or_email?: string;
+      force_retry?: boolean;
     }
   ) =>
     request<{
@@ -759,6 +908,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  getPendingRecoveryTransactions: () =>
+    request<PendingPaymentRecoveryItem[]>('/api/payments/pending-recovery'),
   verifyPaystackPayment: (reference: string) =>
     request<{ success: boolean; status: string; invoice?: FeeInvoice; message: string }>(
       '/api/payments/paystack/verify',
@@ -777,8 +928,27 @@ export const api = {
     ),
 
   getExpenses: () => request<ExpenseRecord[]>('/api/expenses'),
+  getExpensesPaginated: (params?: {
+    q?: string;
+    category?: string;
+    from?: string;
+    to?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set('q', params.q);
+    if (params?.category && params.category !== 'All') sp.set('category', params.category);
+    if (params?.from) sp.set('from', params.from);
+    if (params?.to) sp.set('to', params.to);
+    sp.set('page', String(params?.page || 1));
+    sp.set('limit', String(params?.limit || 25));
+    return request<import('./types').PaginatedResponse<ExpenseRecord>>(`/api/expenses?${sp.toString()}`);
+  },
   createExpense: (payload: Partial<ExpenseRecord>) =>
     request<ExpenseRecord>('/api/expenses', { method: 'POST', body: JSON.stringify(payload) }),
+  updateExpense: (id: number, payload: Partial<ExpenseRecord>) =>
+    request<ExpenseRecord>(`/api/expenses/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteExpense: (id: number) =>
     request<{ deleted: boolean; archived?: boolean }>(`/api/expenses/${id}`, { method: 'DELETE' }),
   getFinanceSummary: () => request<FinanceSummary>('/api/finance/summary'),
@@ -846,6 +1016,28 @@ export const api = {
   ) => request<{ updated: boolean; id: number; questions: StructuredQuestion[] }>(`/api/question-banks/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteQuestionBank: (id: number) =>
     request<{ deleted: boolean }>(`/api/question-banks/${id}`, { method: 'DELETE' }),
+
+  extractHomeworkQuestionsFromDocument: (payload: {
+    fileData?: string;
+    textContent?: string;
+    mimeType: string;
+    fileName: string;
+    startQuestion?: number;
+    endQuestion?: number;
+    assessmentType?: AssessmentType;
+  }) =>
+    request<{
+      title: string;
+      instructions: string;
+      totalDetectedInDocument: number;
+      rangeStart: number;
+      rangeEnd: number;
+      summary: string;
+      questions: Array<StructuredQuestion & { number?: string }>;
+    }>('/api/homework/vision-extract', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   getHomework: () => request<HomeworkItem[]>('/api/homework'),
   createHomework: (payload: {
@@ -974,6 +1166,8 @@ export const api = {
   getLibraryBooks: () => request<LibraryBook[]>('/api/library/books'),
   createLibraryBook: (payload: Partial<LibraryBook>) =>
     request<LibraryBook>('/api/library/books', { method: 'POST', body: JSON.stringify(payload) }),
+  updateLibraryBook: (id: number, payload: Partial<LibraryBook>) =>
+    request<LibraryBook>(`/api/library/books/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteLibraryBook: (id: number) =>
     request<{ deleted: boolean }>(`/api/library/books/${id}`, { method: 'DELETE' }),
   getLibraryLoans: () => request<LibraryLoan[]>('/api/library/loans'),
@@ -985,6 +1179,8 @@ export const api = {
   getTransportRoutes: () => request<TransportRoute[]>('/api/transport/routes'),
   createTransportRoute: (payload: Partial<TransportRoute>) =>
     request<TransportRoute>('/api/transport/routes', { method: 'POST', body: JSON.stringify(payload) }),
+  updateTransportRoute: (id: number, payload: Partial<TransportRoute>) =>
+    request<TransportRoute>(`/api/transport/routes/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteTransportRoute: (id: number) =>
     request<{ deleted: boolean }>(`/api/transport/routes/${id}`, { method: 'DELETE' }),
   getTransportAssignments: () => request<TransportAssignment[]>('/api/transport/assignments'),
@@ -999,6 +1195,8 @@ export const api = {
   getHostelRooms: () => request<HostelRoom[]>('/api/hostel/rooms'),
   createHostelRoom: (payload: Partial<HostelRoom>) =>
     request<HostelRoom>('/api/hostel/rooms', { method: 'POST', body: JSON.stringify(payload) }),
+  updateHostelRoom: (id: number, payload: Partial<HostelRoom>) =>
+    request<HostelRoom>(`/api/hostel/rooms/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   getHostelAllocations: () => request<HostelAllocation[]>('/api/hostel/allocations'),
   allocateHostel: (payload: { room_id: number; student_id: number; bed_no: string }) =>
     request<{ allocated: boolean }>('/api/hostel/allocations', {
@@ -1011,6 +1209,8 @@ export const api = {
   getInventoryItems: () => request<InventoryItem[]>('/api/inventory'),
   createInventoryItem: (payload: Partial<InventoryItem>) =>
     request<InventoryItem>('/api/inventory', { method: 'POST', body: JSON.stringify(payload) }),
+  updateInventoryItem: (id: number, payload: Partial<InventoryItem>) =>
+    request<InventoryItem>(`/api/inventory/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   updateInventoryQuantity: (id: number, quantity: number) =>
     request<InventoryItem>(`/api/inventory/${id}`, {
       method: 'PATCH',
@@ -1023,6 +1223,8 @@ export const api = {
   getAnnouncements: () => request<AnnouncementItem[]>('/api/announcements'),
   createAnnouncement: (payload: { title: string; audience: string; channel: string; body: string }) =>
     request<AnnouncementItem>('/api/announcements', { method: 'POST', body: JSON.stringify(payload) }),
+  updateAnnouncement: (id: number, payload: { title: string; audience: string; channel: string; body: string }) =>
+    request<AnnouncementItem>(`/api/announcements/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteAnnouncement: (id: number) =>
     request<{ deleted: boolean }>(`/api/announcements/${id}`, { method: 'DELETE' }),
 
@@ -1306,6 +1508,21 @@ export const api = {
     const qs = sp.toString();
     return request<AuditLogEntry[]>(`/api/audit-logs${qs ? `?${qs}` : ''}`);
   },
+  getAuditLogsPaginated: (params?: {
+    module_key?: string;
+    action?: string;
+    q?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.module_key && params.module_key !== 'All') sp.set('module_key', params.module_key);
+    if (params?.action && params.action !== 'All') sp.set('action', params.action);
+    if (params?.q) sp.set('q', params.q);
+    sp.set('page', String(params?.page || 1));
+    sp.set('limit', String(params?.limit || 25));
+    return request<import('./types').PaginatedResponse<AuditLogEntry>>(`/api/audit-logs?${sp.toString()}`);
+  },
   exportBackup: () => request<Record<string, unknown>>('/api/admin/backup'),
   restoreBackup: (payload: Record<string, unknown>) =>
     request<{ restored: boolean; school: School }>('/api/admin/restore', {
@@ -1400,5 +1617,200 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  // Extended Campus Modules: Canteen, Visitor Security, Clubs, Graduation, Parents & Departments
+  getCanteenItems: () => request<CanteenItem[]>('/api/canteen/items'),
+  createCanteenItem: (payload: Partial<CanteenItem>) =>
+    request<CanteenItem>('/api/canteen/items', { method: 'POST', body: JSON.stringify(payload) }),
+  updateCanteenItem: (id: number, payload: Partial<CanteenItem>) =>
+    request<CanteenItem>(`/api/canteen/items/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteCanteenItem: (id: number) =>
+    request<{ deleted: boolean }>(`/api/canteen/items/${id}`, { method: 'DELETE' }),
+  getCanteenDailyPerformance: () => request<import('./types').CanteenDailyPerformance>('/api/canteen/daily-performance'),
+  getCanteenSales: (params?: { q?: string; status?: string; order_type?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set('q', params.q);
+    if (params?.status && params.status !== 'All') sp.set('status', params.status);
+    if (params?.order_type && params.order_type !== 'All') sp.set('order_type', params.order_type);
+    const qs = sp.toString();
+    return request<CanteenSale[]>(`/api/canteen/sales${qs ? `?${qs}` : ''}`);
+  },
+  getCanteenSalesPaginated: (params?: {
+    q?: string;
+    status?: string;
+    order_type?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set('q', params.q);
+    if (params?.status && params.status !== 'All') sp.set('status', params.status);
+    if (params?.order_type && params.order_type !== 'All') sp.set('order_type', params.order_type);
+    sp.set('page', String(params?.page || 1));
+    sp.set('limit', String(params?.limit || 15));
+    return request<import('./types').PaginatedResponse<CanteenSale>>(`/api/canteen/sales?${sp.toString()}`);
+  },
+  createCanteenSale: (payload: {
+    item_id?: number;
+    quantity?: number;
+    items?: Array<{ item_id: number; quantity: number }>;
+    student_id?: number | null;
+    buyer_label?: string;
+    payment_method?: string;
+    order_type?: 'Pre-order' | 'Counter POS';
+    pickup_time?: string;
+    pickup_notes?: string;
+  }) =>
+    request<CanteenSale | { orders: CanteenSale[]; pickup_code?: string; pickup_time?: string }>('/api/canteen/sales', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateCanteenSaleStatus: (
+    id: number,
+    order_status: 'Pending' | 'Preparing' | 'Prepared' | 'Ready for Pickup' | 'Picked Up' | 'Completed'
+  ) =>
+    request<CanteenSale>(`/api/canteen/sales/${id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ order_status }),
+    }),
+  deleteCanteenSale: (id: number) =>
+    request<{ deleted: boolean; stock_restored?: boolean }>(`/api/canteen/sales/${id}`, { method: 'DELETE' }),
+
+  getVisitorPasses: () => request<VisitorPass[]>('/api/security/visitors'),
+  getVisitorPassesPaginated: (params?: { q?: string; status?: string; page?: number; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set('q', params.q);
+    if (params?.status && params.status !== 'All') sp.set('status', params.status);
+    sp.set('page', String(params?.page || 1));
+    sp.set('limit', String(params?.limit || 25));
+    return request<import('./types').PaginatedResponse<VisitorPass>>(`/api/security/visitors?${sp.toString()}`);
+  },
+  createVisitorPass: (payload: Partial<VisitorPass>) =>
+    request<VisitorPass>('/api/security/visitors', { method: 'POST', body: JSON.stringify(payload) }),
+  updateVisitorPass: (id: number, payload: Partial<VisitorPass>) =>
+    request<VisitorPass>(`/api/security/visitors/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  checkoutVisitorPass: (id: number) =>
+    request<VisitorPass>(`/api/security/visitors/${id}/checkout`, { method: 'PATCH', body: JSON.stringify({}) }),
+  deleteVisitorPass: (id: number) =>
+    request<{ deleted: boolean }>(`/api/security/visitors/${id}`, { method: 'DELETE' }),
+
+  getClubs: () => request<SchoolClub[]>('/api/clubs'),
+  createClub: (payload: Partial<SchoolClub>) =>
+    request<SchoolClub>('/api/clubs', { method: 'POST', body: JSON.stringify(payload) }),
+  updateClub: (id: number, payload: Partial<SchoolClub>) =>
+    request<SchoolClub>(`/api/clubs/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteClub: (id: number) =>
+    request<{ deleted: boolean }>(`/api/clubs/${id}`, { method: 'DELETE' }),
+  getClubMembers: (clubId: number) => request<ClubMembership[]>(`/api/clubs/${clubId}/members`),
+  addClubMember: (clubId: number, payload: { student_id: number; role_in_club?: string }) =>
+    request<ClubMembership>(`/api/clubs/${clubId}/members`, { method: 'POST', body: JSON.stringify(payload) }),
+  removeClubMember: (clubId: number, memberId: number) =>
+    request<{ deleted: boolean }>(`/api/clubs/${clubId}/members/${memberId}`, { method: 'DELETE' }),
+
+  getGraduationCandidates: () => request<GraduationCandidateItem[]>('/api/graduation/candidates'),
+  getGraduationCertificates: () => request<GraduationCertificateItem[]>('/api/graduation/certificates'),
+  issueGraduationCertificate: (payload: {
+    student_id: number;
+    template_key: GraduationTemplateKey;
+    award_title: string;
+    honours_label?: string;
+    graduation_year?: string;
+    issued_date?: string;
+    citation_text?: string;
+  }) =>
+    request<GraduationCertificateItem>('/api/graduation/certificates', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateGraduationCertificate: (id: number, payload: Partial<GraduationCertificateItem>) =>
+    request<GraduationCertificateItem>(`/api/graduation/certificates/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteGraduationCertificate: (id: number) =>
+    request<{ deleted: boolean }>(`/api/graduation/certificates/${id}`, { method: 'DELETE' }),
+
+  getParentsDirectory: () => request<ParentDirectoryEntry[]>('/api/parents'),
+  getParentsDirectoryPaginated: (params?: { q?: string; page?: number; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set('q', params.q);
+    sp.set('page', String(params?.page || 1));
+    sp.set('limit', String(params?.limit || 25));
+    return request<import('./types').PaginatedResponse<ParentDirectoryEntry>>(`/api/parents?${sp.toString()}`);
+  },
+  updateGuardianInfo: (payload: {
+    student_ids: number[];
+    guardian_name: string;
+    guardian_phone: string;
+    email?: string;
+  }) => request<{ updated: number }>('/api/parents/guardian', { method: 'PUT', body: JSON.stringify(payload) }),
+
+  getDepartments: () => request<SchoolDepartment[]>('/api/departments'),
+  createDepartment: (payload: Partial<SchoolDepartment>) =>
+    request<SchoolDepartment>('/api/departments', { method: 'POST', body: JSON.stringify(payload) }),
+  updateDepartment: (id: number, payload: Partial<SchoolDepartment>) =>
+    request<SchoolDepartment>(`/api/departments/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteDepartment: (id: number) =>
+    request<{ deleted: boolean }>(`/api/departments/${id}`, { method: 'DELETE' }),
+
+  // AI Automated Report Card Comment Generator
+  generateAiReportComments: (payload: ReportCardAiPromptPayload) =>
+    request<ReportCardAiResult>('/api/terminal-report/ai-comments', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Campus Community Board & Lost and Found Hub
+  getCommunityBoardPosts: (params?: { category?: string; status?: string; q?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.category) sp.set('category', params.category);
+    if (params?.status) sp.set('status', params.status);
+    if (params?.q) sp.set('q', params.q);
+    const qs = sp.toString();
+    return request<CommunityBoardPost[]>(`/api/community-board${qs ? `?${qs}` : ''}`);
+  },
+  createCommunityBoardPost: (payload: Partial<CommunityBoardPost>) =>
+    request<CommunityBoardPost>('/api/community-board', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateCommunityBoardPostStatus: (
+    id: number,
+    payload: { status?: CommunityBoardStatus; lost_found_status?: LostFoundStatus }
+  ) =>
+    request<CommunityBoardPost>(`/api/community-board/${id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteCommunityBoardPost: (id: number) =>
+    request<{ deleted: boolean }>(`/api/community-board/${id}`, { method: 'DELETE' }),
+
+  // Automated Fee Installments & Scholarships
+  getScholarships: () => request<ScholarshipRecord[]>('/api/scholarships'),
+  createScholarship: (payload: CreateScholarshipPayload) =>
+    request<ScholarshipRecord>('/api/scholarships', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteScholarship: (id: number) =>
+    request<{ deleted: boolean }>(`/api/scholarships/${id}`, { method: 'DELETE' }),
+  createInvoiceInstallmentPlan: (invoiceId: number, payload: CreateInstallmentPlanPayload) =>
+    request<FeeInstallmentPlan[]>(`/api/invoices/${invoiceId}/installments`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getInvoiceInstallments: (invoiceId: number) =>
+    request<FeeInstallmentPlan[]>(`/api/invoices/${invoiceId}/installments`),
+  payInvoicePartial: (invoiceId: number, payload: PayPartialPayload) =>
+    request<FeeInvoice>(`/api/invoices/${invoiceId}/pay-partial`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getAllFeeInstallments: (params?: { status?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.status) sp.set('status', params.status);
+    const qs = sp.toString();
+    return request<FeeInstallmentPlan[]>(`/api/fee-installments${qs ? `?${qs}` : ''}`);
+  },
 };
 

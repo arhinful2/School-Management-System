@@ -1,3 +1,4 @@
+import React, { useMemo, useState } from 'react';
 import { Avatar } from './Avatar';
 import {
   Archive,
@@ -8,12 +9,14 @@ import {
   Bell,
   BookMarked,
   BookOpen,
+  Building,
   Building2,
   Bus,
   CalendarCheck,
   CalendarClock,
   ClipboardCheck,
   ClipboardList,
+  Contact2,
   CreditCard,
   FileSpreadsheet,
   FileText,
@@ -32,15 +35,20 @@ import {
   MessageSquare,
   MessageSquareText,
   Package,
+  PanelLeftClose,
   Receipt,
+  Search,
   Settings,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   TrendingUp,
+  Trophy,
   UserCheck,
   UserPlus,
   Users,
+  UtensilsCrossed,
   Wallet,
   X,
   Zap,
@@ -101,7 +109,13 @@ export type NavSection =
   | 'students_guide'
   | 'student_voice'
   | 'campus_map'
-  | 'ai_assistant';
+  | 'ai_assistant'
+  | 'canteen'
+  | 'visitor_security'
+  | 'clubs'
+  | 'graduation_certs'
+  | 'parents_dir'
+  | 'departments';
 
 interface SidebarProps {
   active: NavSection;
@@ -110,6 +124,8 @@ interface SidebarProps {
   school: School;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
   onOpenPublicSite: () => void;
   onSignOut: () => void;
 }
@@ -175,6 +191,19 @@ const ALL_NAV_GROUPS: NavGroup[] = [
         staffOnly: true,
         icon: FileText,
       },
+      {
+        id: 'parents_dir',
+        label: 'Parents & Guardians',
+        moduleKey: 'student_management',
+        staffOnly: true,
+        icon: Contact2,
+      },
+      {
+        id: 'graduation_certs',
+        label: 'Graduation & Certificates',
+        moduleKey: 'student_management',
+        icon: Award,
+      },
     ],
   },
   {
@@ -225,6 +254,7 @@ const ALL_NAV_GROUPS: NavGroup[] = [
       },
       { id: 'timetable', label: 'Timetable', moduleKey: 'timetable', icon: CalendarClock },
       { id: 'homework', label: 'Homework', moduleKey: 'homework_assignments', icon: ClipboardCheck },
+      { id: 'departments', label: 'Departments & Faculties', moduleKey: 'class_department', staffOnly: true, icon: Building },
     ],
   },
   {
@@ -251,6 +281,9 @@ const ALL_NAV_GROUPS: NavGroup[] = [
       { id: 'campus_map', label: 'Campus & Bus Map', icon: MapPin },
       { id: 'hostel', label: 'Hostel / Boarding', moduleKey: 'hostel', icon: BedDouble },
       { id: 'inventory', label: 'Inventory', moduleKey: 'inventory', staffOnly: true, icon: Package },
+      { id: 'canteen', label: 'Canteen & Cafeteria', icon: UtensilsCrossed },
+      { id: 'clubs', label: 'Clubs & Societies', icon: Trophy },
+      { id: 'visitor_security', label: 'Security & Gate Pass', staffOnly: true, icon: Shield },
       { id: 'health_clinic', label: 'UHS e-Health Clinic', icon: HeartPulse },
     ],
   },
@@ -306,29 +339,62 @@ export function canAccessNavItem(item: NavItem, user: AuthUser, school: School):
   });
 }
 
-export function Sidebar({
+function SidebarComponent({
   active,
   onSelect,
   user,
   school,
   mobileOpen,
   onCloseMobile,
+  collapsed = false,
+  onToggleCollapse,
   onOpenPublicSite,
   onSignOut,
 }: SidebarProps) {
   const { t, tGroup, tNavLabel } = useTranslation();
-  const navGroups = ALL_NAV_GROUPS.map((group) => ({
-    ...group,
-    items: group.items.filter((item) => canAccessNavItem(item, user, school)),
-  })).filter((g) => g.items.length > 0);
+  const [navQuery, setNavQuery] = useState('');
+
+  const accessibleGroups = useMemo(
+    () =>
+      ALL_NAV_GROUPS.map((group) => ({
+        ...group,
+        items: group.items.filter((item) => canAccessNavItem(item, user, school)),
+      })).filter((g) => g.items.length > 0),
+    [user, school]
+  );
+
+  const normalizedQuery = navQuery.trim().toLowerCase();
+
+  const navGroups = useMemo(() => {
+    if (!normalizedQuery) return accessibleGroups;
+    return accessibleGroups
+      .map((group) => {
+        const translatedGroup = tGroup(group.group);
+        const groupMatches =
+          group.group.toLowerCase().includes(normalizedQuery) ||
+          translatedGroup.toLowerCase().includes(normalizedQuery);
+        const filteredItems = groupMatches
+          ? group.items
+          : group.items.filter((item) => {
+              const translated = tNavLabel(item.id, item.label).toLowerCase();
+              return (
+                translated.includes(normalizedQuery) ||
+                item.label.toLowerCase().includes(normalizedQuery) ||
+                item.id.replace(/_/g, ' ').includes(normalizedQuery)
+              );
+            });
+        return { ...group, items: filteredItems };
+      })
+      .filter((g) => g.items.length > 0);
+  }, [accessibleGroups, normalizedQuery, tGroup, tNavLabel]);
 
   const roleLabel = user.roleName || user.role;
 
-  const content = (
-    <div className="flex flex-col h-full bg-[#062e23] text-emerald-50 w-64 border-r border-[#0b3e30]">
-      {/* Top School & Role Lockup */}
-      <div className="px-4 py-4 border-b border-[#0b3e30] flex items-center justify-between gap-2">
-        <div className="flex items-center gap-3 min-w-0">
+  const renderSidebarBody = (isMobileDrawer: boolean) => (
+    <div className="flex flex-col h-full bg-[#062e23] text-emerald-50 w-64 border-r border-[#0b3e30] select-none">
+      {/* Top School & Role Lockup + Collapse / Close Controls */}
+      <div className="px-4 py-3.5 bg-[#062e23] border-b border-[#0b3e30] flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           {user.role === 'admin' && (school.logo_url || school.crest_url) ? (
             <img
               src={school.logo_url || school.crest_url}
@@ -336,7 +402,7 @@ export function Sidebar({
               className="w-9 h-9 rounded-full object-cover border border-emerald-500/30 bg-[#059669] shrink-0"
             />
           ) : user.role === 'admin' ? (
-            <div className="w-9 h-9 rounded-full bg-[#059669] text-white flex items-center justify-center font-display font-bold text-sm shrink-0 border border-emerald-400/40 shadow-xs">
+            <div className="w-9 h-9 rounded-full bg-[#059669] text-white flex items-center justify-center font-display font-bold text-sm shrink-0 shadow-xs">
               {school.name.slice(0, 2).toUpperCase()}
             </div>
           ) : (
@@ -352,78 +418,149 @@ export function Sidebar({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onCloseMobile}
-          aria-label="Close navigation"
-          className="lg:hidden p-1.5 text-emerald-200 hover:text-white rounded-md"
-        >
-          <X className="w-4 h-4" />
-        </button>
+
+        {isMobileDrawer ? (
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            aria-label="Close navigation"
+            className="p-1.5 text-emerald-200 hover:text-white hover:bg-[#0b3e30] rounded-lg transition-colors shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        ) : (
+          onToggleCollapse && (
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              aria-label="Collapse sidebar navigation"
+              title="Hide Sidebar"
+              className="hidden lg:inline-flex p-1.5 text-emerald-200 hover:text-white hover:bg-[#0b3e30] rounded-lg border border-transparent hover:border-emerald-700/50 transition-colors shrink-0"
+            >
+              <PanelLeftClose className="w-4 h-4" />
+            </button>
+          )
+        )}
+      </div>
+
+      {/* Live Sidebar Feature Search */}
+      <div className="px-3 pt-3 pb-2 bg-[#062e23] border-b border-[#0b3e30] shrink-0">
+        <div className="relative flex items-center bg-[#0b3e30] border border-emerald-700/50 rounded-lg focus-within:border-emerald-400 focus-within:ring-2 focus-within:ring-emerald-400/20 shadow-2xs transition-all">
+          <Search className="w-3.5 h-3.5 text-emerald-300 ml-2.5 shrink-0 pointer-events-none" />
+          <input
+            type="search"
+            value={navQuery}
+            onChange={(e) => setNavQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && navQuery) {
+                e.preventDefault();
+                setNavQuery('');
+              } else if (e.key === 'Enter' && navGroups[0]?.items[0]) {
+                e.preventDefault();
+                onSelect(navGroups[0].items[0].id);
+                onCloseMobile();
+              }
+            }}
+            placeholder="Find feature or module..."
+            aria-label="Search sidebar features"
+            className="w-full bg-transparent px-2 py-1.5 text-xs text-white placeholder:text-emerald-300/60 focus:outline-none"
+          />
+          {navQuery && (
+            <button
+              type="button"
+              onClick={() => setNavQuery('')}
+              aria-label="Clear sidebar search"
+              className="p-1 mr-1 text-emerald-300 hover:text-white rounded-md"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Grouped Dynamic Navigation */}
       <nav className="flex-1 px-3 py-3 space-y-4 overflow-y-auto app-scroll" aria-label="Primary navigation">
-        {navGroups.map((group) => (
-          <div key={group.group} className="space-y-1">
-            <p className="px-3 text-[10px] font-bold uppercase tracking-[0.14em] text-emerald-400/80">
-              {tGroup(group.group)}
-            </p>
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              const isActive = active === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    onSelect(item.id);
-                    onCloseMobile();
-                  }}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
-                    isActive
-                      ? 'bg-[#059669] text-white font-semibold shadow-xs'
-                      : 'text-emerald-100/80 hover:bg-[#0b3e30] hover:text-white'
-                  }`}
-                >
-                  <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-emerald-300/80'}`} />
-                  <span className="truncate">{tNavLabel(item.id, item.label)}</span>
-                </button>
-              );
-            })}
+        {navGroups.length === 0 ? (
+          <div className="bg-[#0b3e30] border border-emerald-700/50 rounded-xl p-4 text-center space-y-2">
+            <p className="text-xs font-semibold text-white">No matching feature found</p>
+            <p className="text-[11px] text-emerald-300">Try searching for fees, attendance, reports, or students.</p>
+            <button
+              type="button"
+              onClick={() => setNavQuery('')}
+              className="px-3 py-1 text-[11px] font-semibold text-white bg-[#059669] hover:bg-[#047857] rounded-md transition-colors"
+            >
+              Reset Filter
+            </button>
           </div>
-        ))}
+        ) : (
+          navGroups.map((group) => (
+            <div key={group.group} className="space-y-1">
+              <p className="px-2.5 text-[10px] font-bold uppercase tracking-[0.14em] text-emerald-400/90">
+                {tGroup(group.group)}
+              </p>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const isActive = active === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      onSelect(item.id);
+                      onCloseMobile();
+                    }}
+                    className={`group w-full flex items-center gap-2.5 px-2.5 py-2 text-[13px] font-medium rounded-lg transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+                      isActive
+                        ? 'bg-[#059669] text-white font-semibold shadow-xs'
+                        : 'text-emerald-100/90 hover:bg-[#0b3e30] hover:text-white'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-4 h-4 shrink-0 transition-colors ${
+                        isActive ? 'text-white' : 'text-emerald-300 group-hover:text-white'
+                      }`}
+                    />
+                    <span className="truncate">{tNavLabel(item.id, item.label)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))
+        )}
       </nav>
 
       {/* Footer */}
-      <div className="px-3 py-3 border-t border-[#0b3e30] space-y-2">
+      <div className="px-3 py-3 bg-[#062e23] border-t border-[#0b3e30] space-y-2 shrink-0">
         <button
           type="button"
           onClick={() => {
             onSelect('user_profile');
             onCloseMobile();
           }}
-          className="w-full text-left px-2 py-1.5 rounded-md hover:bg-[#0b3e30] transition-colors"
+          className="w-full flex items-center gap-2.5 text-left px-2 py-1.5 rounded-lg hover:bg-[#0b3e30] transition-colors"
         >
-          <p className="text-xs font-semibold text-white truncate">{user.fullName}</p>
-          <p className="text-[11px] text-emerald-300/80 truncate">{user.email}</p>
+          <Avatar name={user.fullName} photoUrl={user.avatar_url} size="sm" />
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-semibold text-white truncate">{user.fullName}</p>
+            <p className="text-[11px] text-emerald-300/80 truncate">{user.email}</p>
+          </div>
         </button>
 
         <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
             onClick={onOpenPublicSite}
-            className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-emerald-100 bg-[#0b3e30] hover:bg-[#115240] rounded-md transition-colors whitespace-nowrap"
+            className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-100 bg-[#0b3e30] hover:bg-[#115240] rounded-lg transition-colors whitespace-nowrap"
           >
-            <Globe className="w-3.5 h-3.5" />
+            <Globe className="w-3.5 h-3.5 text-emerald-300" />
             <span>{t('ui.overview')}</span>
           </button>
           <button
             type="button"
             onClick={onSignOut}
-            className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-emerald-100 bg-[#0b3e30] hover:bg-red-900/60 rounded-md transition-colors whitespace-nowrap"
+            className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-100 bg-[#0b3e30] hover:bg-red-900/70 rounded-lg transition-colors whitespace-nowrap"
           >
-            <LogOut className="w-3.5 h-3.5" />
+            <LogOut className="w-3.5 h-3.5 text-emerald-300" />
             <span>{t('ui.signOut')}</span>
           </button>
         </div>
@@ -433,15 +570,24 @@ export function Sidebar({
 
   return (
     <>
-      <aside className="hidden lg:block lg:sticky lg:top-0 lg:h-screen shrink-0">{content}</aside>
+      <aside
+        aria-hidden={collapsed}
+        className={`hidden lg:block lg:sticky lg:top-0 lg:h-screen shrink-0 overflow-hidden transition-[width,opacity] duration-250 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          collapsed ? 'lg:w-0 lg:opacity-0 pointer-events-none' : 'lg:w-64 lg:opacity-100'
+        }`}
+      >
+        {renderSidebarBody(false)}
+      </aside>
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs" onClick={onCloseMobile} />
-          <aside className="relative z-10 h-full max-w-[85vw]">{content}</aside>
+          <aside className="relative z-10 h-full max-w-[85vw] animate-slide-fade">{renderSidebarBody(true)}</aside>
         </div>
       )}
     </>
   );
 }
+
+export const Sidebar = React.memo(SidebarComponent);
 
 export { Bell };

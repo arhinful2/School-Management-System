@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   CalendarClock,
@@ -14,13 +15,16 @@ import {
   FileText,
   GripVertical,
   LayoutList,
+  Loader2,
   Lock,
   Pencil,
   Plus,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { api } from '../api';
 import type {
@@ -822,69 +826,160 @@ export function HomeworkView({
     course_id: '',
     due_date: new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10),
     time_limit_minutes: '20',
-    seb_required: false,
+    seb_required: true,
     auto_grade: true,
     shuffle_questions: false,
     show_score_immediately: true,
     max_points: '20',
   });
   const [questionsDraft, setQuestionsDraft] = useState<StructuredQuestion[]>([]);
+  const [aiScanningPdf, setAiScanningPdf] = useState(false);
+  const [aiExtractError, setAiExtractError] = useState<string | null>(null);
+  const [aiRangePreset, setAiRangePreset] = useState<'1-25' | '26-50' | '51-75' | '76-100' | 'custom'>('1-25');
+  const [aiCustomStart, setAiCustomStart] = useState('1');
+  const [aiCustomEnd, setAiCustomEnd] = useState('25');
+  const [aiPreviewData, setAiPreviewData] = useState<{
+    title: string;
+    instructions: string;
+    totalDetectedInDocument: number;
+    rangeStart: number;
+    rangeEnd: number;
+    summary: string;
+    fileName: string;
+    questions: Array<StructuredQuestion & { number?: string }>;
+  } | null>(null);
+  const [aiSelectedIds, setAiSelectedIds] = useState<Set<string>>(new Set());
+  const lastUploadedDocRef = useRef<{
+    fileData?: string;
+    textContent?: string;
+    mimeType: string;
+    fileName: string;
+  } | null>(null);
+
+  function getActiveQuestionRange(preset = aiRangePreset, customStartStr = aiCustomStart, customEndStr = aiCustomEnd) {
+    if (preset === '1-25') return { startQuestion: 1, endQuestion: 25 };
+    if (preset === '26-50') return { startQuestion: 26, endQuestion: 50 };
+    if (preset === '51-75') return { startQuestion: 51, endQuestion: 75 };
+    if (preset === '76-100') return { startQuestion: 76, endQuestion: 100 };
+    const s = Math.max(1, Number(customStartStr) || 1);
+    const e = Math.max(s, Math.min(s + 44, Number(customEndStr) || s + 24));
+    return { startQuestion: s, endQuestion: e };
+  }
+
+  async function runAiQuestionExtraction(
+    sourcePayload: { fileData?: string; textContent?: string; mimeType: string; fileName: string },
+    rangeOverride?: { startQuestion: number; endQuestion: number }
+  ) {
+    setAiScanningPdf(true);
+    setAiExtractError(null);
+    const { startQuestion, endQuestion } = rangeOverride || getActiveQuestionRange();
+    try {
+      const result = await api.extractHomeworkQuestionsFromDocument({
+        ...sourcePayload,
+        startQuestion,
+        endQuestion,
+        assessmentType: formMeta.assessment_type,
+      });
+      setAiPreviewData({
+        ...result,
+        fileName: sourcePayload.fileName,
+      });
+      setAiSelectedIds(new Set(result.questions.map((q) => q.id)));
+      setNotice(
+        `AI Vision extracted ${result.questions.length} questions from "${sourcePayload.fileName}". Review and click Add Selected Questions.`
+      );
+    } catch (err: unknown) {
+      setAiExtractError(
+        err instanceof Error ? err.message : 'Unable to extract questions from the uploaded document.'
+      );
+    } finally {
+      setAiScanningPdf(false);
+    }
+  }
 
   async function handleImportQuestionsPdf(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    setAiExtractError(null);
     try {
-      const text = await file.text();
-      const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-      const parsed: StructuredQuestion[] = [];
-      let currentPrompt = '';
-      let currentOptions: string[] = [];
-      let currentCorrect = '';
+      if (file.size > 20 * 1024 * 1024) {
+        throw new Error('Please upload a PDF, image, or text file under 20 MB.');
+      }
+      const ext = file.name.split('.').pop()?.toLowerCase() || '';
+      const isBinaryVision =
+        ext === 'pdf' ||
+        file.type === 'application/pdf' ||
+        ext === 'png' ||
+        file.type === 'image/png' ||
+        ['jpg', 'jpeg'].includes(ext) ||
+        file.type === 'image/jpeg';
 
-      for (const line of lines) {
-        if (/^([0-9]+\.|Q[0-9]+)/i.test(line)) {
-          if (currentPrompt) {
-            parsed.push({
-              id: 'q_' + Math.random().toString(36).slice(2, 8),
-              type: currentOptions.length > 0 ? 'mcq' : 'short_answer',
-              prompt: currentPrompt.replace(/^([0-9]+\.|Q[0-9]+)\s*/i, ''),
-              options: currentOptions.length > 0 ? currentOptions : ['A', 'B', 'C', 'D'],
-              correct_answer: currentCorrect || currentOptions[0] || 'A',
-              points: 5,
-            });
-          }
-          currentPrompt = line;
-          currentOptions = [];
-          currentCorrect = '';
-        } else if (/^[A-D]\./i.test(line)) {
-          currentOptions.push(line.replace(/^[A-D]\.\s*/i, ''));
-        } else if (/^Answer:/i.test(line)) {
-          currentCorrect = line.replace(/^Answer:\s*/i, '');
-        } else {
-          if (!currentPrompt) currentPrompt = line;
-          else currentPrompt += ' ' + line;
-        }
-      }
-      if (currentPrompt) {
-        parsed.push({
-          id: 'q_' + Math.random().toString(36).slice(2, 8),
-          type: currentOptions.length > 0 ? 'mcq' : 'short_answer',
-          prompt: currentPrompt.replace(/^([0-9]+\.|Q[0-9]+)\s*/i, ''),
-          options: currentOptions.length > 0 ? currentOptions : ['Option A', 'Option B', 'Option C', 'Option D'],
-          correct_answer: currentCorrect || currentOptions[0] || 'Option A',
-          points: 5,
+      if (isBinaryVision) {
+        const mimeType =
+          ext === 'pdf' || file.type === 'application/pdf'
+            ? 'application/pdf'
+            : ext === 'png' || file.type === 'image/png'
+            ? 'image/png'
+            : 'image/jpeg';
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () =>
+            typeof reader.result === 'string'
+              ? resolve(reader.result)
+              : reject(new Error('Unable to read the selected document.'));
+          reader.onerror = () => reject(new Error('Unable to read the selected document.'));
+          reader.readAsDataURL(file);
         });
-      }
-      if (parsed.length > 0) {
-        setQuestionsDraft((prev) => [...prev, ...parsed]);
-        setNotice(`Successfully imported ${parsed.length} questions from PDF/Text file.`);
+        const payload = { fileData: dataUrl, mimeType, fileName: file.name };
+        lastUploadedDocRef.current = payload;
+        await runAiQuestionExtraction(payload);
+      } else if (['txt', 'csv', 'md', 'json'].includes(ext) || file.type.startsWith('text/')) {
+        const textContent = await file.text();
+        if (!textContent.trim()) {
+          throw new Error('Selected text file is empty.');
+        }
+        const payload = { textContent, mimeType: 'text/plain', fileName: file.name };
+        lastUploadedDocRef.current = payload;
+        await runAiQuestionExtraction(payload);
       } else {
-        setNotice('No structured questions detected in the file. Please ensure questions are numbered.');
+        throw new Error('Unsupported format. Please upload a PDF, PNG, JPEG, TXT, or CSV question document.');
       }
-    } catch {
-      setNotice('Unable to parse questions from uploaded file.');
+    } catch (err: unknown) {
+      setAiExtractError(err instanceof Error ? err.message : 'Unable to parse questions from uploaded file.');
+    } finally {
+      e.target.value = '';
     }
-    e.target.value = '';
+  }
+
+  function applyExtractedQuestions(mode: 'append' | 'replace') {
+    if (!aiPreviewData) return;
+    const chosen = aiPreviewData.questions
+      .filter((q) => aiSelectedIds.has(q.id))
+      .map(({ number: _num, ...q }) => ({
+        ...q,
+        id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      }));
+    if (chosen.length === 0) {
+      setAiExtractError('Select at least one extracted question to add.');
+      return;
+    }
+    setQuestionsDraft((prev) => {
+      if (mode === 'replace') return chosen;
+      // If user only has untouched default empty starter questions, replace them cleanly
+      const hasContent = prev.some((q) => q.prompt.trim().length > 0);
+      return hasContent ? [...prev, ...chosen] : chosen;
+    });
+    if (!formMeta.title.trim() && aiPreviewData.title) {
+      setFormMeta((m) => ({
+        ...m,
+        title: m.title.trim() ? m.title : aiPreviewData.title,
+        description: m.description.trim() ? m.description : aiPreviewData.instructions,
+      }));
+    } else if (!formMeta.description.trim() && aiPreviewData.instructions) {
+      setFormMeta((m) => ({ ...m, description: aiPreviewData.instructions }));
+    }
+    setNotice(`Added ${chosen.length} AI-extracted question(s) into your assessment builder.`);
+    setAiPreviewData(null);
   }
 
   // Student Exam Confirmation & Locked Runner State
@@ -1432,10 +1527,10 @@ export function HomeworkView({
                               <button
                                 type="button"
                                 onClick={() => setConfirmTarget(hw)}
-                                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg"
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg shadow-xs"
                               >
                                 <ShieldCheck className="w-3.5 h-3.5" />
-                                <span>Start Assessment</span>
+                                <span>Launch SEB Secure Exam</span>
                               </button>
                             )
                           ) : (
@@ -1655,21 +1750,232 @@ export function HomeworkView({
 
           {/* Question Cards Stack */}
           <div className="space-y-3">
+            <div className="bg-[#faf8f3] border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-[#047857]" />
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                    AI Vision Question Importer (PDF / Image / Text)
+                  </h4>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    value={aiRangePreset}
+                    onChange={(e) => setAiRangePreset(e.target.value as '1-25' | '26-50' | '51-75' | '76-100' | 'custom')}
+                    disabled={aiScanningPdf}
+                    aria-label="Question range batch"
+                    className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-700"
+                  >
+                    <option value="1-25">Questions 1–25</option>
+                    <option value="26-50">Questions 26–50</option>
+                    <option value="51-75">Questions 51–75</option>
+                    <option value="76-100">Questions 76–100</option>
+                    <option value="custom">Custom Range</option>
+                  </select>
+                  {aiRangePreset === 'custom' && (
+                    <div className="inline-flex items-center gap-1">
+                      <input
+                        type="number"
+                        min={1}
+                        value={aiCustomStart}
+                        onChange={(e) => setAiCustomStart(e.target.value)}
+                        className="w-14 px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded-md"
+                        aria-label="Start question number"
+                      />
+                      <span className="text-xs text-slate-400">–</span>
+                      <input
+                        type="number"
+                        min={1}
+                        value={aiCustomEnd}
+                        onChange={(e) => setAiCustomEnd(e.target.value)}
+                        className="w-14 px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded-md"
+                        aria-label="End question number"
+                      />
+                    </div>
+                  )}
+                  <label
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg transition-colors ${
+                      aiScanningPdf ? 'opacity-70 cursor-wait' : 'cursor-pointer'
+                    }`}
+                  >
+                    {aiScanningPdf ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5" />
+                    )}
+                    <span>{aiScanningPdf ? 'AI Vision Scanning PDF...' : 'Upload PDF / Worksheet'}</span>
+                    <input
+                      type="file"
+                      accept=".pdf,.png,.jpg,.jpeg,.txt,.csv,application/pdf,image/png,image/jpeg,text/plain"
+                      onChange={handleImportQuestionsPdf}
+                      disabled={aiScanningPdf}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Reads multi-page PDF question booklets, preserves fractions &amp; subparts, and auto-matches any Answer Key section at the back of the PDF.
+              </p>
+
+              {aiExtractError && (
+                <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 flex items-center justify-between gap-2">
+                  <span>{aiExtractError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAiExtractError(null)}
+                    className="text-red-700 hover:text-red-900 font-semibold shrink-0"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
+              {aiPreviewData && (
+                <div className="bg-white border border-emerald-200 rounded-xl p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4 text-[#047857] shrink-0" />
+                        <span className="truncate">
+                          {aiPreviewData.fileName} · {aiPreviewData.questions.length} Extracted (of ~{aiPreviewData.totalDetectedInDocument} detected)
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5">{aiPreviewData.summary}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAiPreviewData(null)}
+                      aria-label="Discard extracted preview"
+                      className="p-1 text-slate-400 hover:text-slate-700 rounded"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="max-h-60 overflow-y-auto app-scroll space-y-2 pr-1">
+                    {aiPreviewData.questions.map((eq) => {
+                      const checked = aiSelectedIds.has(eq.id);
+                      return (
+                        <label
+                          key={eq.id}
+                          className={`block p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                            checked ? 'bg-[#faf8f3] border-emerald-300' : 'bg-white border-slate-200 opacity-65'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setAiSelectedIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(eq.id)) next.delete(eq.id);
+                                  else next.add(eq.id);
+                                  return next;
+                                })
+                              }
+                              className="mt-0.5 rounded border-slate-300 text-[#047857]"
+                            />
+                            <div className="flex-1 min-w-0 space-y-1">
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="font-mono font-bold text-[#047857]">
+                                  Q{eq.number || '?'} · {eq.type.replace('_', ' ').toUpperCase()}
+                                </span>
+                                <span className="font-mono text-slate-500">{eq.points} pts</span>
+                              </div>
+                              <p className="text-xs text-slate-800 whitespace-pre-line">{eq.prompt}</p>
+                              {eq.options.length > 0 && (
+                                <div className="text-[11px] text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5">
+                                  {eq.options.map((o, oi) => (
+                                    <span key={oi} className={o === eq.correct_answer ? 'font-semibold text-[#047857]' : ''}>
+                                      {String.fromCharCode(65 + oi)}. {o}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                              {(eq.correct_answer || eq.model_answer) && (
+                                <p className="text-[11px] text-emerald-800 bg-[#eef7f4] px-2 py-1 rounded">
+                                  <strong>Answer Key:</strong> {eq.correct_answer || eq.model_answer}
+                                  {eq.correct_answer && eq.model_answer && eq.model_answer !== eq.correct_answer
+                                    ? ` · ${eq.model_answer}`
+                                    : ''}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setAiSelectedIds(new Set(aiPreviewData.questions.map((q) => q.id)))}
+                        className="font-semibold text-[#047857] hover:underline"
+                      >
+                        Select All ({aiPreviewData.questions.length})
+                      </button>
+                      <span className="text-slate-300">·</span>
+                      <button
+                        type="button"
+                        onClick={() => setAiSelectedIds(new Set())}
+                        className="text-slate-600 hover:underline"
+                      >
+                        Clear
+                      </button>
+                      {lastUploadedDocRef.current &&
+                        aiPreviewData.totalDetectedInDocument > aiPreviewData.rangeEnd && (
+                          <>
+                            <span className="text-slate-300">·</span>
+                            <button
+                              type="button"
+                              disabled={aiScanningPdf}
+                              onClick={() => {
+                                const nextStart = aiPreviewData.rangeEnd + 1;
+                                const nextEnd = Math.min(aiPreviewData.totalDetectedInDocument, nextStart + 24);
+                                if (lastUploadedDocRef.current) {
+                                  runAiQuestionExtraction(lastUploadedDocRef.current, {
+                                    startQuestion: nextStart,
+                                    endQuestion: nextEnd,
+                                  });
+                                }
+                              }}
+                              className="font-semibold text-amber-700 hover:underline disabled:opacity-50"
+                            >
+                              Fetch Q{aiPreviewData.rangeEnd + 1}–{Math.min(aiPreviewData.totalDetectedInDocument, aiPreviewData.rangeEnd + 25)}
+                            </button>
+                          </>
+                        )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => applyExtractedQuestions('replace')}
+                        className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-[#faf8f3] rounded-lg"
+                      >
+                        Replace Draft
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyExtractedQuestions('append')}
+                        className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg"
+                      >
+                        Add {aiSelectedIds.size} Selected Question{aiSelectedIds.size === 1 ? '' : 's'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600">
                 Questions &amp; Answer Keys ({questionsDraft.length})
               </h4>
               <div className="flex flex-wrap items-center gap-1.5">
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-800 hover:bg-slate-900 rounded-lg cursor-pointer">
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Import Questions from PDF / Text</span>
-                  <input
-                    type="file"
-                    accept=".pdf,.txt,.doc,.docx,text/plain,application/pdf"
-                    onChange={handleImportQuestionsPdf}
-                    className="hidden"
-                  />
-                </label>
                 {(['mcq', 'true_false', 'short_answer', 'theory'] as AssessmentQuestionType[]).map((qt) => (
                   <button
                     key={qt}
@@ -1938,19 +2244,25 @@ export function HomeworkView({
       >
         {confirmTarget && (
           <div className="space-y-4">
-            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-start gap-3 text-xs text-amber-950">
-              <ShieldAlert className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-              <div className="space-y-1.5">
-                <p className="font-semibold text-sm">Exam Lockdown &amp; Auto-Submission Rules</p>
-                <p>
-                  Once you click <strong>Confirm &amp; Start Session</strong>, your attempt starts immediately and enters locked focus mode:
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 flex items-start gap-3 text-xs text-emerald-950">
+              <ShieldCheck className="w-5 h-5 text-[#047857] shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-semibold text-sm text-[#047857]">
+                  (Recommended) CampusShield Secure Exam Environment
                 </p>
-                <ul className="list-disc pl-4 space-y-1">
-                  <li>You cannot pause, restart, or re-open this assessment after confirmation.</li>
-                  <li>Stopping the session or exiting fullscreen/switching away immediately auto-submits your answers.</li>
-                  <li>Objective answers are graded instantly and recorded for your teacher.</li>
-                </ul>
+                <p>
+                  Our built-in system lockdown browser prevents tab switching, restricts unauthorized navigation, and enforces fullscreen focus automatically.
+                </p>
               </div>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2 text-xs text-slate-700">
+              <p className="font-semibold text-slate-900">Assessment Rules &amp; Auto-Submission:</p>
+              <ul className="list-disc pl-4 space-y-1">
+                <li>Duration: {confirmTarget.time_limit_minutes ? `${confirmTarget.time_limit_minutes} minutes` : 'Untimed'} · {confirmTarget.max_points} Points</li>
+                <li>Exiting fullscreen or switching windows/tabs triggers automatic exam submission.</li>
+                <li>Objective questions are graded instantly upon completion.</li>
+              </ul>
             </div>
 
             {!isStudentOrParent && students.length > 0 && (
@@ -1972,21 +2284,15 @@ export function HomeworkView({
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
-              {confirmTarget.seb_required ? (
-                <button
-                  type="button"
-                  onClick={() => api.downloadHomeworkSebConfig(confirmTarget.id, confirmTarget.title)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>Download .seb Exam Launcher</span>
-                </button>
-              ) : (
-                <span className="text-xs text-slate-500">
-                  {confirmTarget.time_limit_minutes ? `Duration: ${confirmTarget.time_limit_minutes} minutes` : 'Untimed'}
-                </span>
-              )}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => api.downloadHomeworkSebConfig(confirmTarget.id, confirmTarget.title)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
+              >
+                <FileText className="w-3.5 h-3.5 text-[#047857]" />
+                <span>Alternative: Download .seb File</span>
+              </button>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -1998,9 +2304,9 @@ export function HomeworkView({
                 <button
                   type="button"
                   onClick={() => confirmAndStartLockedExam(confirmTarget)}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg"
+                  className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg shadow-sm"
                 >
-                  Confirm &amp; Start Session
+                  Launch in CampusShield Secure Workspace (Recommended)
                 </button>
               </div>
             </div>
@@ -2009,29 +2315,29 @@ export function HomeworkView({
       </Modal>
 
       {/* Locked Exam Runner Fullscreen Overlay */}
-      {lockedExam && (
+      {lockedExam && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed inset-0 z-50 bg-[#faf8f3] dark:bg-slate-950 flex flex-col overflow-hidden"
+          className="fixed inset-0 z-[105] bg-[#faf8f3] dark:bg-slate-950 flex flex-col overflow-hidden"
           onContextMenu={(e) => e.preventDefault()}
           onCopy={(e) => e.preventDefault()}
           onPaste={(e) => e.preventDefault()}
         >
-          <div className="bg-[#062e23] text-white px-6 py-3.5 flex flex-wrap items-center justify-between gap-4 border-b border-[#0b3e30]">
+          <div className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white px-6 py-3.5 flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 shadow-2xs">
             <div>
-              <div className="flex items-center gap-2 text-xs text-emerald-300 font-semibold">
-                <Lock className="w-3.5 h-3.5 text-amber-300" />
+              <div className="flex items-center gap-2 text-xs text-[#047857] dark:text-emerald-400 font-semibold">
+                <Lock className="w-3.5 h-3.5 text-amber-600" />
                 <span>
                   SAFE EXAM LOCKDOWN ACTIVE · {lockedExam.assessment_type || 'Assessment'}
                 </span>
               </div>
-              <h2 className="font-display text-lg font-bold text-white">{lockedExam.title}</h2>
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">{lockedExam.title}</h2>
             </div>
 
             <div className="flex items-center gap-3">
               {examTimeLeft !== null && (
-                <div className="px-3 py-1.5 rounded-lg bg-[#0b3e30] border border-emerald-700 flex items-center gap-1.5 font-mono text-sm font-bold tabular-nums">
-                  <Clock className="w-4 h-4 text-amber-300" />
-                  <span className={examTimeLeft < 120 ? 'text-red-300' : 'text-white'}>
+                <div className="px-3 py-1.5 rounded-lg bg-[#faf8f3] dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 font-mono text-sm font-bold tabular-nums">
+                  <Clock className="w-4 h-4 text-amber-600" />
+                  <span className={examTimeLeft < 120 ? 'text-red-700' : 'text-slate-900 dark:text-white'}>
                     {formatCountdown(examTimeLeft)}
                   </span>
                 </div>
@@ -2040,7 +2346,7 @@ export function HomeworkView({
                 type="button"
                 disabled={submittingExam}
                 onClick={() => submitLockedSession(lockedExam, 'Lockdown Exit Auto-Submit', examFallbackText)}
-                className="px-3.5 py-2 text-xs font-semibold bg-red-700 hover:bg-red-800 text-white rounded-lg disabled:opacity-50"
+                className="px-3.5 py-2 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white rounded-lg disabled:opacity-50"
               >
                 Stop &amp; Auto-Submit
               </button>
@@ -2048,7 +2354,7 @@ export function HomeworkView({
                 type="button"
                 disabled={submittingExam}
                 onClick={() => submitLockedSession(lockedExam, 'Submitted', examFallbackText)}
-                className="px-4 py-2 text-xs font-semibold bg-[#059669] hover:bg-emerald-500 text-white rounded-lg disabled:opacity-50"
+                className="px-4 py-2 text-xs font-semibold bg-[#047857] hover:bg-[#065f46] text-white rounded-lg disabled:opacity-50"
               >
                 {submittingExam ? 'Submitting...' : 'Submit Answers'}
               </button>
@@ -2150,7 +2456,8 @@ export function HomeworkView({
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Teacher Review & Theory Grading Modal */}

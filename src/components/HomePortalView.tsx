@@ -12,6 +12,7 @@ import {
   CalendarClock,
   Check,
   CheckSquare,
+  Contact2,
   CreditCard,
   FileSpreadsheet,
   FileText,
@@ -27,12 +28,15 @@ import {
   QrCode,
   RefreshCw,
   Search,
+  Shield,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
+  Trophy,
   UserPlus,
   Users,
+  UtensilsCrossed,
   Video,
-  ShieldCheck,
 } from 'lucide-react';
 import type { NavSection } from './Sidebar';
 import type { AppLanguage, AuthUser, ModuleKey, School, UserPreferences } from '../types';
@@ -77,7 +81,7 @@ const MODULE_ROUTE_REGISTRY: Record<string, ModuleRouteDescriptor> = {
   bill_payments: { section: 'fees', moduleKey: 'fees_financial' },
   option_change: { section: 'promotion', studentSection: 'courses', moduleKey: 'student_management' },
   virtual_classroom: { section: 'homework', moduleKey: 'homework_assignments' },
-  graduation: { section: 'passed_out', studentSection: 'status_checker', moduleKey: 'student_management' },
+  graduation: { section: 'graduation_certs', moduleKey: 'student_management' },
   transcript_request: { section: 'transcript_requests' },
   alumni_details: { section: 'passed_out', staffOnly: true, moduleKey: 'student_management' },
   students_guide: { section: 'students_guide' },
@@ -95,6 +99,11 @@ const MODULE_ROUTE_REGISTRY: Record<string, ModuleRouteDescriptor> = {
   quick_fee_collect: { section: 'quick_fee', staffOnly: true, moduleKey: 'fees_financial' },
   qr_scanner: { section: 'attendance', studentSection: 'status_checker', moduleKey: 'attendance' },
   staff_attendance: { section: 'staff_attendance', staffOnly: true },
+  canteen_pos: { section: 'canteen' },
+  visitor_security: { section: 'visitor_security', staffOnly: true },
+  clubs_societies: { section: 'clubs' },
+  parents_directory: { section: 'parents_dir', staffOnly: true, moduleKey: 'student_management' },
+  departments_faculties: { section: 'departments', staffOnly: true, moduleKey: 'class_department' },
 };
 
 const DEFAULT_FALLBACK_MESSAGE =
@@ -187,8 +196,8 @@ const FEATURE_CARDS: FeatureCardItem[] = [
   },
   {
     id: 'graduation',
-    title: 'Graduation',
-    description: 'Graduation module helps students track and fulfill graduation requirements and view passed-out placement records.',
+    title: 'Graduation & Certificates',
+    description: 'Track graduating candidate honours, issue verified diplomas, and print crested PDF graduation certificates.',
     icon: GraduationCap,
     category: 'student',
   },
@@ -319,6 +328,44 @@ const FEATURE_CARDS: FeatureCardItem[] = [
     staffOnly: true,
     icon: Fingerprint,
     category: 'admin',
+  },
+  {
+    id: 'canteen_pos',
+    title: 'Canteen & Cafeteria POS',
+    description: 'Daily meal menu, allergen tracking, stock management, and point-of-sale counter billing.',
+    icon: UtensilsCrossed,
+    category: 'campus',
+  },
+  {
+    id: 'visitor_security',
+    title: 'Security & Visitor Gate Pass',
+    description: 'Sign campus visitors in and out, log vehicle plates, issue security badges, and monitor on-campus guests.',
+    staffOnly: true,
+    icon: Shield,
+    category: 'campus',
+  },
+  {
+    id: 'clubs_societies',
+    title: 'Clubs & Societies',
+    description: 'Co-curricular clubs directory, teacher patrons, meeting schedules, and student membership rosters.',
+    icon: Trophy,
+    category: 'campus',
+  },
+  {
+    id: 'parents_directory',
+    title: 'Parents & Guardians Directory',
+    description: 'Unified household directory linking parents to wards, fee balances, and editable contact details.',
+    staffOnly: true,
+    icon: Contact2,
+    category: 'student',
+  },
+  {
+    id: 'departments_faculties',
+    title: 'Academic Departments & Faculties',
+    description: 'Organize academic faculties, department codes, and Head of Department (HOD) assignments.',
+    staffOnly: true,
+    icon: Building,
+    category: 'academic',
   },
 ];
 
@@ -521,18 +568,20 @@ export function HomePortalView({
 
   return (
     <div className="space-y-6">
-      {/* Spotlight Quick-Action Cards */}
+      {/* Spotlight Quick-Action Cards — Unified Cream & White */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
         {onOpenTour && (
           <button
             type="button"
             onClick={onOpenTour}
-            className="text-left rounded-xl p-5 bg-gradient-to-br from-emerald-900 to-teal-900 hover:from-emerald-800 hover:to-teal-800 border border-emerald-700/70 text-white relative overflow-hidden transition-all shadow-sm group cursor-pointer"
+            className="text-left rounded-xl p-5 bg-[#faf8f3] dark:bg-slate-900 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 text-slate-900 dark:text-white relative overflow-hidden transition-all shadow-2xs hover:shadow-sm group cursor-pointer"
           >
             <div className="relative z-10 flex flex-col justify-between h-full min-h-[112px]">
-              <h3 className="font-display font-medium text-lg text-white">Getting Started Tour</h3>
-              <span className="self-start inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-emerald-600/80 text-xs font-semibold text-emerald-100 bg-emerald-800/60 group-hover:border-emerald-300 transition-colors">
-                <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
+              <h3 className="font-display font-semibold text-base sm:text-lg text-slate-900 dark:text-white leading-snug">
+                Getting Started Tour
+              </h3>
+              <span className="self-start inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-[#047857] dark:text-emerald-400 bg-white dark:bg-slate-800 group-hover:border-[#047857] transition-colors">
+                <Sparkles className="w-3.5 h-3.5 text-[#047857] dark:text-emerald-400" />
                 <span>Interactive Guide</span>
               </span>
             </div>
@@ -542,12 +591,14 @@ export function HomePortalView({
           <button
             type="button"
             onClick={onOpenDocs}
-            className="text-left rounded-xl p-5 bg-gradient-to-br from-slate-800 to-slate-900 hover:from-slate-700 hover:to-slate-800 border border-slate-700 text-white relative overflow-hidden transition-all shadow-sm group cursor-pointer"
+            className="text-left rounded-xl p-5 bg-white dark:bg-slate-900 hover:bg-[#faf8f3] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 hover:border-[#047857]/60 text-slate-900 dark:text-white relative overflow-hidden transition-all shadow-2xs hover:shadow-sm group cursor-pointer"
           >
             <div className="relative z-10 flex flex-col justify-between h-full min-h-[112px]">
-              <h3 className="font-display font-medium text-lg text-white">System Docs &amp; Privacy</h3>
-              <span className="self-start inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-slate-600 text-xs font-semibold text-slate-200 bg-slate-800 group-hover:border-slate-400 transition-colors">
-                <ShieldCheck className="w-3.5 h-3.5 text-teal-400" />
+              <h3 className="font-display font-semibold text-base sm:text-lg text-slate-900 dark:text-white leading-snug">
+                System Docs &amp; Privacy
+              </h3>
+              <span className="self-start inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-[#faf8f3] dark:bg-slate-800 group-hover:border-[#047857] group-hover:text-[#047857] dark:group-hover:text-emerald-400 transition-colors">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#047857] dark:text-emerald-400" />
                 <span>Policy &amp; Terms</span>
               </span>
             </div>
@@ -557,35 +608,39 @@ export function HomePortalView({
         <button
           type="button"
           onClick={() => setQuickActionsModalOpen(true)}
-          className="text-left rounded-xl p-5 bg-[#1f2430] hover:bg-[#252b39] border border-slate-700/70 text-white relative overflow-hidden transition-all shadow-sm group cursor-pointer"
+          className="text-left rounded-xl p-5 bg-white dark:bg-slate-900 hover:bg-[#faf8f3] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 hover:border-[#047857]/60 text-slate-900 dark:text-white relative overflow-hidden transition-all shadow-2xs hover:shadow-sm group cursor-pointer"
         >
           <div className="relative z-10 flex flex-col justify-between h-full min-h-[112px]">
-            <h3 className="font-display font-medium text-lg text-slate-100">{t('home.addQuickActions')}</h3>
-            <span className="self-start inline-flex items-center px-3 py-1 rounded-full border border-slate-600/80 text-xs font-medium text-slate-200 bg-slate-800/60 group-hover:border-emerald-400/60 transition-colors">
+            <h3 className="font-display font-semibold text-base sm:text-lg text-slate-900 dark:text-white leading-snug">
+              {t('home.addQuickActions')}
+            </h3>
+            <span className="self-start inline-flex items-center px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-[#faf8f3] dark:bg-slate-800 group-hover:border-[#047857] group-hover:text-[#047857] dark:group-hover:text-emerald-400 transition-colors">
               {t('ui.newFeature')}
             </span>
           </div>
-          <div className="absolute right-4 bottom-4 opacity-15 grid grid-cols-2 gap-1.5 pointer-events-none">
-            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
-            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
-            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
-            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
+          <div className="absolute right-4 bottom-4 opacity-20 grid grid-cols-2 gap-1.5 pointer-events-none">
+            <div className="w-5 h-5 rounded-md border-2 border-[#047857]/40 dark:border-slate-600" />
+            <div className="w-5 h-5 rounded-md border-2 border-[#047857]/40 dark:border-slate-600" />
+            <div className="w-5 h-5 rounded-md border-2 border-[#047857]/40 dark:border-slate-600" />
+            <div className="w-5 h-5 rounded-md border-2 border-[#047857]/40 dark:border-slate-600" />
           </div>
         </button>
 
         <button
           type="button"
           onClick={() => setLayoutModalOpen(true)}
-          className="text-left rounded-xl p-5 bg-[#1f2430] hover:bg-[#252b39] border border-slate-700/70 text-white relative overflow-hidden transition-all shadow-sm group cursor-pointer"
+          className="text-left rounded-xl p-5 bg-white dark:bg-slate-900 hover:bg-[#faf8f3] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 hover:border-[#047857]/60 text-slate-900 dark:text-white relative overflow-hidden transition-all shadow-2xs hover:shadow-sm group cursor-pointer"
         >
           <div className="relative z-10 flex flex-col justify-between h-full min-h-[112px]">
-            <h3 className="font-display font-medium text-lg text-slate-100">{t('home.optimizeHomeLayout')}</h3>
-            <span className="self-start inline-flex items-center px-3 py-1 rounded-full border border-slate-600/80 text-xs font-medium text-slate-200 bg-slate-800/60 group-hover:border-emerald-400/60 transition-colors">
+            <h3 className="font-display font-semibold text-base sm:text-lg text-slate-900 dark:text-white leading-snug">
+              {t('home.optimizeHomeLayout')}
+            </h3>
+            <span className="self-start inline-flex items-center px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-[#faf8f3] dark:bg-slate-800 group-hover:border-[#047857] group-hover:text-[#047857] dark:group-hover:text-emerald-400 transition-colors">
               {t('ui.design')}
             </span>
           </div>
           <div className="absolute right-4 bottom-3 opacity-15 pointer-events-none">
-            <PencilRuler className="w-16 h-16 text-slate-200" />
+            <PencilRuler className="w-14 h-14 text-[#047857] dark:text-slate-500" />
           </div>
         </button>
 
@@ -597,61 +652,61 @@ export function HomePortalView({
               isStudentOrParent ? 'analytics' : 'report_schedules'
             )
           }
-          className="text-left rounded-xl p-5 bg-[#1f2430] hover:bg-[#252b39] border border-slate-700/70 text-white relative overflow-hidden transition-all shadow-sm group cursor-pointer"
+          className="text-left rounded-xl p-5 bg-white dark:bg-slate-900 hover:bg-[#faf8f3] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 hover:border-[#047857]/60 text-slate-900 dark:text-white relative overflow-hidden transition-all shadow-2xs hover:shadow-sm group cursor-pointer"
         >
           <div className="relative z-10 flex flex-col justify-between h-full min-h-[112px]">
-            <h3 className="font-display font-medium text-lg text-slate-100 leading-snug">
+            <h3 className="font-display font-semibold text-base sm:text-lg text-slate-900 dark:text-white leading-snug">
               {t('home.automateReportScheduling')}
             </h3>
-            <span className="self-start inline-flex items-center px-3 py-1 rounded-full border border-slate-600/80 text-xs font-medium text-slate-200 bg-slate-800/60 group-hover:border-emerald-400/60 transition-colors">
+            <span className="self-start inline-flex items-center px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-[#faf8f3] dark:bg-slate-800 group-hover:border-[#047857] group-hover:text-[#047857] dark:group-hover:text-emerald-400 transition-colors">
               {t('ui.newFeature')}
             </span>
           </div>
-          <div className="absolute right-4 bottom-4 opacity-15 grid grid-cols-2 gap-1.5 pointer-events-none">
-            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
-            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
-            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
-            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
+          <div className="absolute right-4 bottom-4 opacity-20 grid grid-cols-2 gap-1.5 pointer-events-none">
+            <div className="w-5 h-5 rounded-md border-2 border-[#047857]/40 dark:border-slate-600" />
+            <div className="w-5 h-5 rounded-md border-2 border-[#047857]/40 dark:border-slate-600" />
+            <div className="w-5 h-5 rounded-md border-2 border-[#047857]/40 dark:border-slate-600" />
+            <div className="w-5 h-5 rounded-md border-2 border-[#047857]/40 dark:border-slate-600" />
           </div>
         </button>
 
         <button
           type="button"
           onClick={() => handleSpotlightNavigate(t('nav.ai_assistant.short'), 'ai_assistant')}
-          className="text-left rounded-xl p-5 bg-[#1f2430] hover:bg-[#252b39] border border-slate-700/70 text-white relative overflow-hidden transition-all shadow-sm group cursor-pointer"
+          className="text-left rounded-xl p-5 bg-[#faf8f3] dark:bg-slate-900 hover:bg-emerald-50/70 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 hover:border-[#047857]/60 text-slate-900 dark:text-white relative overflow-hidden transition-all shadow-2xs hover:shadow-sm group cursor-pointer"
         >
           <div className="relative z-10 flex flex-col justify-between h-full min-h-[112px]">
-            <h3 className="font-display font-medium text-lg text-slate-100 leading-snug">
+            <h3 className="font-display font-semibold text-base sm:text-lg text-slate-900 dark:text-white leading-snug">
               {t('home.addAiCapabilities')}
             </h3>
-            <span className="self-start inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-slate-600/80 text-xs font-medium text-slate-200 bg-slate-800/60 group-hover:border-blue-400/60 transition-colors">
-              <Sparkles className="w-3.5 h-3.5 text-blue-400 fill-blue-400" />
+            <span className="self-start inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-[#047857] dark:text-emerald-400 bg-white dark:bg-slate-800 group-hover:border-[#047857] transition-colors">
+              <Sparkles className="w-3.5 h-3.5 text-[#047857] dark:text-emerald-400" />
               <span>{t('ui.aiFeatures')}</span>
             </span>
           </div>
           <div className="absolute -right-2 -bottom-2 opacity-10 pointer-events-none">
-            <Sparkles className="w-24 h-24 text-slate-200 fill-slate-200" />
+            <Sparkles className="w-20 h-20 text-[#047857] dark:text-slate-600" />
           </div>
         </button>
 
         <button
           type="button"
           onClick={handleTriggerQrSpotlight}
-          className="text-left rounded-xl p-5 bg-[#1f2430] hover:bg-[#252b39] border border-slate-700/70 text-white relative overflow-hidden transition-all shadow-sm group cursor-pointer"
+          className="text-left rounded-xl p-5 bg-white dark:bg-slate-900 hover:bg-[#faf8f3] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 hover:border-[#047857]/60 text-slate-900 dark:text-white relative overflow-hidden transition-all shadow-2xs hover:shadow-sm group cursor-pointer"
         >
           <div className="relative z-10 flex flex-col justify-between h-full min-h-[112px]">
-            <h3 className="font-display font-medium text-lg text-slate-100 leading-snug">
+            <h3 className="font-display font-semibold text-base sm:text-lg text-slate-900 dark:text-white leading-snug">
               {t('home.addQrScanner', 'Add QR scanner')}
             </h3>
-            <span className="self-start inline-flex items-center px-3 py-1 rounded-full border border-slate-600/80 text-xs font-medium text-slate-200 bg-slate-800/60 group-hover:border-emerald-400/60 transition-colors">
+            <span className="self-start inline-flex items-center px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-[#faf8f3] dark:bg-slate-800 group-hover:border-[#047857] group-hover:text-[#047857] dark:group-hover:text-emerald-400 transition-colors">
               {t('ui.newFeature')}
             </span>
           </div>
-          <div className="absolute right-4 bottom-4 opacity-15 grid grid-cols-2 gap-1.5 pointer-events-none">
-            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
-            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
-            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
-            <div className="w-6 h-6 rounded-md border-[3px] border-slate-200" />
+          <div className="absolute right-4 bottom-4 opacity-20 grid grid-cols-2 gap-1.5 pointer-events-none">
+            <div className="w-5 h-5 rounded-md border-2 border-[#047857]/40 dark:border-slate-600" />
+            <div className="w-5 h-5 rounded-md border-2 border-[#047857]/40 dark:border-slate-600" />
+            <div className="w-5 h-5 rounded-md border-2 border-[#047857]/40 dark:border-slate-600" />
+            <div className="w-5 h-5 rounded-md border-2 border-[#047857]/40 dark:border-slate-600" />
           </div>
         </button>
       </div>

@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Banknote, Layers, Plus, Receipt, Trash2 } from 'lucide-react';
+import { Banknote, Layers, Pencil, Plus, Receipt, Search, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import type { ExpenseRecord, FeeStructure, FinanceSummary } from '../types';
 import { Modal } from './Modal';
+import { TablePagination } from './TablePagination';
 import { formatCurrency } from '../utils/format';
 
 function formatMoney(v: number): string {
@@ -13,14 +14,17 @@ export function FeeStructureView({
   activeClassNames = [],
   readOnly = false,
   canCreate,
+  canEdit,
   canDelete,
 }: {
   activeClassNames?: string[];
   readOnly?: boolean;
   canCreate?: boolean;
+  canEdit?: boolean;
   canDelete?: boolean;
 }) {
   const allowCreate = canCreate ?? !readOnly;
+  const allowEdit = canEdit ?? !readOnly;
   const allowDelete = canDelete ?? !readOnly;
   const classOptions =
     activeClassNames.length > 0
@@ -30,6 +34,7 @@ export function FeeStructureView({
   const [items, setItems] = useState<FeeStructure[]>([]);
   const [loading, setLoading] = useState(true);
   const [formOpen, setFormOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<FeeStructure | null>(null);
   const [form, setForm] = useState({
     grade_level: classOptions[0] || 'Basic 4',
     fee_name: 'Tuition & Learning Materials',
@@ -39,10 +44,10 @@ export function FeeStructureView({
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (classOptions.length > 0 && !classOptions.includes(form.grade_level)) {
+    if (!editingItem && classOptions.length > 0 && !classOptions.includes(form.grade_level)) {
       setForm((prev) => ({ ...prev, grade_level: classOptions[0] }));
     }
-  }, [classOptions, form.grade_level]);
+  }, [classOptions, form.grade_level, editingItem]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -57,17 +62,45 @@ export function FeeStructureView({
     loadData();
   }, [loadData]);
 
+  function openCreate() {
+    setEditingItem(null);
+    setForm({
+      grade_level: classOptions[0] || 'Basic 4',
+      fee_name: 'Tuition & Learning Materials',
+      amount: '1200',
+      frequency: 'Per Term',
+    });
+    setFormOpen(true);
+  }
+
+  function openEdit(item: FeeStructure) {
+    setEditingItem(item);
+    setForm({
+      grade_level: item.grade_level,
+      fee_name: item.fee_name,
+      amount: String(item.amount),
+      frequency: item.frequency || 'Per Term',
+    });
+    setFormOpen(true);
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSubmitting(true);
     try {
-      await api.createFeeStructure({
+      const payload = {
         grade_level: form.grade_level,
         fee_name: form.fee_name,
         amount: Number(form.amount),
         frequency: form.frequency,
-      });
+      };
+      if (editingItem) {
+        await api.updateFeeStructure(editingItem.id, payload);
+      } else {
+        await api.createFeeStructure(payload);
+      }
       setFormOpen(false);
+      setEditingItem(null);
       await loadData();
     } finally {
       setSubmitting(false);
@@ -88,7 +121,7 @@ export function FeeStructureView({
         {allowCreate && (
           <button
             type="button"
-            onClick={() => setFormOpen(true)}
+            onClick={openCreate}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
@@ -109,32 +142,47 @@ export function FeeStructureView({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                <tr className="border-b border-slate-200 bg-[#faf8f3] text-xs font-medium text-slate-500">
                   <th className="py-2.5 px-4">Class / Grade Level</th>
                   <th className="py-2.5 px-4">Fee Head</th>
                   <th className="py-2.5 px-4">Frequency</th>
                   <th className="py-2.5 px-4 text-right">Amount</th>
-                  {allowDelete && <th className="py-2.5 px-4 text-right">Action</th>}
+                  {(allowEdit || allowDelete) && <th className="py-2.5 px-4 text-right">Action</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
                 {items.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50">
+                  <tr key={item.id} className="hover:bg-[#faf8f3]/70">
                     <td className="py-2.5 px-4 font-semibold text-slate-900">{item.grade_level}</td>
                     <td className="py-2.5 px-4 text-slate-700">{item.fee_name}</td>
                     <td className="py-2.5 px-4 text-xs text-slate-500">{item.frequency}</td>
                     <td className="py-2.5 px-4 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums">
                       {formatMoney(item.amount)}
                     </td>
-                    {allowDelete && (
-                      <td className="py-2.5 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleDelete(item.id)}
-                          className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                    {(allowEdit || allowDelete) && (
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          {allowEdit && (
+                            <button
+                              type="button"
+                              onClick={() => openEdit(item)}
+                              title="Edit fee item"
+                              className="p-1.5 text-slate-500 hover:text-[#047857] hover:bg-emerald-50 rounded"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                          )}
+                          {allowDelete && (
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(item.id)}
+                              title="Delete fee item"
+                              className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
                       </td>
                     )}
                   </tr>
@@ -145,7 +193,14 @@ export function FeeStructureView({
         )}
       </div>
 
-      <Modal open={formOpen} onClose={() => setFormOpen(false)} title="Add Fee Structure Item">
+      <Modal
+        open={formOpen}
+        onClose={() => {
+          setFormOpen(false);
+          setEditingItem(null);
+        }}
+        title={editingItem ? 'Edit Fee Structure Item' : 'Add Fee Structure Item'}
+      >
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
@@ -155,7 +210,7 @@ export function FeeStructureView({
                 onChange={(e) => setForm({ ...form, grade_level: e.target.value })}
                 className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
               >
-                {classOptions.map((c) => (
+                {Array.from(new Set([...classOptions, form.grade_level])).filter(Boolean).map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>
@@ -172,6 +227,7 @@ export function FeeStructureView({
                 <option>Per Term</option>
                 <option>Annual</option>
                 <option>Monthly</option>
+                <option>One-Time</option>
               </select>
             </div>
             <div className="sm:col-span-2">
@@ -198,7 +254,14 @@ export function FeeStructureView({
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
-            <button type="button" onClick={() => setFormOpen(false)} className="px-4 py-2 text-xs text-slate-700">
+            <button
+              type="button"
+              onClick={() => {
+                setFormOpen(false);
+                setEditingItem(null);
+              }}
+              className="px-4 py-2 text-xs text-slate-700"
+            >
               Cancel
             </button>
             <button
@@ -206,7 +269,7 @@ export function FeeStructureView({
               disabled={submitting}
               className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] rounded-lg"
             >
-              {submitting ? 'Saving...' : 'Save Fee Item'}
+              {submitting ? 'Saving...' : editingItem ? 'Update Fee Item' : 'Save Fee Item'}
             </button>
           </div>
         </form>
@@ -217,14 +280,27 @@ export function FeeStructureView({
 
 export function ExpensesView({
   canCreate = true,
+  canEdit,
   canDelete = false,
 }: {
   canCreate?: boolean;
+  canEdit?: boolean;
   canDelete?: boolean;
 }) {
+  const allowEdit = canEdit ?? canCreate;
   const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [query, setQuery] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('All');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [totalSpent, setTotalSpent] = useState(0);
   const [formOpen, setFormOpen] = useState(false);
+  const [editingExpense, setEditingExpense] = useState<ExpenseRecord | null>(null);
   const [form, setForm] = useState({
     category: 'Utilities',
     description: '',
@@ -237,25 +313,69 @@ export function ExpensesView({
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      setExpenses(await api.getExpenses());
+      const res = await api.getExpensesPaginated({
+        q: query,
+        category: categoryFilter,
+        from: fromDate,
+        to: toDate,
+        page,
+        limit,
+      });
+      setExpenses(res.items || []);
+      setTotal(res.total || 0);
+      setTotalPages(res.totalPages || 1);
+      setTotalSpent(Number(res.summary?.totalAmount || 0));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [query, categoryFilter, fromDate, toDate, page, limit]);
 
   useEffect(() => {
-    loadData();
+    const t = setTimeout(() => {
+      loadData();
+    }, 150);
+    return () => clearTimeout(t);
   }, [loadData]);
+
+  function openCreate() {
+    setEditingExpense(null);
+    setForm({
+      category: 'Utilities',
+      description: '',
+      amount: '',
+      expense_date: new Date().toISOString().slice(0, 10),
+      paid_to: '',
+    });
+    setFormOpen(true);
+  }
+
+  function openEdit(exp: ExpenseRecord) {
+    setEditingExpense(exp);
+    setForm({
+      category: exp.category || 'Utilities',
+      description: exp.description || '',
+      amount: String(exp.amount),
+      expense_date: exp.expense_date || new Date().toISOString().slice(0, 10),
+      paid_to: exp.paid_to || '',
+    });
+    setFormOpen(true);
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSubmitting(true);
     try {
-      await api.createExpense({
+      const payload = {
         ...form,
         amount: Number(form.amount),
-      });
+      };
+      if (editingExpense) {
+        await api.updateExpense(editingExpense.id, payload);
+      } else {
+        await api.createExpense(payload);
+      }
       setFormOpen(false);
+      setEditingExpense(null);
       setForm({
         category: 'Utilities',
         description: '',
@@ -274,19 +394,70 @@ export function ExpensesView({
     await loadData();
   }
 
-  const totalSpent = expenses.reduce((sum, e) => sum + e.amount, 0);
-
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="text-sm text-slate-600">
-          Total Operating Expenses Recorded:{' '}
-          <strong className="font-mono text-slate-900">{formatMoney(totalSpent)}</strong>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative w-full sm:w-56">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Search voucher, payee..."
+              className="w-full pl-8 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-lg"
+            />
+          </div>
+          <select
+            aria-label="Filter expense category"
+            value={categoryFilter}
+            onChange={(e) => {
+              setCategoryFilter(e.target.value);
+              setPage(1);
+            }}
+            className="px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-700"
+          >
+            <option value="All">All Categories</option>
+            <option value="Utilities">Utilities</option>
+            <option value="Supplies">Supplies</option>
+            <option value="Transport">Transport</option>
+            <option value="Maintenance">Maintenance</option>
+            <option value="Events & Sports">Events &amp; Sports</option>
+            <option value="Academic Materials">Academic Materials</option>
+          </select>
+          <input
+            type="date"
+            aria-label="From expense date"
+            value={fromDate}
+            onChange={(e) => {
+              setFromDate(e.target.value);
+              setPage(1);
+            }}
+            className="px-2.5 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg"
+          />
+          <span className="text-xs text-slate-400">to</span>
+          <input
+            type="date"
+            aria-label="To expense date"
+            value={toDate}
+            onChange={(e) => {
+              setToDate(e.target.value);
+              setPage(1);
+            }}
+            className="px-2.5 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg"
+          />
+          <div className="text-xs text-slate-600 pl-1">
+            Filtered Total:{' '}
+            <strong className="font-mono text-slate-900 tabular-nums">{formatMoney(totalSpent)}</strong>
+          </div>
         </div>
         {canCreate && (
           <button
             type="button"
-            onClick={() => setFormOpen(true)}
+            onClick={openCreate}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
@@ -307,19 +478,19 @@ export function ExpensesView({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                <tr className="border-b border-slate-200 bg-[#faf8f3] text-xs font-medium text-slate-500">
                   <th className="py-2.5 px-4">Voucher #</th>
                   <th className="py-2.5 px-4">Date</th>
                   <th className="py-2.5 px-4">Category</th>
                   <th className="py-2.5 px-4">Description</th>
                   <th className="py-2.5 px-4">Paid To</th>
                   <th className="py-2.5 px-4 text-right">Amount</th>
-                  {canDelete && <th className="py-2.5 px-4 text-right">Action</th>}
+                  {(allowEdit || canDelete) && <th className="py-2.5 px-4 text-right">Action</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
                 {expenses.map((exp) => (
-                  <tr key={exp.id} className="hover:bg-slate-50">
+                  <tr key={exp.id} className="hover:bg-[#faf8f3]/70">
                     <td className="py-2.5 px-4 font-mono text-xs text-slate-600">{exp.voucher_no}</td>
                     <td className="py-2.5 px-4 font-mono text-xs text-slate-600">{exp.expense_date}</td>
                     <td className="py-2.5 px-4 text-xs font-semibold text-slate-700">{exp.category}</td>
@@ -328,15 +499,30 @@ export function ExpensesView({
                     <td className="py-2.5 px-4 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums">
                       {formatMoney(exp.amount)}
                     </td>
-                    {canDelete && (
-                      <td className="py-2.5 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleDelete(exp.id)}
-                          className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                    {(allowEdit || canDelete) && (
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          {allowEdit && (
+                            <button
+                              type="button"
+                              onClick={() => openEdit(exp)}
+                              title="Edit expense voucher"
+                              className="p-1.5 text-slate-500 hover:text-[#047857] hover:bg-emerald-50 rounded"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                          )}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(exp.id)}
+                              title="Delete expense voucher"
+                              className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
                       </td>
                     )}
                   </tr>
@@ -345,9 +531,28 @@ export function ExpensesView({
             </table>
           </div>
         )}
+        <TablePagination
+          page={page}
+          limit={limit}
+          total={total}
+          totalPages={totalPages}
+          onPageChange={setPage}
+          onLimitChange={(nextLimit) => {
+            setLimit(nextLimit);
+            setPage(1);
+          }}
+          noun="expenses"
+        />
       </div>
 
-      <Modal open={formOpen} onClose={() => setFormOpen(false)} title="Record School Expense">
+      <Modal
+        open={formOpen}
+        onClose={() => {
+          setFormOpen(false);
+          setEditingExpense(null);
+        }}
+        title={editingExpense ? `Edit Expense · ${editingExpense.voucher_no}` : 'Record School Expense'}
+      >
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
@@ -362,6 +567,7 @@ export function ExpensesView({
                 <option>Transport</option>
                 <option>Maintenance</option>
                 <option>Events &amp; Sports</option>
+                <option>Academic Materials</option>
               </select>
             </div>
             <div>
@@ -408,7 +614,14 @@ export function ExpensesView({
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
-            <button type="button" onClick={() => setFormOpen(false)} className="px-4 py-2 text-xs text-slate-700">
+            <button
+              type="button"
+              onClick={() => {
+                setFormOpen(false);
+                setEditingExpense(null);
+              }}
+              className="px-4 py-2 text-xs text-slate-700"
+            >
               Cancel
             </button>
             <button
@@ -416,7 +629,7 @@ export function ExpensesView({
               disabled={submitting}
               className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] rounded-lg"
             >
-              {submitting ? 'Saving...' : 'Log Expense'}
+              {submitting ? 'Saving...' : editingExpense ? 'Update Expense' : 'Log Expense'}
             </button>
           </div>
         </form>

@@ -10,6 +10,7 @@ import {
   Save,
   Sparkles,
   Users,
+  Wand2,
 } from 'lucide-react';
 import { api } from '../api';
 import type { IdCardDesign, School, Student, Teacher } from '../types';
@@ -942,11 +943,88 @@ export function IdCardStudioView({
     };
   }, [activeSubject.code, design.accent_color]);
 
-  function matchSchoolBrandColors() {
-    const primary =
+  async function extractDominantCrestColor(fallbackHex: string): Promise<string> {
+    const crestUrl = school.logo_url || school.crest_url;
+    if (!crestUrl) return fallbackHex;
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        if (!crestUrl.startsWith('data:') && !crestUrl.startsWith('/')) {
+          el.crossOrigin = 'anonymous';
+        }
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Unable to read crest image'));
+        el.src =
+          !crestUrl.startsWith('data:') && !crestUrl.startsWith('http') && !crestUrl.startsWith('/')
+            ? `/${crestUrl}`
+            : crestUrl;
+      });
+      const size = 48;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return fallbackHex;
+      ctx.drawImage(img, 0, 0, size, size);
+      const { data } = ctx.getImageData(0, 0, size, size);
+      const buckets = new Map<string, { r: number; g: number; b: number; weight: number }>();
+
+      for (let i = 0; i < data.length; i += 4) {
+        const a = data[i + 3];
+        if (a < 140) continue;
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        const max = Math.max(r, g, b);
+        const min = Math.min(r, g, b);
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        // Skip pure white/cream background and pure black strokes
+        if (lum > 0.9 || lum < 0.08) continue;
+        const sat = max === 0 ? 0 : (max - min) / max;
+        const key = `${Math.round(r / 24)}-${Math.round(g / 24)}-${Math.round(b / 24)}`;
+        const score = 1 + sat * 4;
+        const existing = buckets.get(key);
+        if (existing) {
+          existing.r += r * score;
+          existing.g += g * score;
+          existing.b += b * score;
+          existing.weight += score;
+        } else {
+          buckets.set(key, { r: r * score, g: g * score, b: b * score, weight: score });
+        }
+      }
+
+      if (buckets.size === 0) return fallbackHex;
+      let best: { r: number; g: number; b: number; weight: number } | null = null;
+      for (const b of buckets.values()) {
+        if (!best || b.weight > best.weight) best = b;
+      }
+      if (!best) return fallbackHex;
+
+      let r = Math.round(best.r / best.weight);
+      let g = Math.round(best.g / best.weight);
+      let b = Math.round(best.b / best.weight);
+      // Ensure sufficient contrast for white button text
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      if (lum > 0.52) {
+        const factor = 0.52 / lum;
+        r = Math.max(0, Math.round(r * factor));
+        g = Math.max(0, Math.round(g * factor));
+        b = Math.max(0, Math.round(b * factor));
+      }
+      const toHex = (n: number) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, '0');
+      return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+    } catch {
+      return fallbackHex;
+    }
+  }
+
+  async function matchSchoolBrandColors() {
+    const fallback =
       school.primary_color && /^#[0-9a-fA-F]{6}$/.test(school.primary_color)
         ? school.primary_color
         : '#047857';
+    const primary = await extractDominantCrestColor(fallback);
     setDesign((prev) => ({
       ...prev,
       header_color: primary,
@@ -954,6 +1032,37 @@ export function IdCardStudioView({
       background_color: '#ffffff',
       text_color: '#0f172a',
     }));
+    setToast(`Matched school crest color (${primary.toUpperCase()}) onto ID card.`);
+    setTimeout(() => setToast(null), 2600);
+  }
+
+  async function applyCrestColorToSystem() {
+    setSaving(true);
+    setError(null);
+    try {
+      const fallback =
+        design.accent_color && /^#[0-9a-fA-F]{6}$/.test(design.accent_color)
+          ? design.accent_color
+          : school.primary_color && /^#[0-9a-fA-F]{6}$/.test(school.primary_color)
+          ? school.primary_color
+          : '#047857';
+      const primary = await extractDominantCrestColor(fallback);
+      const nextDesign: IdCardDesign = {
+        ...design,
+        header_color: primary,
+        accent_color: primary,
+      };
+      setDesign(nextDesign);
+      await api.updateIdCardDesign(nextDesign);
+      const updated = await api.updateSchoolSettings({ primary_color: primary });
+      onSchoolUpdated(updated);
+      setToast(`Crest brand color (${primary.toUpperCase()}) applied across ID cards and system theme.`);
+      setTimeout(() => setToast(null), 3200);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to apply crest color to system');
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function handleSaveDesign() {
@@ -1084,19 +1193,32 @@ export function IdCardStudioView({
           </div>
 
           <div className="border-t border-slate-200 pt-4 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
                 <Palette className="w-3.5 h-3.5 text-[#047857]" />
                 <span>Layout &amp; Brand Colors</span>
               </span>
-              <button
-                type="button"
-                onClick={matchSchoolBrandColors}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#047857] hover:underline"
-              >
-                <Sparkles className="w-3 h-3" />
-                <span>Match School Color</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={matchSchoolBrandColors}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#047857] hover:underline"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>Match Crest Color</span>
+                </button>
+                {canEdit && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={applyCrestColorToSystem}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-md border border-slate-200 bg-[#faf8f3] text-slate-800 hover:border-[#047857] hover:text-[#047857] disabled:opacity-50"
+                  >
+                    <Wand2 className="w-3 h-3 text-[#047857]" />
+                    <span>Apply Crest Color to System</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-3 gap-2">
@@ -1295,7 +1417,7 @@ export function IdCardStudioView({
                 type="button"
                 disabled={printingBulk}
                 onClick={handleBulkPrintAll}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-slate-800 bg-[#faf8f3] hover:bg-emerald-50 border border-slate-300 hover:border-[#047857] rounded-lg disabled:opacity-50"
               >
                 <Users className="w-3.5 h-3.5" />
                 <span>

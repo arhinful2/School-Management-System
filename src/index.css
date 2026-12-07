@@ -7,6 +7,8 @@
     --font-sans: 'Public Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
     --ease-smooth: cubic-bezier(0.16, 1, 0.3, 1);
+    --school-primary: #047857;
+    --school-primary-hover: #065f46;
   }
 
   html {
@@ -70,10 +72,34 @@
   font-variant-numeric: tabular-nums;
 }
 
+.bg-\[\#047857\],
+.bg-\[\#059669\] {
+  background-color: var(--school-primary) !important;
+}
+
+.hover\:bg-\[\#065f46\]:hover,
+.hover\:bg-\[\#047857\]:hover {
+  background-color: var(--school-primary-hover) !important;
+}
+
+.text-\[\#047857\],
+.text-\[\#059669\] {
+  color: var(--school-primary) !important;
+}
+
+.border-\[\#047857\] {
+  border-color: var(--school-primary) !important;
+}
+
+.focus\:ring-\[\#047857\]:focus,
+.focus\:ring-\[\#059669\]:focus {
+  --tw-ring-color: var(--school-primary) !important;
+}
+
 @keyframes pageEnterFade {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
@@ -84,18 +110,18 @@
 @keyframes slideFadeIn {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.992);
+    transform: translateX(-8px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateX(0);
   }
 }
 
 @keyframes modalReveal {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.975);
+    transform: translateY(6px) scale(0.985);
   }
   to {
     opacity: 1;
@@ -104,15 +130,15 @@
 }
 
 .animate-page-enter {
-  animation: pageEnterFade 260ms var(--ease-smooth) both;
+  animation: pageEnterFade 210ms var(--ease-smooth) both;
 }
 
 .animate-slide-fade {
-  animation: slideFadeIn 340ms var(--ease-smooth) both;
+  animation: slideFadeIn 220ms var(--ease-smooth) both;
 }
 
 .animate-modal-enter {
-  animation: modalReveal 240ms var(--ease-smooth) both;
+  animation: modalReveal 190ms var(--ease-smooth) both;
 }
 
 .interactive-card {
@@ -121,7 +147,19 @@
 
 .interactive-card:hover {
   transform: translateY(-2px);
-  box-shadow: 0 10px 26px -10px rgba(6, 46, 35, 0.14);
+  box-shadow: 0 10px 26px -10px rgba(4, 120, 87, 0.14);
+}
+
+tbody tr {
+  transition: background-color 140ms var(--ease-smooth);
+}
+
+tbody tr:hover {
+  background-color: rgba(250, 248, 243, 0.72);
+}
+
+html.dark tbody tr:hover {
+  background-color: rgba(30, 41, 59, 0.5);
 }
 
 /* Clean slender scrollbars for independent workspace & sidebar scrolling */

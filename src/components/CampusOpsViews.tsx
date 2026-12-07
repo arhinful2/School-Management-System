@@ -8,6 +8,7 @@ import {
   MapPin,
   Minus,
   Package,
+  Pencil,
   Plus,
   RotateCcw,
   Trash2,
@@ -41,6 +42,7 @@ export function LibraryView({
   const [students, setStudents] = useState<Student[]>([]);
   const [tab, setTab] = useState<'catalog' | 'loans'>('catalog');
   const [bookModal, setBookModal] = useState(false);
+  const [editingBook, setEditingBook] = useState<LibraryBook | null>(null);
   const [loanModal, setLoanModal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [bookForm, setBookForm] = useState({
@@ -77,19 +79,44 @@ export function LibraryView({
     loadData();
   }, [loadData]);
 
-  async function handleCreateBook(e: React.FormEvent) {
+  function openAddBook() {
+    setEditingBook(null);
+    setBookForm({ isbn: '', title: '', author: '', category: 'Textbook', total_copies: '10', shelf_location: 'Shelf A-1' });
+    setBookModal(true);
+  }
+
+  function openEditBook(b: LibraryBook) {
+    setEditingBook(b);
+    setBookForm({
+      isbn: b.isbn || '',
+      title: b.title || '',
+      author: b.author || '',
+      category: b.category || 'Textbook',
+      total_copies: String(b.total_copies || 1),
+      shelf_location: b.shelf_location || 'Shelf A-1',
+    });
+    setBookModal(true);
+  }
+
+  async function handleSaveBook(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
     try {
-      await api.createLibraryBook({
+      const payload = {
         ...bookForm,
         total_copies: Number(bookForm.total_copies || 1),
-      });
+      };
+      if (editingBook) {
+        await api.updateLibraryBook(editingBook.id, payload);
+      } else {
+        await api.createLibraryBook(payload);
+      }
       setBookModal(false);
+      setEditingBook(null);
       setBookForm({ isbn: '', title: '', author: '', category: 'Textbook', total_copies: '10', shelf_location: 'Shelf A-1' });
       await loadData();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unable to add book');
+      setError(err instanceof Error ? err.message : 'Unable to save book');
     }
   }
 
@@ -162,7 +189,7 @@ export function LibraryView({
             </button>
             <button
               type="button"
-              onClick={() => setBookModal(true)}
+              onClick={openAddBook}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
@@ -187,18 +214,18 @@ export function LibraryView({
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                  <tr className="border-b border-slate-200 bg-[#faf8f3] text-xs font-medium text-slate-500">
                     <th className="py-2.5 px-4">ISBN</th>
                     <th className="py-2.5 px-4">Title &amp; Author</th>
                     <th className="py-2.5 px-4">Category</th>
                     <th className="py-2.5 px-4">Shelf</th>
                     <th className="py-2.5 px-4 text-right">Available / Total</th>
-                    {canDelete && !isStudentOrParent && <th className="py-2.5 px-4 text-right">Action</th>}
+                    {(canEdit || canDelete) && !isStudentOrParent && <th className="py-2.5 px-4 text-right">Action</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-sm">
                   {books.map((b) => (
-                    <tr key={b.id} className="hover:bg-slate-50">
+                    <tr key={b.id} className="hover:bg-[#faf8f3]/70">
                       <td className="py-2.5 px-4 font-mono text-xs text-slate-500">{b.isbn}</td>
                       <td className="py-2.5 px-4">
                         <p className="font-medium text-slate-900">{b.title}</p>
@@ -212,15 +239,30 @@ export function LibraryView({
                         </span>{' '}
                         / {b.total_copies}
                       </td>
-                      {canDelete && !isStudentOrParent && (
-                        <td className="py-2.5 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteBook(b.id)}
-                            className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                      {(canEdit || canDelete) && !isStudentOrParent && (
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => openEditBook(b)}
+                                title="Edit book"
+                                className="p-1.5 text-slate-500 hover:text-[#047857] hover:bg-emerald-50 rounded"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                            )}
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteBook(b.id)}
+                                title="Delete book"
+                                className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
                         </td>
                       )}
                     </tr>
@@ -285,8 +327,15 @@ export function LibraryView({
         </div>
       )}
 
-      <Modal open={bookModal} onClose={() => setBookModal(false)} title="Add Book to Catalog">
-        <form onSubmit={handleCreateBook} className="space-y-4">
+      <Modal
+        open={bookModal}
+        onClose={() => {
+          setBookModal(false);
+          setEditingBook(null);
+        }}
+        title={editingBook ? `Edit Book · ${editingBook.title}` : 'Add Book to Catalog'}
+      >
+        <form onSubmit={handleSaveBook} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">ISBN</label>
@@ -327,6 +376,15 @@ export function LibraryView({
               />
             </div>
             <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Shelf Location</label>
+              <input
+                type="text"
+                value={bookForm.shelf_location}
+                onChange={(e) => setBookForm({ ...bookForm, shelf_location: e.target.value })}
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-700 mb-1">Total Copies</label>
               <input
                 type="number"
@@ -338,11 +396,18 @@ export function LibraryView({
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
-            <button type="button" onClick={() => setBookModal(false)} className="px-4 py-2 text-xs text-slate-700">
+            <button
+              type="button"
+              onClick={() => {
+                setBookModal(false);
+                setEditingBook(null);
+              }}
+              className="px-4 py-2 text-xs text-slate-700"
+            >
               Cancel
             </button>
             <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] rounded-lg">
-              Save Book
+              {editingBook ? 'Update Book' : 'Save Book'}
             </button>
           </div>
         </form>
@@ -409,18 +474,22 @@ export function LibraryView({
 export function TransportView({
   isStudentOrParent = false,
   canCreate = false,
+  canEdit,
   canDelete = false,
   onOpenMap,
 }: {
   isStudentOrParent?: boolean;
   canCreate?: boolean;
+  canEdit?: boolean;
   canDelete?: boolean;
   onOpenMap?: () => void;
 }) {
+  const allowEdit = (canEdit ?? canCreate) && !isStudentOrParent;
   const [routes, setRoutes] = useState<TransportRoute[]>([]);
   const [assignments, setAssignments] = useState<TransportAssignment[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [routeModal, setRouteModal] = useState(false);
+  const [editingRoute, setEditingRoute] = useState<TransportRoute | null>(null);
   const [assignModal, setAssignModal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [routeForm, setRouteForm] = useState({
@@ -458,14 +527,40 @@ export function TransportView({
     loadData();
   }, [loadData]);
 
-  async function handleCreateRoute(e: React.FormEvent) {
+  function openAddRoute() {
+    setEditingRoute(null);
+    setRouteForm({ route_name: '', vehicle_no: '', driver_name: '', driver_phone: '', stops: '', term_fee: '350', capacity: '32' });
+    setRouteModal(true);
+  }
+
+  function openEditRoute(r: TransportRoute) {
+    setEditingRoute(r);
+    setRouteForm({
+      route_name: r.route_name || '',
+      vehicle_no: r.vehicle_no || '',
+      driver_name: r.driver_name || '',
+      driver_phone: r.driver_phone || '',
+      stops: r.stops || '',
+      term_fee: String(r.term_fee ?? 350),
+      capacity: String(r.capacity ?? 32),
+    });
+    setRouteModal(true);
+  }
+
+  async function handleSaveRoute(e: React.FormEvent) {
     e.preventDefault();
-    await api.createTransportRoute({
+    const payload = {
       ...routeForm,
       term_fee: Number(routeForm.term_fee || 0),
       capacity: Number(routeForm.capacity || 30),
-    });
+    };
+    if (editingRoute) {
+      await api.updateTransportRoute(editingRoute.id, payload);
+    } else {
+      await api.createTransportRoute(payload);
+    }
     setRouteModal(false);
+    setEditingRoute(null);
     setRouteForm({ route_name: '', vehicle_no: '', driver_name: '', driver_phone: '', stops: '', term_fee: '350', capacity: '32' });
     await loadData();
   }
@@ -516,7 +611,7 @@ export function TransportView({
               </button>
               <button
                 type="button"
-                onClick={() => setRouteModal(true)}
+                onClick={openAddRoute}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap"
               >
                 <Plus className="w-4 h-4" />
@@ -537,18 +632,18 @@ export function TransportView({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+              <tr className="border-b border-slate-200 bg-[#faf8f3] text-xs font-medium text-slate-500">
                 <th className="py-2.5 px-4">Route</th>
                 <th className="py-2.5 px-4">Vehicle &amp; Driver</th>
                 <th className="py-2.5 px-4">Stops</th>
                 <th className="py-2.5 px-4 text-right">Term Fee</th>
                 <th className="py-2.5 px-4 text-right">Riders</th>
-                {canDelete && !isStudentOrParent && <th className="py-2.5 px-4 text-right">Action</th>}
+                {(allowEdit || (canDelete && !isStudentOrParent)) && <th className="py-2.5 px-4 text-right">Action</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-sm">
               {routes.map((r) => (
-                <tr key={r.id} className="hover:bg-slate-50">
+                <tr key={r.id} className="hover:bg-[#faf8f3]/70">
                   <td className="py-2.5 px-4 font-semibold text-slate-900">{r.route_name}</td>
                   <td className="py-2.5 px-4 text-xs">
                     <span className="font-mono text-slate-700">{r.vehicle_no}</span>
@@ -561,15 +656,30 @@ export function TransportView({
                   <td className="py-2.5 px-4 text-right font-mono text-xs tabular-nums">
                     {r.assigned_count ?? 0}/{r.capacity}
                   </td>
-                  {canDelete && !isStudentOrParent && (
-                    <td className="py-2.5 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => api.deleteTransportRoute(r.id).then(loadData)}
-                        className="p-1.5 text-slate-400 hover:text-red-700 rounded"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                  {(allowEdit || (canDelete && !isStudentOrParent)) && (
+                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1">
+                        {allowEdit && (
+                          <button
+                            type="button"
+                            onClick={() => openEditRoute(r)}
+                            title="Edit bus route"
+                            className="p-1.5 text-slate-500 hover:text-[#047857] hover:bg-emerald-50 rounded"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                        )}
+                        {canDelete && !isStudentOrParent && (
+                          <button
+                            type="button"
+                            onClick={() => api.deleteTransportRoute(r.id).then(loadData)}
+                            title="Delete bus route"
+                            className="p-1.5 text-slate-400 hover:text-red-700 rounded"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                   )}
                 </tr>
@@ -621,8 +731,15 @@ export function TransportView({
         </div>
       </section>
 
-      <Modal open={routeModal} onClose={() => setRouteModal(false)} title="Add Bus Route">
-        <form onSubmit={handleCreateRoute} className="space-y-4">
+      <Modal
+        open={routeModal}
+        onClose={() => {
+          setRouteModal(false);
+          setEditingRoute(null);
+        }}
+        title={editingRoute ? `Edit Bus Route · ${editingRoute.route_name}` : 'Add Bus Route'}
+      >
+        <form onSubmit={handleSaveRoute} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Route Name *</label>
@@ -691,11 +808,18 @@ export function TransportView({
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
-            <button type="button" onClick={() => setRouteModal(false)} className="px-4 py-2 text-xs text-slate-700">
+            <button
+              type="button"
+              onClick={() => {
+                setRouteModal(false);
+                setEditingRoute(null);
+              }}
+              className="px-4 py-2 text-xs text-slate-700"
+            >
               Cancel
             </button>
             <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] rounded-lg">
-              Save Route
+              {editingRoute ? 'Update Route' : 'Save Route'}
             </button>
           </div>
         </form>
@@ -762,16 +886,20 @@ export function TransportView({
 export function HostelView({
   isStudentOrParent = false,
   canCreate = false,
+  canEdit,
   canDelete = false,
 }: {
   isStudentOrParent?: boolean;
   canCreate?: boolean;
+  canEdit?: boolean;
   canDelete?: boolean;
 }) {
+  const allowEdit = (canEdit ?? canCreate) && !isStudentOrParent;
   const [rooms, setRooms] = useState<HostelRoom[]>([]);
   const [allocations, setAllocations] = useState<HostelAllocation[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [roomModal, setRoomModal] = useState(false);
+  const [editingRoom, setEditingRoom] = useState<HostelRoom | null>(null);
   const [allocModal, setAllocModal] = useState(false);
   const [roomForm, setRoomForm] = useState({
     hostel_name: 'Unity Hall',
@@ -798,14 +926,46 @@ export function HostelView({
     loadData();
   }, [loadData]);
 
-  async function handleCreateRoom(e: React.FormEvent) {
+  function openAddRoom() {
+    setEditingRoom(null);
+    setRoomForm({
+      hostel_name: 'Unity Hall',
+      room_no: '101',
+      gender_group: 'Girls',
+      capacity: '6',
+      term_fee: '650',
+      warden_name: '',
+    });
+    setRoomModal(true);
+  }
+
+  function openEditRoom(r: HostelRoom) {
+    setEditingRoom(r);
+    setRoomForm({
+      hostel_name: r.hostel_name || 'Unity Hall',
+      room_no: r.room_no || '',
+      gender_group: r.gender_group || 'Girls',
+      capacity: String(r.capacity ?? 6),
+      term_fee: String(r.term_fee ?? 650),
+      warden_name: r.warden_name || '',
+    });
+    setRoomModal(true);
+  }
+
+  async function handleSaveRoom(e: React.FormEvent) {
     e.preventDefault();
-    await api.createHostelRoom({
+    const payload = {
       ...roomForm,
       capacity: Number(roomForm.capacity || 4),
       term_fee: Number(roomForm.term_fee || 0),
-    });
+    };
+    if (editingRoom) {
+      await api.updateHostelRoom(editingRoom.id, payload);
+    } else {
+      await api.createHostelRoom(payload);
+    }
     setRoomModal(false);
+    setEditingRoom(null);
     await loadData();
   }
 
@@ -842,7 +1002,7 @@ export function HostelView({
             </button>
             <button
               type="button"
-              onClick={() => setRoomModal(true)}
+              onClick={openAddRoom}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
@@ -860,17 +1020,18 @@ export function HostelView({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+              <tr className="border-b border-slate-200 bg-[#faf8f3] text-xs font-medium text-slate-500">
                 <th className="py-2.5 px-4">Hostel &amp; Room</th>
                 <th className="py-2.5 px-4">Group</th>
                 <th className="py-2.5 px-4">Warden</th>
                 <th className="py-2.5 px-4 text-right">Term Fee</th>
                 <th className="py-2.5 px-4 text-right">Occupancy</th>
+                {allowEdit && <th className="py-2.5 px-4 text-right">Action</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-sm">
               {rooms.map((r) => (
-                <tr key={r.id} className="hover:bg-slate-50">
+                <tr key={r.id} className="hover:bg-[#faf8f3]/70">
                   <td className="py-2.5 px-4 font-semibold text-slate-900">
                     {r.hostel_name} · Room {r.room_no}
                   </td>
@@ -880,6 +1041,18 @@ export function HostelView({
                   <td className="py-2.5 px-4 text-right font-mono text-xs tabular-nums">
                     {r.occupied_count ?? 0}/{r.capacity}
                   </td>
+                  {allowEdit && (
+                    <td className="py-2.5 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => openEditRoom(r)}
+                        title="Edit dormitory room"
+                        className="p-1.5 text-slate-500 hover:text-[#047857] hover:bg-emerald-50 rounded"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -929,8 +1102,15 @@ export function HostelView({
         </div>
       </section>
 
-      <Modal open={roomModal} onClose={() => setRoomModal(false)} title="Add Dormitory Room">
-        <form onSubmit={handleCreateRoom} className="space-y-4">
+      <Modal
+        open={roomModal}
+        onClose={() => {
+          setRoomModal(false);
+          setEditingRoom(null);
+        }}
+        title={editingRoom ? `Edit Dormitory Room · ${editingRoom.room_no}` : 'Add Dormitory Room'}
+      >
+        <form onSubmit={handleSaveRoom} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Hostel Name *</label>
@@ -961,6 +1141,7 @@ export function HostelView({
               >
                 <option>Girls</option>
                 <option>Boys</option>
+                <option>Mixed</option>
               </select>
             </div>
             <div>
@@ -992,11 +1173,18 @@ export function HostelView({
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
-            <button type="button" onClick={() => setRoomModal(false)} className="px-4 py-2 text-xs text-slate-700">
+            <button
+              type="button"
+              onClick={() => {
+                setRoomModal(false);
+                setEditingRoom(null);
+              }}
+              className="px-4 py-2 text-xs text-slate-700"
+            >
               Cancel
             </button>
             <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] rounded-lg">
-              Save Room
+              {editingRoom ? 'Update Room' : 'Save Room'}
             </button>
           </div>
         </form>
@@ -1071,6 +1259,7 @@ export function InventoryView({
 }) {
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [modalOpen, setModalOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
   const [form, setForm] = useState({
     item_code: '',
     name: '',
@@ -1090,15 +1279,51 @@ export function InventoryView({
     loadData();
   }, [loadData]);
 
-  async function handleCreate(e: React.FormEvent) {
+  function openAddItem() {
+    setEditingItem(null);
+    setForm({
+      item_code: '',
+      name: '',
+      category: 'Classroom Supplies',
+      quantity: '25',
+      unit: 'units',
+      reorder_level: '10',
+      location: 'Main Store',
+      unit_cost: '15',
+    });
+    setModalOpen(true);
+  }
+
+  function openEditItem(item: InventoryItem) {
+    setEditingItem(item);
+    setForm({
+      item_code: item.item_code || '',
+      name: item.name || '',
+      category: item.category || 'Classroom Supplies',
+      quantity: String(item.quantity ?? 0),
+      unit: item.unit || 'units',
+      reorder_level: String(item.reorder_level ?? 5),
+      location: item.location || 'Main Store',
+      unit_cost: String(item.unit_cost ?? 0),
+    });
+    setModalOpen(true);
+  }
+
+  async function handleSaveItem(e: React.FormEvent) {
     e.preventDefault();
-    await api.createInventoryItem({
+    const payload = {
       ...form,
       quantity: Number(form.quantity || 0),
       reorder_level: Number(form.reorder_level || 5),
       unit_cost: Number(form.unit_cost || 0),
-    });
+    };
+    if (editingItem) {
+      await api.updateInventoryItem(editingItem.id, payload);
+    } else {
+      await api.createInventoryItem(payload);
+    }
     setModalOpen(false);
+    setEditingItem(null);
     setForm({
       item_code: '',
       name: '',
@@ -1127,7 +1352,7 @@ export function InventoryView({
         {canCreate && (
           <button
             type="button"
-            onClick={() => setModalOpen(true)}
+            onClick={openAddItem}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
@@ -1146,7 +1371,7 @@ export function InventoryView({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                <tr className="border-b border-slate-200 bg-[#faf8f3] text-xs font-medium text-slate-500">
                   <th className="py-2.5 px-4">Code</th>
                   <th className="py-2.5 px-4">Item Name</th>
                   <th className="py-2.5 px-4">Category · Location</th>
@@ -1159,7 +1384,7 @@ export function InventoryView({
                 {items.map((item) => {
                   const low = item.quantity <= item.reorder_level;
                   return (
-                    <tr key={item.id} className="hover:bg-slate-50">
+                    <tr key={item.id} className="hover:bg-[#faf8f3]/70">
                       <td className="py-2.5 px-4 font-mono text-xs text-slate-500">{item.item_code}</td>
                       <td className="py-2.5 px-4 font-medium text-slate-900">{item.name}</td>
                       <td className="py-2.5 px-4 text-xs text-slate-600">
@@ -1202,6 +1427,14 @@ export function InventoryView({
                                 >
                                   <Plus className="w-3 h-3" />
                                 </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditItem(item)}
+                                  title="Edit inventory item"
+                                  className="p-1.5 text-slate-500 hover:text-[#047857] hover:bg-emerald-50 rounded"
+                                >
+                                  <Pencil className="w-4 h-4" />
+                                </button>
                               </>
                             )}
                             {canDelete && (
@@ -1225,8 +1458,15 @@ export function InventoryView({
         )}
       </div>
 
-      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title="Add Inventory Item">
-        <form onSubmit={handleCreate} className="space-y-4">
+      <Modal
+        open={modalOpen}
+        onClose={() => {
+          setModalOpen(false);
+          setEditingItem(null);
+        }}
+        title={editingItem ? `Edit Inventory Item · ${editingItem.name}` : 'Add Inventory Item'}
+      >
+        <form onSubmit={handleSaveItem} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Item Code</label>
@@ -1268,6 +1508,15 @@ export function InventoryView({
               />
             </div>
             <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Unit</label>
+              <input
+                type="text"
+                value={form.unit}
+                onChange={(e) => setForm({ ...form, unit: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Reorder Level</label>
               <input
                 type="number"
@@ -1277,13 +1526,29 @@ export function InventoryView({
                 className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
               />
             </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Store Location</label>
+              <input
+                type="text"
+                value={form.location}
+                onChange={(e) => setForm({ ...form, location: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              />
+            </div>
           </div>
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
-            <button type="button" onClick={() => setModalOpen(false)} className="px-4 py-2 text-xs text-slate-700">
+            <button
+              type="button"
+              onClick={() => {
+                setModalOpen(false);
+                setEditingItem(null);
+              }}
+              className="px-4 py-2 text-xs text-slate-700"
+            >
               Cancel
             </button>
             <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] rounded-lg">
-              Save Item
+              {editingItem ? 'Update Item' : 'Save Item'}
             </button>
           </div>
         </form>

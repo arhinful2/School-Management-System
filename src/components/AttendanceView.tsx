@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { CalendarCheck, Check, CheckCheck, QrCode, Save } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { CalendarCheck, Check, CheckCheck, QrCode, Save, Search } from 'lucide-react';
 import { api } from '../api';
 import type { AttendanceRecord, AttendanceStatus, Course } from '../types';
 import { Avatar } from './Avatar';
 import { QrScannerModal } from './QrScannerModal';
+import { TablePagination } from './TablePagination';
 
 const STATUS_OPTIONS: AttendanceStatus[] = ['Present', 'Late', 'Absent', 'Excused'];
 
@@ -23,12 +24,21 @@ export function AttendanceView({
   const [courses, setCourses] = useState<Course[]>([]);
   const [selectedCourseId, setSelectedCourseId] = useState<number>(0);
   const [date, setDate] = useState<string>(todayIso());
+  const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('All');
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [summary, setSummary] = useState({ present: 0, late: 0, absent: 0, excused: 0, unmarked: 0, totalRoster: 0 });
   const [rows, setRows] = useState<AttendanceRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const dirtyEditsRef = useRef<Record<number, { status: AttendanceStatus; remarks: string }>>({});
+  const [dirtyCount, setDirtyCount] = useState(0);
 
   useEffect(() => {
     api.getCourses().then((data) => {
@@ -53,35 +63,88 @@ export function AttendanceView({
     setLoading(true);
     setError(null);
     try {
-      const data = await api.getAttendance(selectedCourseId, date);
-      setRows(data);
+      const res = await api.getAttendancePaginated({
+        courseId: selectedCourseId,
+        date,
+        q: query,
+        status: statusFilter,
+        page,
+        limit,
+      });
+      const merged = (res.items || []).map((r) => {
+        const dirty = dirtyEditsRef.current[r.student_id];
+        return dirty ? { ...r, status: dirty.status, remarks: dirty.remarks } : r;
+      });
+      setRows(merged);
+      setTotal(res.total || 0);
+      setTotalPages(res.totalPages || 1);
+      if (res.summary) {
+        setSummary({
+          present: res.summary.present ?? 0,
+          late: res.summary.late ?? 0,
+          absent: res.summary.absent ?? 0,
+          excused: res.summary.excused ?? 0,
+          unmarked: res.summary.unmarked ?? 0,
+          totalRoster: res.summary.totalRoster ?? res.total ?? 0,
+        });
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load attendance register');
     } finally {
       setLoading(false);
     }
-  }, [selectedCourseId, date]);
+  }, [selectedCourseId, date, query, statusFilter, page, limit]);
 
   useEffect(() => {
-    loadRegister();
+    const timer = setTimeout(() => {
+      loadRegister();
+    }, 150);
+    return () => clearTimeout(timer);
   }, [loadRegister]);
+
+  function clearDirty() {
+    dirtyEditsRef.current = {};
+    setDirtyCount(0);
+  }
 
   function setStudentStatus(studentId: number, status: AttendanceStatus) {
     if (readOnly) return;
     setSavedNotice(null);
-    setRows((prev) => prev.map((r) => (r.student_id === studentId ? { ...r, status } : r)));
+    setRows((prev) =>
+      prev.map((r) => {
+        if (r.student_id !== studentId) return r;
+        const next = { ...r, status };
+        dirtyEditsRef.current[studentId] = { status, remarks: next.remarks || '' };
+        return next;
+      })
+    );
+    setDirtyCount(Object.keys(dirtyEditsRef.current).length);
   }
 
   function setStudentRemarks(studentId: number, remarks: string) {
     if (readOnly) return;
     setSavedNotice(null);
-    setRows((prev) => prev.map((r) => (r.student_id === studentId ? { ...r, remarks } : r)));
+    setRows((prev) =>
+      prev.map((r) => {
+        if (r.student_id !== studentId) return r;
+        const nextStatus = (r.status || 'Present') as AttendanceStatus;
+        dirtyEditsRef.current[studentId] = { status: nextStatus, remarks };
+        return { ...r, remarks };
+      })
+    );
+    setDirtyCount(Object.keys(dirtyEditsRef.current).length);
   }
 
   function markAllPresent() {
     if (readOnly) return;
     setSavedNotice(null);
-    setRows((prev) => prev.map((r) => ({ ...r, status: 'Present' })));
+    setRows((prev) =>
+      prev.map((r) => {
+        dirtyEditsRef.current[r.student_id] = { status: 'Present', remarks: r.remarks || '' };
+        return { ...r, status: 'Present' };
+      })
+    );
+    setDirtyCount(Object.keys(dirtyEditsRef.current).length);
   }
 
   async function handleSave() {
@@ -89,12 +152,25 @@ export function AttendanceView({
     setSaving(true);
     setError(null);
     try {
-      const records = rows.map((r) => ({
-        student_id: r.student_id,
-        status: (r.status || 'Present') as AttendanceStatus,
-        remarks: r.remarks || '',
-      }));
+      const mergedMap = new Map<number, { student_id: number; status: AttendanceStatus; remarks: string }>();
+      for (const r of rows) {
+        mergedMap.set(r.student_id, {
+          student_id: r.student_id,
+          status: (r.status || 'Present') as AttendanceStatus,
+          remarks: r.remarks || '',
+        });
+      }
+      for (const [idStr, edit] of Object.entries(dirtyEditsRef.current)) {
+        const sid = Number(idStr);
+        mergedMap.set(sid, {
+          student_id: sid,
+          status: (edit.status || 'Present') as AttendanceStatus,
+          remarks: edit.remarks || '',
+        });
+      }
+      const records = Array.from(mergedMap.values());
       const res = await api.saveAttendanceBulk(selectedCourseId, date, records);
+      clearDirty();
       setSavedNotice(`Saved ${res.saved} attendance entries for ${date}.`);
       await loadRegister();
     } catch (err: unknown) {
@@ -104,10 +180,10 @@ export function AttendanceView({
     }
   }
 
-  const presentCount = rows.filter((r) => r.status === 'Present').length;
-  const lateCount = rows.filter((r) => r.status === 'Late').length;
-  const absentCount = rows.filter((r) => r.status === 'Absent').length;
-  const excusedCount = rows.filter((r) => r.status === 'Excused').length;
+  const presentCount = summary.present;
+  const lateCount = summary.late;
+  const absentCount = summary.absent;
+  const excusedCount = summary.excused;
 
   return (
     <div className="space-y-5">
@@ -120,7 +196,11 @@ export function AttendanceView({
             <select
               id="att-course"
               value={selectedCourseId}
-              onChange={(e) => setSelectedCourseId(Number(e.target.value))}
+              onChange={(e) => {
+                clearDirty();
+                setSelectedCourseId(Number(e.target.value));
+                setPage(1);
+              }}
               className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#047857]"
             >
               {courses.map((c) => (
@@ -139,10 +219,45 @@ export function AttendanceView({
               id="att-date"
               type="date"
               value={date}
-              onChange={(e) => setDate(e.target.value)}
+              onChange={(e) => {
+                clearDirty();
+                setDate(e.target.value);
+                setPage(1);
+              }}
               className="px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#047857]"
             />
           </div>
+
+          <div className="relative w-full sm:w-52">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Search student or ADM..."
+              className="w-full pl-8 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#047857]"
+            />
+          </div>
+
+          <select
+            aria-label="Filter by attendance status"
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setPage(1);
+            }}
+            className="px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#047857]"
+          >
+            <option value="All">All Statuses</option>
+            <option value="Present">Present</option>
+            <option value="Late">Late</option>
+            <option value="Absent">Absent</option>
+            <option value="Excused">Excused</option>
+            <option value="Unmarked">Unmarked</option>
+          </select>
         </div>
 
         {!readOnly && (
@@ -163,16 +278,22 @@ export function AttendanceView({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               <CheckCheck className="w-4 h-4" />
-              <span>Mark All Present</span>
+              <span>Mark Page Present</span>
             </button>
             <button
               type="button"
               onClick={handleSave}
-              disabled={saving || rows.length === 0}
+              disabled={saving || (rows.length === 0 && dirtyCount === 0)}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               <Save className="w-4 h-4" />
-              <span>{saving ? 'Saving...' : 'Save Roll Call'}</span>
+              <span>
+                {saving
+                  ? 'Saving...'
+                  : dirtyCount > 0
+                  ? `Save Roll Call (${dirtyCount} edited)`
+                  : 'Save Roll Call'}
+              </span>
             </button>
           </div>
         )}
@@ -304,6 +425,18 @@ export function AttendanceView({
             </table>
           </div>
         )}
+        <TablePagination
+          page={page}
+          limit={limit}
+          total={total}
+          totalPages={totalPages}
+          onPageChange={setPage}
+          onLimitChange={(nextLimit) => {
+            setLimit(nextLimit);
+            setPage(1);
+          }}
+          noun="students"
+        />
       </div>
 
       {!readOnly && (

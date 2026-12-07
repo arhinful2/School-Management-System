@@ -25,8 +25,17 @@ export interface ResolvedPdfImage {
 const IMAGE_CACHE = new Map<string, ResolvedPdfImage | null>();
 
 export async function resolveImageForPdf(url?: string | null): Promise<ResolvedPdfImage | null> {
-  const clean = typeof url === 'string' ? url.trim() : '';
-  if (!clean) return null;
+  const raw = typeof url === 'string' ? url.trim() : '';
+  if (!raw) return null;
+  const clean =
+    !raw.startsWith('data:') &&
+    !raw.startsWith('blob:') &&
+    !raw.startsWith('http://') &&
+    !raw.startsWith('https://') &&
+    !raw.startsWith('/')
+      ? `/${raw}`
+      : raw;
+
   if (IMAGE_CACHE.has(clean)) return IMAGE_CACHE.get(clean) || null;
 
   if (clean.startsWith('data:image/png')) {
@@ -40,36 +49,58 @@ export async function resolveImageForPdf(url?: string | null): Promise<ResolvedP
     return res;
   }
 
-  try {
+  const rasterizeFromSrc = async (src: string, useCors: boolean): Promise<ResolvedPdfImage> => {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
-      if (!clean.startsWith('data:') && !clean.startsWith('/')) {
+      if (useCors && !src.startsWith('data:') && !src.startsWith('blob:') && !src.startsWith('/')) {
         el.crossOrigin = 'anonymous';
       }
       el.onload = () => resolve(el);
       el.onerror = () => reject(new Error('Image load failed'));
-      el.src = clean;
+      el.src = src;
     });
 
-    const maxSide = 320;
-    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-    const w = Math.max(1, Math.round((img.naturalWidth || 120) * scale));
-    const h = Math.max(1, Math.round((img.naturalHeight || 120) * scale));
+    const maxSide = 360;
+    const nw = img.naturalWidth || 160;
+    const nh = img.naturalHeight || 160;
+    const scale = Math.min(1, maxSide / Math.max(nw, nh));
+    const w = Math.max(1, Math.round(nw * scale));
+    const h = Math.max(1, Math.round(nh * scale));
 
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      IMAGE_CACHE.set(clean, null);
-      return null;
-    }
+    if (!ctx) throw new Error('Canvas context unavailable');
     ctx.drawImage(img, 0, 0, w, h);
     const pngDataUrl = canvas.toDataURL('image/png');
-    const resolved: ResolvedPdfImage = { dataUrl: pngDataUrl, format: 'PNG' };
+    return { dataUrl: pngDataUrl, format: 'PNG' };
+  };
+
+  try {
+    const resolved = await rasterizeFromSrc(clean, true);
     IMAGE_CACHE.set(clean, resolved);
     return resolved;
   } catch {
+    // Fallback for authenticated endpoints (/api/storage/*) or SVG/WebP blobs
+    if (!clean.startsWith('data:')) {
+      try {
+        const res = await fetch(clean, { credentials: 'include' });
+        if (res.ok) {
+          const blob = await res.blob();
+          const objUrl = URL.createObjectURL(blob);
+          try {
+            const resolved = await rasterizeFromSrc(objUrl, false);
+            IMAGE_CACHE.set(clean, resolved);
+            return resolved;
+          } finally {
+            URL.revokeObjectURL(objUrl);
+          }
+        }
+      } catch {
+        // Ignore fetch fallback errors cleanly
+      }
+    }
     IMAGE_CACHE.set(clean, null);
     return null;
   }

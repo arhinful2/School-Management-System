@@ -33,6 +33,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, setAuthToken } from '../api';
+import { Modal } from './Modal';
 import {
   GHANA_EDUCATION_LEVELS,
   SCHOOL_TYPE_PROFILES,
@@ -678,12 +679,12 @@ export function PublicLanding({
   }
 
   return (
-    <div className="min-h-screen bg-[#f8faf9] text-slate-900">
+    <div className="min-h-screen bg-[#faf8f3] text-slate-900">
       {/* Top Navigation */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-6 lg:px-8 h-16 flex items-center justify-between gap-6">
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-[#062e23] text-white flex items-center justify-center font-display font-bold text-sm">
+            <div className="w-8 h-8 rounded-lg bg-[#047857] text-white flex items-center justify-center font-display font-bold text-sm shadow-2xs">
               S
             </div>
             <div>
@@ -733,7 +734,7 @@ export function PublicLanding({
                 <button
                   type="button"
                   onClick={() => scrollToPortal('register')}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-[#062e23] hover:bg-[#047857] rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   Register School
                 </button>
@@ -854,16 +855,16 @@ export function PublicLanding({
           {/* Portal Auth / School Registration & Ghana Level Configuration Box */}
           <div id="portal-access" className="lg:col-span-7">
             <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
-              <div className="bg-[#062e23] px-6 py-4 flex items-center justify-between gap-4">
+              <div className="bg-[#faf8f3] border-b border-slate-200 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <h2 className="font-display text-base font-semibold text-white">
+                  <h2 className="font-display text-base font-bold text-slate-900">
                     {authMode === 'login'
                       ? 'School Portal Sign In'
                       : authMode === 'register'
                       ? 'Register School & Select Educational Levels'
                       : 'Password Recovery'}
                   </h2>
-                  <p className="text-xs text-emerald-200/80 mt-0.5">
+                  <p className="text-xs text-slate-600 mt-0.5">
                     {authMode === 'login'
                       ? 'Sign in with email or school portal ID'
                       : authMode === 'register'
@@ -871,7 +872,7 @@ export function PublicLanding({
                       : 'Request a recovery verification token to reset your account password'}
                   </p>
                 </div>
-                <div className="flex items-center gap-1 p-1 bg-[#0b3e30] rounded-lg shrink-0">
+                <div className="flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg shrink-0">
                   <button
                     type="button"
                     onClick={() => {
@@ -879,8 +880,8 @@ export function PublicLanding({
                       setAuthError(null);
                       setAuthNotice(null);
                     }}
-                    className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                      authMode === 'login' ? 'bg-[#059669] text-white' : 'text-emerald-100 hover:text-white'
+                    className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                      authMode === 'login' ? 'bg-[#047857] text-white shadow-2xs' : 'text-slate-600 hover:text-slate-900 hover:bg-[#faf8f3]'
                     }`}
                   >
                     Sign In
@@ -892,8 +893,8 @@ export function PublicLanding({
                       setAuthError(null);
                       setAuthNotice(null);
                     }}
-                    className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                      authMode === 'register' ? 'bg-[#059669] text-white' : 'text-emerald-100 hover:text-white'
+                    className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                      authMode === 'register' ? 'bg-[#047857] text-white shadow-2xs' : 'text-slate-600 hover:text-slate-900 hover:bg-[#faf8f3]'
                     }`}
                   >
                     New School
@@ -1392,15 +1393,15 @@ export function PublicLanding({
         </div>
       </section>
 
-      {/* FL Studio–Inspired Visual Campus Tour Slideshow */}
-      <section className="border-b border-slate-800 bg-[#0b1714] text-white py-14 lg:py-16">
+      {/* Visual Campus Tour Slideshow — Cream & White Theme */}
+      <section className="border-b border-slate-200 bg-[#faf8f3] text-slate-900 py-14 lg:py-16">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
             <div className="max-w-2xl">
-              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-emerald-400">
+              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#047857]">
                 Complete Campus Experience · Visual Tour
               </p>
-              <h2 className="mt-2 font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
+              <h2 className="mt-2 font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
                 Built as one friendly school hub — try 30 days free or choose a plan that fits your campus.
               </h2>
             </div>
@@ -1409,16 +1410,16 @@ export function PublicLanding({
               <button
                 type="button"
                 onClick={() => setSlideshowPlaying((p) => !p)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-100 bg-white/10 hover:bg-white/15 border border-white/15 rounded-lg"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg"
               >
-                {slideshowPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                {slideshowPlaying ? <Pause className="w-3.5 h-3.5 text-[#047857]" /> : <Play className="w-3.5 h-3.5 text-[#047857]" />}
                 <span>{slideshowPlaying ? 'Pause Tour' : 'Play Tour'}</span>
               </button>
               <button
                 type="button"
                 aria-label="Previous feature slide"
                 onClick={() => setSlideIdx((prev) => (prev - 1 + SHOWCASE_SLIDES.length) % SHOWCASE_SLIDES.length)}
-                className="p-2 text-white bg-white/10 hover:bg-white/20 border border-white/15 rounded-lg"
+                className="p-2 text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -1426,7 +1427,7 @@ export function PublicLanding({
                 type="button"
                 aria-label="Next feature slide"
                 onClick={() => setSlideIdx((prev) => (prev + 1) % SHOWCASE_SLIDES.length)}
-                className="p-2 text-white bg-white/10 hover:bg-white/20 border border-white/15 rounded-lg"
+                className="p-2 text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -1444,8 +1445,8 @@ export function PublicLanding({
                   onClick={() => setSlideIdx(idx)}
                   className={`px-3 py-2.5 rounded-lg text-xs font-semibold whitespace-nowrap truncate border transition-all text-left ${
                     active
-                      ? 'bg-[#059669] border-emerald-400 text-white shadow-sm'
-                      : 'bg-white/5 border-white/10 text-emerald-100/80 hover:bg-white/10 hover:text-white'
+                      ? 'bg-[#047857] border-[#047857] text-white shadow-xs'
+                      : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:text-slate-900'
                   }`}
                 >
                   {s.shortTab}
@@ -1458,24 +1459,24 @@ export function PublicLanding({
           <div
             onMouseEnter={() => setSlideshowPlaying(false)}
             onMouseLeave={() => setSlideshowPlaying(true)}
-            className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center bg-gradient-to-br from-[#0f241f] to-[#08120f] border border-emerald-900/70 rounded-2xl p-6 lg:p-8 shadow-xl"
+            className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center bg-white border border-slate-200 rounded-2xl p-6 lg:p-8 shadow-sm"
           >
             <div key={`text-${activeSlide.id}`} className="lg:col-span-5 space-y-5 animate-slide-fade">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-amber-300">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#047857]">
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>{activeSlide.title}</span>
               </span>
-              <h3 className="font-display text-2xl sm:text-3xl font-bold text-white leading-tight">
+              <h3 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-tight">
                 {activeSlide.headline}
               </h3>
-              <p className="text-sm text-emerald-100/85 leading-relaxed">{activeSlide.summary}</p>
+              <p className="text-sm text-slate-600 leading-relaxed">{activeSlide.summary}</p>
               <div className="flex flex-wrap gap-2">
                 {activeSlide.highlights.map((h) => (
                   <span
                     key={h}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-950/80 border border-emerald-700/60 text-emerald-100 rounded-lg"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#faf8f3] border border-slate-200 text-slate-800 rounded-lg"
                   >
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <CheckCircle2 className="w-3.5 h-3.5 text-[#047857] shrink-0" />
                     <span>{h}</span>
                   </span>
                 ))}
@@ -1484,7 +1485,7 @@ export function PublicLanding({
                 <button
                   type="button"
                   onClick={() => scrollToPortal('register', '30-Day Trial')}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#059669] hover:bg-[#047857] rounded-lg"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg"
                 >
                   <span>Start 30-Day Free Trial</span>
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -1497,7 +1498,7 @@ export function PublicLanding({
                     setNegotiateError(null);
                     setNegotiateOpen(true);
                   }}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 rounded-lg"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-slate-800 bg-[#faf8f3] hover:bg-slate-100 border border-slate-300 rounded-lg"
                 >
                   <span>Negotiate One-Time License</span>
                 </button>
@@ -1506,47 +1507,33 @@ export function PublicLanding({
 
             {/* Interactive Visual App Screen Preview */}
             <div key={`visual-${activeSlide.id}`} className="lg:col-span-7 animate-slide-fade">
-              <div className="bg-white text-slate-900 border border-emerald-200/30 rounded-2xl overflow-hidden shadow-2xl">
-                {/* Clean Warm School App Top Bar */}
-                <div className="px-4 py-3 bg-[#062e23] text-white flex flex-wrap items-center justify-between gap-2">
+              <div className="bg-white text-slate-900 border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
+                {/* Clean Cream & White School App Top Bar */}
+                <div className="px-4 py-3 bg-[#faf8f3] border-b border-slate-200 text-slate-900 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
-                    <div className="w-7 h-7 rounded-lg bg-[#059669] flex items-center justify-center font-display font-bold text-xs text-white">
+                    <div className="w-7 h-7 rounded-lg bg-[#047857] flex items-center justify-center font-display font-bold text-xs text-white">
                       S
                     </div>
                     <div>
-                      <p className="text-xs font-semibold leading-none">{activeSlide.screenName}</p>
-                      <p className="text-[10px] text-emerald-200/80 mt-0.5">Sirbus Northbridge Academy</p>
+                      <p className="text-xs font-semibold leading-none text-slate-900">{activeSlide.screenName}</p>
+                      <p className="text-[10px] text-slate-500 mt-0.5">Sirbus Northbridge Academy</p>
                     </div>
                   </div>
-                  <div className="text-[11px] font-semibold bg-white/10 px-2.5 py-1 rounded-md text-amber-200">
-                    {activeSlide.metricLabel}: <span className="text-white">{activeSlide.metricValue}</span>
+                  <div className="text-[11px] font-semibold bg-white border border-slate-200 px-2.5 py-1 rounded-md text-slate-700">
+                    {activeSlide.metricLabel}: <span className="text-[#047857] font-bold">{activeSlide.metricValue}</span>
                   </div>
                 </div>
 
                 {/* Miniature Visual Dashboard Workspace */}
-                <div className="p-4 sm:p-5 bg-[#f8faf9] space-y-4">
+                <div className="p-4 sm:p-5 bg-[#faf8f3] space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     {activeSlide.cards.map((card) => (
                       <div
                         key={card.label}
-                        className={`rounded-xl p-3 border bg-white ${
-                          card.accent === 'emerald'
-                            ? 'border-emerald-200'
-                            : card.accent === 'amber'
-                            ? 'border-amber-200'
-                            : 'border-sky-200'
-                        }`}
+                        className="rounded-xl p-3 border border-slate-200 bg-white"
                       >
                         <p className="text-[11px] font-medium text-slate-500">{card.label}</p>
-                        <p
-                          className={`mt-1 font-display text-base font-bold tabular-nums ${
-                            card.accent === 'emerald'
-                              ? 'text-[#047857]'
-                              : card.accent === 'amber'
-                              ? 'text-amber-700'
-                              : 'text-sky-700'
-                          }`}
-                        >
+                        <p className="mt-1 font-display text-base font-bold tabular-nums text-slate-900">
                           {card.value}
                         </p>
                         <p className="text-[10.5px] text-slate-500 mt-0.5">{card.note}</p>
@@ -1556,7 +1543,7 @@ export function PublicLanding({
 
                   {/* Clean App Rows / Report Visual */}
                   <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                    <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                    <div className="px-3.5 py-2 bg-[#faf8f3] border-b border-slate-200 flex items-center justify-between text-[11px] font-semibold text-slate-700">
                       <span className="inline-flex items-center gap-1.5">
                         {activeSlide.id === 'command' && <BarChart3 className="w-3.5 h-3.5 text-[#047857]" />}
                         {activeSlide.id === 'academics' && <FileText className="w-3.5 h-3.5 text-[#047857]" />}
@@ -1578,7 +1565,7 @@ export function PublicLanding({
                           <span className="text-slate-600">{row.col2}</span>
                           <div className="flex items-center gap-2 shrink-0">
                             <span className="font-medium text-slate-700 tabular-nums">{row.col3}</span>
-                            <span className="px-2 py-0.5 rounded bg-emerald-50 text-[#047857] font-semibold text-[10.5px]">
+                            <span className="px-2 py-0.5 rounded bg-[#faf8f3] border border-slate-200 text-[#047857] font-semibold text-[10.5px]">
                               {row.status}
                             </span>
                           </div>
@@ -1872,8 +1859,10 @@ export function PublicLanding({
                     setNegotiateError(null);
                     setNegotiateOpen(true);
                   }}
-                  className={`mt-6 w-full py-2.5 px-3 text-xs font-semibold rounded-lg transition-colors text-white ${
-                    plan.highlightAmber ? 'bg-amber-600 hover:bg-amber-700' : 'bg-slate-900 hover:bg-slate-800'
+                  className={`mt-6 w-full py-2.5 px-3 text-xs font-semibold rounded-lg transition-colors ${
+                    plan.highlightAmber
+                      ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                      : 'bg-[#faf8f3] hover:bg-emerald-50 text-slate-900 border border-slate-300 hover:border-[#047857]'
                   }`}
                 >
                   {plan.ctaLabel}
@@ -1885,7 +1874,7 @@ export function PublicLanding({
                   className={`mt-6 w-full py-2.5 px-3 text-xs font-semibold rounded-lg transition-colors ${
                     plan.featured
                       ? 'bg-[#047857] hover:bg-[#065f46] text-white'
-                      : 'bg-slate-900 hover:bg-slate-800 text-white'
+                      : 'bg-[#faf8f3] hover:bg-emerald-50 text-slate-900 border border-slate-300 hover:border-[#047857]'
                   }`}
                 >
                   {plan.ctaLabel}
@@ -1917,36 +1906,22 @@ export function PublicLanding({
       </footer>
 
       {/* ENTERPRISE / ONE-TIME LIFETIME LICENSE INQUIRY MODAL */}
-      {negotiateOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
-        >
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto app-scroll animate-modal-enter">
-            <div className="px-6 py-4 bg-[#062e23] text-white flex items-center justify-between gap-3">
-              <div>
-                <h3 className="font-display text-base font-bold">
-                  {negotiateForm.edition === 'Enterprise'
-                    ? 'Request Multi-Campus Enterprise Quote'
-                    : 'Contact & Negotiate One-Time Lifetime License'}
-                </h3>
-                <p className="text-xs text-emerald-200 mt-0.5">
-                  {negotiateForm.edition === 'Enterprise'
-                    ? 'Custom multi-campus licensing, dedicated migration & onboarding support.'
-                    : 'Own a lifetime school license tailored to your student capacity and campus setup.'}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setNegotiateOpen(false)}
-                className="p-1.5 rounded-lg text-emerald-200 hover:text-white hover:bg-white/10"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-6">
+      <Modal
+        open={negotiateOpen}
+        onClose={() => setNegotiateOpen(false)}
+        title={
+          negotiateForm.edition === 'Enterprise'
+            ? 'Request Multi-Campus Enterprise Quote'
+            : 'Contact & Negotiate One-Time Lifetime License'
+        }
+        subtitle={
+          negotiateForm.edition === 'Enterprise'
+            ? 'Custom multi-campus licensing, dedicated migration & onboarding support.'
+            : 'Own a lifetime school license tailored to your student capacity and campus setup.'
+        }
+        maxWidth="max-w-xl"
+      >
+            <div>
               {negotiateSuccess ? (
                 <div className="space-y-4 text-center py-4">
                   <CheckCircle2 className="w-10 h-10 text-[#047857] mx-auto" />
@@ -2078,9 +2053,7 @@ export function PublicLanding({
                 </form>
               )}
             </div>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* COOKIE, LOCAL CACHE & SOFTWARE LICENSE AGREEMENT POP-UP */}
       {consentOpen && (

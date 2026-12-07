@@ -22,6 +22,7 @@ import {
   Lock,
   MessageSquare,
   PenLine,
+  Pencil,
   Plus,
   Printer,
   QrCode,
@@ -42,6 +43,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { api } from '../api';
 import { useTranslation } from '../i18n';
+import * as d3 from 'd3';
 import type {
   AppLanguage,
   AttendanceReportRow,
@@ -73,6 +75,7 @@ import {
 } from '../utils/schoolPdf';
 import { Avatar } from './Avatar';
 import { ImageZoomModal, Modal } from './Modal';
+import { TablePagination } from './TablePagination';
 import { downloadInvoiceReceiptPdf } from './FeesView';
 import { appendTerminalReportToDocAsync } from './TerminalReportView';
 
@@ -93,6 +96,19 @@ export function PassedOutArchiveView({
   const [archived, setArchived] = useState<Student[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [editingStudent, setEditingStudent] = useState<Student | null>(null);
+  const [editForm, setEditForm] = useState({
+    first_name: '',
+    last_name: '',
+    grade_level: '',
+    section: '',
+    guardian_name: '',
+    guardian_phone: '',
+    phone: '',
+    email: '',
+    status: 'Graduated' as Student['status'],
+  });
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -114,6 +130,37 @@ export function PassedOutArchiveView({
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  function openEditStudent(s: Student) {
+    setEditingStudent(s);
+    setEditForm({
+      first_name: s.first_name || '',
+      last_name: s.last_name || '',
+      grade_level: s.grade_level || '',
+      section: s.section || '',
+      guardian_name: s.guardian_name || '',
+      guardian_phone: s.guardian_phone || '',
+      phone: s.phone || '',
+      email: s.email || '',
+      status: s.status || 'Graduated',
+    });
+  }
+
+  async function handleSaveStudent(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingStudent) return;
+    setSavingEdit(true);
+    setError(null);
+    try {
+      await api.updateStudent(editingStudent.id, editForm);
+      setEditingStudent(null);
+      await loadData();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to update student archive record');
+    } finally {
+      setSavingEdit(false);
+    }
+  }
 
   async function handleRestore(id: number) {
     setError(null);
@@ -263,6 +310,16 @@ export function PassedOutArchiveView({
                     <td className="py-2.5 px-4 text-xs font-medium text-slate-700">{s.status}</td>
                     <td className="py-2.5 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => openEditStudent(s)}
+                            title="Edit alumni/archive details"
+                            className="p-1.5 text-slate-500 hover:text-[#047857] hover:bg-emerald-50 rounded"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                        )}
                         {onViewReport && !s.is_archived && (
                           <button
                             type="button"
@@ -291,6 +348,98 @@ export function PassedOutArchiveView({
           </div>
         )}
       </div>
+
+      <Modal
+        open={editingStudent !== null}
+        onClose={() => setEditingStudent(null)}
+        title={editingStudent ? `Edit Alumni / Archive Record · ${editingStudent.student_code}` : 'Edit Record'}
+      >
+        <form onSubmit={handleSaveStudent} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">First Name *</label>
+              <input
+                required
+                type="text"
+                value={editForm.first_name}
+                onChange={(e) => setEditForm({ ...editForm, first_name: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Last Name *</label>
+              <input
+                required
+                type="text"
+                value={editForm.last_name}
+                onChange={(e) => setEditForm({ ...editForm, last_name: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Last Class</label>
+              <input
+                type="text"
+                value={editForm.grade_level}
+                onChange={(e) => setEditForm({ ...editForm, grade_level: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Status</label>
+              <select
+                value={editForm.status}
+                onChange={(e) => setEditForm({ ...editForm, status: e.target.value as Student['status'] })}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+              >
+                <option value="Graduated">Graduated</option>
+                <option value="Active">Active</option>
+                <option value="Transferred">Transferred</option>
+                <option value="Inactive">Inactive</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Guardian Name</label>
+              <input
+                type="text"
+                value={editForm.guardian_name}
+                onChange={(e) => setEditForm({ ...editForm, guardian_name: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Guardian / Alumni Phone</label>
+              <input
+                type="text"
+                value={editForm.phone}
+                onChange={(e) => setEditForm({ ...editForm, phone: e.target.value, guardian_phone: e.target.value })}
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
+              <input
+                type="email"
+                value={editForm.email}
+                onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+            <button type="button" onClick={() => setEditingStudent(null)} className="px-4 py-2 text-xs text-slate-700">
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={savingEdit}
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] rounded-lg"
+            >
+              {savingEdit ? 'Saving...' : 'Save Changes'}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }
@@ -977,6 +1126,8 @@ export function FeeDeletionLogView({ school }: { school?: School | null }) {
   );
 }
 
+
+
 // 6. ATTENDANCE REPORT VIEW
 export function AttendanceReportView({
   activeClassNames,
@@ -988,31 +1139,65 @@ export function AttendanceReportView({
   canExport?: boolean;
 }) {
   const [gradeFilter, setGradeFilter] = useState('All');
+  const [query, setQuery] = useState('');
   const [fromDate, setFromDate] = useState(new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10));
   const [toDate, setToDate] = useState(new Date().toISOString().slice(0, 10));
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
   const [rows, setRows] = useState<AttendanceReportRow[]>([]);
   const [loading, setLoading] = useState(true);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      setRows(await api.getAttendanceReport({ grade_level: gradeFilter, from: fromDate, to: toDate }));
+      const res = await api.getAttendanceReportPaginated({
+        grade_level: gradeFilter,
+        from: fromDate,
+        to: toDate,
+        q: query,
+        page,
+        limit,
+      });
+      setRows(res.items || []);
+      setTotal(res.total || 0);
+      setTotalPages(res.totalPages || 1);
     } finally {
       setLoading(false);
     }
-  }, [gradeFilter, fromDate, toDate]);
+  }, [gradeFilter, fromDate, toDate, query, page, limit]);
 
   useEffect(() => {
-    loadData();
+    const t = setTimeout(() => {
+      loadData();
+    }, 150);
+    return () => clearTimeout(t);
   }, [loadData]);
 
   return (
     <div className="space-y-5">
       <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
+          <div className="relative w-full sm:w-56">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Search student or ADM..."
+              className="w-full pl-8 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-lg"
+            />
+          </div>
           <select
             value={gradeFilter}
-            onChange={(e) => setGradeFilter(e.target.value)}
+            onChange={(e) => {
+              setGradeFilter(e.target.value);
+              setPage(1);
+            }}
             className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
           >
             <option value="All">All Classes</option>
@@ -1025,14 +1210,20 @@ export function AttendanceReportView({
           <input
             type="date"
             value={fromDate}
-            onChange={(e) => setFromDate(e.target.value)}
+            onChange={(e) => {
+              setFromDate(e.target.value);
+              setPage(1);
+            }}
             className="px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
           />
           <span className="text-xs text-slate-400">to</span>
           <input
             type="date"
             value={toDate}
-            onChange={(e) => setToDate(e.target.value)}
+            onChange={(e) => {
+              setToDate(e.target.value);
+              setPage(1);
+            }}
             className="px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
           />
         </div>
@@ -1041,18 +1232,24 @@ export function AttendanceReportView({
             <button
               type="button"
               onClick={async () => {
+                const exportRows = await api.getAttendanceReport({
+                  grade_level: gradeFilter,
+                  from: fromDate,
+                  to: toDate,
+                  q: query,
+                });
                 const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
                 const ref = `ATT-${fromDate.replace(/-/g, '')}`;
                 const startY = await drawSchoolLetterhead(doc, school, {
                   title: 'Student Attendance Register Report',
-                  subtitle: `Class: ${gradeFilter} · Period: ${fromDate} to ${toDate} · Students: ${rows.length}`,
+                  subtitle: `Class: ${gradeFilter} · Period: ${fromDate} to ${toDate} · Students: ${exportRows.length}`,
                   referenceCode: ref,
                 });
                 autoTable(doc, {
                   startY,
                   margin: { left: 38, right: 38, bottom: 48 },
                   head: [['Student ID', 'Student Name', 'Class', 'Present', 'Late', 'Absent', 'Excused', 'Rate']],
-                  body: rows.map((r) => [
+                  body: exportRows.map((r) => [
                     r.student_code,
                     r.student_name,
                     `${r.grade_level}${r.section}`,
@@ -1068,7 +1265,7 @@ export function AttendanceReportView({
                 drawSchoolPdfFooter(doc, school, ref);
                 doc.save(`attendance_report_${fromDate}_to_${toDate}.pdf`);
               }}
-              disabled={rows.length === 0}
+              disabled={total === 0}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap disabled:opacity-50"
             >
               <FileText className="w-4 h-4 text-[#047857]" />
@@ -1076,11 +1273,17 @@ export function AttendanceReportView({
             </button>
             <button
               type="button"
-              onClick={() =>
+              onClick={async () => {
+                const exportRows = await api.getAttendanceReport({
+                  grade_level: gradeFilter,
+                  from: fromDate,
+                  to: toDate,
+                  q: query,
+                });
                 downloadCsv(
                   `attendance_report_${fromDate}_to_${toDate}.csv`,
                   ['Student ID', 'Student Name', 'Class', 'Present', 'Late', 'Absent', 'Excused', 'Total Days', 'Rate %'],
-                  rows.map((r) => [
+                  exportRows.map((r) => [
                     r.student_code,
                     r.student_name,
                     `${r.grade_level}${r.section}`,
@@ -1091,9 +1294,10 @@ export function AttendanceReportView({
                     r.total,
                     `${r.attendance_rate.toFixed(1)}%`,
                   ])
-                )
-              }
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap"
+                );
+              }}
+              disabled={total === 0}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap disabled:opacity-50"
             >
               <Download className="w-4 h-4" />
               <span>Export CSV</span>
@@ -1149,6 +1353,18 @@ export function AttendanceReportView({
             </table>
           </div>
         )}
+        <TablePagination
+          page={page}
+          limit={limit}
+          total={total}
+          totalPages={totalPages}
+          onPageChange={setPage}
+          onLimitChange={(nextLimit) => {
+            setLimit(nextLimit);
+            setPage(1);
+          }}
+          noun="students"
+        />
       </div>
     </div>
   );
@@ -1158,21 +1374,28 @@ export function AttendanceReportView({
 export function ExamScheduleView({
   activeClassNames,
   canCreate = false,
+  canEdit,
   canDelete = false,
   school = null,
 }: {
   activeClassNames: string[];
   canCreate?: boolean;
+  canEdit?: boolean;
   canDelete?: boolean;
   school?: School | null;
 }) {
+  const allowEdit = canEdit ?? canCreate;
   const [activeTab, setActiveTab] = useState<'timetable' | 'seating'>('timetable');
 
   // Timetable State
   const [term, setTerm] = useState('Term 2');
   const [schedules, setSchedules] = useState<ExamScheduleItem[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
+  const [teachers, setTeachers] = useState<Teacher[]>([]);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
+  const [editingSchedule, setEditingSchedule] = useState<ExamScheduleItem | null>(null);
+  const [scheduleCustomInvigilator, setScheduleCustomInvigilator] = useState(false);
+  const [seatingCustomInvigilator, setSeatingCustomInvigilator] = useState(false);
   const [scheduleForm, setScheduleForm] = useState({
     exam_name: 'End of Term 2 Examination',
     term: 'Term 2',
@@ -1241,14 +1464,20 @@ export function ExamScheduleView({
     notes: 'No electronic devices or bags allowed inside desk aisles. Calculators permitted for Basic 5 & 6.',
   });
 
+  const teacherInvigilatorLabels = teachers
+    .filter((t) => String(t.status) !== 'Inactive')
+    .map((t) => `${t.first_name} ${t.last_name}${t.designation ? ` (${t.designation})` : ''}`);
+
   const loadTimetableData = useCallback(async () => {
     try {
-      const [list, courseList] = await Promise.all([
+      const [list, courseList, teacherList] = await Promise.all([
         api.getExamSchedules({ term }),
         api.getCourses(),
+        api.getTeachers().catch(() => [] as Teacher[]),
       ]);
       setSchedules(list);
       setCourses(courseList);
+      setTeachers(teacherList);
     } catch (err) {
       console.error('Failed to load exam schedules', err);
     }
@@ -1285,13 +1514,55 @@ export function ExamScheduleView({
     }
   }, [activeTab, loadSeatingPlans]);
 
-  async function handleCreateSchedule(e: React.FormEvent) {
+  function openCreateSchedule() {
+    setEditingSchedule(null);
+    const defaultTeacher = teacherInvigilatorLabels[0] || '';
+    setScheduleCustomInvigilator(false);
+    setScheduleForm({
+      exam_name: `End of ${term} Examination`,
+      term,
+      class_name: activeClassNames[0] || 'Basic 4',
+      course_id: '',
+      exam_date: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+      start_time: '09:00',
+      end_time: '11:00',
+      room: 'Main Hall',
+      invigilator: defaultTeacher,
+    });
+    setScheduleModalOpen(true);
+  }
+
+  function openEditSchedule(es: ExamScheduleItem) {
+    setEditingSchedule(es);
+    const invVal = es.invigilator || '';
+    setScheduleCustomInvigilator(invVal !== '' && !teacherInvigilatorLabels.includes(invVal));
+    setScheduleForm({
+      exam_name: es.exam_name || '',
+      term: es.term || term,
+      class_name: es.class_name || activeClassNames[0] || 'Basic 4',
+      course_id: es.course_id ? String(es.course_id) : '',
+      exam_date: es.exam_date || new Date().toISOString().slice(0, 10),
+      start_time: es.start_time || '09:00',
+      end_time: es.end_time || '11:00',
+      room: es.room || 'Main Hall',
+      invigilator: invVal,
+    });
+    setScheduleModalOpen(true);
+  }
+
+  async function handleSaveSchedule(e: React.FormEvent) {
     e.preventDefault();
-    await api.createExamSchedule({
+    const payload = {
       ...scheduleForm,
       course_id: scheduleForm.course_id ? Number(scheduleForm.course_id) : null,
-    });
+    };
+    if (editingSchedule) {
+      await api.updateExamSchedule(editingSchedule.id, payload);
+    } else {
+      await api.createExamSchedule(payload);
+    }
     setScheduleModalOpen(false);
+    setEditingSchedule(null);
     await loadTimetableData();
   }
 
@@ -1582,11 +1853,11 @@ export function ExamScheduleView({
       case 'Basic 6':
         return 'bg-amber-50 text-amber-800 border-amber-200';
       case 'JHS 1':
-        return 'bg-purple-50 text-purple-800 border-purple-200';
+        return 'bg-[#faf8f3] text-slate-800 border-slate-300';
       case 'JHS 2':
         return 'bg-rose-50 text-rose-800 border-rose-200';
       case 'JHS 3':
-        return 'bg-cyan-50 text-cyan-800 border-cyan-200';
+        return 'bg-emerald-50 text-[#047857] border-emerald-200';
       default:
         return 'bg-slate-100 text-slate-800 border-slate-200';
     }
@@ -1600,10 +1871,10 @@ export function ExamScheduleView({
           <button
             type="button"
             onClick={() => setActiveTab('timetable')}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
+            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors border ${
               activeTab === 'timetable'
-                ? 'bg-slate-900 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                ? 'bg-[#047857] border-[#047857] text-white shadow-xs'
+                : 'bg-[#faf8f3] border-slate-200 text-slate-700 hover:text-slate-900 hover:bg-white'
             }`}
           >
             <CalendarClock className="w-4 h-4" />
@@ -1627,7 +1898,7 @@ export function ExamScheduleView({
         {activeTab === 'timetable' && canCreate && (
           <button
             type="button"
-            onClick={() => setScheduleModalOpen(true)}
+            onClick={openCreateSchedule}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap shrink-0 shadow-sm"
           >
             <Plus className="w-4 h-4" />
@@ -1640,7 +1911,17 @@ export function ExamScheduleView({
             {canCreate && (
               <button
                 type="button"
-                onClick={() => setSeatingModalOpen(true)}
+                onClick={() => {
+                  const defaultProctor = teacherInvigilatorLabels[0] || seatingForm.invigilator;
+                  setSeatingCustomInvigilator(
+                    defaultProctor !== '' && !teacherInvigilatorLabels.includes(defaultProctor)
+                  );
+                  setSeatingForm((prev) => ({
+                    ...prev,
+                    invigilator: teacherInvigilatorLabels[0] || prev.invigilator,
+                  }));
+                  setSeatingModalOpen(true);
+                }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap shrink-0 shadow-sm"
               >
                 <Plus className="w-4 h-4" />
@@ -1728,12 +2009,12 @@ export function ExamScheduleView({
                       <th className="py-2.5 px-4">Class</th>
                       <th className="py-2.5 px-4">Room</th>
                       <th className="py-2.5 px-4">Invigilator</th>
-                      {canDelete && <th className="py-2.5 px-4 text-right">Action</th>}
+                      {(allowEdit || canDelete) && <th className="py-2.5 px-4 text-right">Action</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 text-sm">
                     {schedules.map((es) => (
-                      <tr key={es.id} className="hover:bg-slate-50">
+                      <tr key={es.id} className="hover:bg-[#faf8f3]/70">
                         <td className="py-2.5 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
                           {es.exam_date} · {es.start_time}–{es.end_time}
                         </td>
@@ -1744,16 +2025,30 @@ export function ExamScheduleView({
                         <td className="py-2.5 px-4 font-semibold text-xs text-slate-800">{es.class_name}</td>
                         <td className="py-2.5 px-4 text-xs text-slate-600">{es.room}</td>
                         <td className="py-2.5 px-4 text-xs text-slate-600">{es.invigilator || '—'}</td>
-                        {canDelete && (
-                          <td className="py-2.5 px-4 text-right">
-                            <button
-                              type="button"
-                              onClick={() => api.deleteExamSchedule(es.id).then(loadTimetableData)}
-                              className="p-1.5 text-slate-400 hover:text-red-700 rounded transition-colors"
-                              title="Delete schedule"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                        {(allowEdit || canDelete) && (
+                          <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              {allowEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditSchedule(es)}
+                                  className="p-1.5 text-slate-500 hover:text-[#047857] hover:bg-emerald-50 rounded transition-colors"
+                                  title="Edit exam schedule"
+                                >
+                                  <Pencil className="w-4 h-4" />
+                                </button>
+                              )}
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() => api.deleteExamSchedule(es.id).then(loadTimetableData)}
+                                  className="p-1.5 text-slate-400 hover:text-red-700 rounded transition-colors"
+                                  title="Delete schedule"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
                           </td>
                         )}
                       </tr>
@@ -1958,8 +2253,10 @@ export function ExamScheduleView({
                 </div>
 
                 {/* Whiteboard / Proctor Stage Indicator */}
-                <div className="w-full bg-slate-900 text-white text-center py-2 px-4 rounded-lg text-xs font-mono tracking-wider font-semibold uppercase flex items-center justify-center gap-2 shadow-inner">
-                  <span>▲ FRONT OF HALL · TEACHER / CHIEF PROCTOR PLATFORM &amp; WHITEBOARD ▲</span>
+                <div className="w-full bg-[#faf8f3] border border-slate-200 text-slate-800 text-center py-2 px-4 rounded-lg text-xs font-mono tracking-wider font-bold uppercase flex items-center justify-center gap-2 shadow-2xs">
+                  <span className="text-[#047857]">▲</span>
+                  <span>FRONT OF HALL · TEACHER / CHIEF PROCTOR PLATFORM &amp; WHITEBOARD</span>
+                  <span className="text-[#047857]">▲</span>
                 </div>
 
                 {/* Grid Container */}
@@ -2057,7 +2354,7 @@ export function ExamScheduleView({
                                     {assignment.grade_level}
                                   </span>
                                   {(assignment.extra_booklets || 0) > 0 && (
-                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-800 text-white text-[9px] font-mono">
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#047857] text-white text-[9px] font-mono">
                                       <BookOpen className="w-2.5 h-2.5" />+{assignment.extra_booklets}
                                     </span>
                                   )}
@@ -2219,8 +2516,8 @@ export function ExamScheduleView({
       )}
 
       {/* MODAL 1: SCHEDULE EXAM PAPER */}
-      <Modal open={scheduleModalOpen} onClose={() => setScheduleModalOpen(false)} title="Schedule Examination Paper">
-        <form onSubmit={handleCreateSchedule} className="space-y-4">
+      <Modal open={scheduleModalOpen} onClose={() => setScheduleModalOpen(false)} title={editingSchedule ? 'Edit Examination Paper' : 'Schedule Examination Paper'}>
+        <form onSubmit={handleSaveSchedule} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-700 mb-1">Exam Title *</label>
@@ -2298,20 +2595,55 @@ export function ExamScheduleView({
                 className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
               />
             </div>
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-700 mb-1">Invigilator</label>
-              <input
-                type="text"
-                value={scheduleForm.invigilator}
-                onChange={(e) => setScheduleForm({ ...scheduleForm, invigilator: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
-              />
+            <div className="sm:col-span-2 space-y-2">
+              <label className="block text-xs font-medium text-slate-700">Invigilator (Assigned Teacher)</label>
+              <select
+                value={
+                  scheduleCustomInvigilator
+                    ? '__custom__'
+                    : teacherInvigilatorLabels.includes(scheduleForm.invigilator)
+                    ? scheduleForm.invigilator
+                    : scheduleForm.invigilator
+                    ? '__custom__'
+                    : ''
+                }
+                onChange={(e) => {
+                  if (e.target.value === '__custom__') {
+                    setScheduleCustomInvigilator(true);
+                  } else {
+                    setScheduleCustomInvigilator(false);
+                    setScheduleForm({ ...scheduleForm, invigilator: e.target.value });
+                  }
+                }}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+              >
+                <option value="">-- Select Teacher / Staff Invigilator --</option>
+                {teacherInvigilatorLabels.map((label) => (
+                  <option key={label} value={label}>
+                    {label}
+                  </option>
+                ))}
+                <option value="__custom__">Other / External Invigilator...</option>
+              </select>
+              {(scheduleCustomInvigilator ||
+                (scheduleForm.invigilator !== '' && !teacherInvigilatorLabels.includes(scheduleForm.invigilator))) && (
+                <input
+                  type="text"
+                  value={scheduleForm.invigilator}
+                  onChange={(e) => setScheduleForm({ ...scheduleForm, invigilator: e.target.value })}
+                  placeholder="Enter custom invigilator name"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                />
+              )}
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
             <button
               type="button"
-              onClick={() => setScheduleModalOpen(false)}
+              onClick={() => {
+                setScheduleModalOpen(false);
+                setEditingSchedule(null);
+              }}
               className="px-4 py-2 text-xs text-slate-700 hover:bg-slate-100 rounded-lg"
             >
               Cancel
@@ -2320,7 +2652,7 @@ export function ExamScheduleView({
               type="submit"
               className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg shadow-sm"
             >
-              Save Exam Schedule
+              {editingSchedule ? 'Update Exam Schedule' : 'Save Exam Schedule'}
             </button>
           </div>
         </form>
@@ -2470,15 +2802,46 @@ export function ExamScheduleView({
               </div>
             </div>
 
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-700 mb-1">Chief Proctor / Invigilator</label>
-              <input
-                type="text"
-                value={seatingForm.invigilator}
-                onChange={(e) => setSeatingForm({ ...seatingForm, invigilator: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
-                placeholder="e.g. Mr. Emmanuel Osei"
-              />
+            <div className="sm:col-span-2 space-y-2">
+              <label className="block text-xs font-medium text-slate-700">Chief Proctor / Invigilator (Teacher Roster)</label>
+              <select
+                value={
+                  seatingCustomInvigilator
+                    ? '__custom__'
+                    : teacherInvigilatorLabels.includes(seatingForm.invigilator)
+                    ? seatingForm.invigilator
+                    : seatingForm.invigilator
+                    ? '__custom__'
+                    : ''
+                }
+                onChange={(e) => {
+                  if (e.target.value === '__custom__') {
+                    setSeatingCustomInvigilator(true);
+                  } else {
+                    setSeatingCustomInvigilator(false);
+                    setSeatingForm({ ...seatingForm, invigilator: e.target.value });
+                  }
+                }}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+              >
+                <option value="">-- Select Teacher / Chief Proctor --</option>
+                {teacherInvigilatorLabels.map((label) => (
+                  <option key={label} value={label}>
+                    {label}
+                  </option>
+                ))}
+                <option value="__custom__">Other / External Proctor...</option>
+              </select>
+              {(seatingCustomInvigilator ||
+                (seatingForm.invigilator !== '' && !teacherInvigilatorLabels.includes(seatingForm.invigilator))) && (
+                <input
+                  type="text"
+                  value={seatingForm.invigilator}
+                  onChange={(e) => setSeatingForm({ ...seatingForm, invigilator: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                  placeholder="e.g. Mr. Emmanuel Osei (Chief Proctor)"
+                />
+              )}
             </div>
 
             <div className="sm:col-span-2">
@@ -2644,7 +3007,7 @@ export function ExamScheduleView({
                   {proctorSeat.student_code} · {proctorSeat.grade_level}
                 </div>
               </div>
-              <span className="px-2.5 py-1 rounded bg-slate-900 text-white font-mono font-bold">
+              <span className="px-2.5 py-1 rounded bg-[#047857] text-white font-mono font-bold">
                 {proctorSeat.desk_number}
               </span>
             </div>

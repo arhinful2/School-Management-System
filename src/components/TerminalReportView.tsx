@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Download, Files, Pencil, Printer } from 'lucide-react';
+import { Check, Download, Files, Pencil, Printer, Sparkles, Wand2 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { api } from '../api';
-import type { GradingScaleBand, Student, TerminalReportData } from '../types';
+import type { GradingScaleBand, ReportCardAiResult, Student, TerminalReportData } from '../types';
 import { drawFallbackSchoolCrest, drawSchoolPdfFooter, resolveEffectiveSignatoryPair, resolveImageForPdf } from '../utils/schoolPdf';
 import { Modal } from './Modal';
 
@@ -43,13 +43,32 @@ export function appendTerminalReportToDoc(doc: jsPDF, report: TerminalReportData
       .join('');
     drawFallbackSchoolCrest(doc, 46, 39, 50, initials || 'S');
   }
-  if (report.student.photo_url && report.student.photo_url.startsWith('data:image/')) {
+  const photoSrc = report.student.photo_url;
+  let drewStudentPhoto = false;
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(167, 243, 208);
+  doc.setLineWidth(1);
+  doc.roundedRect(pageW - 96, 39, 50, 50, 4, 4, 'FD');
+  if (
+    photoSrc &&
+    (photoSrc.startsWith('data:image/png') ||
+      photoSrc.startsWith('data:image/jpeg') ||
+      photoSrc.startsWith('data:image/jpg'))
+  ) {
     try {
-      const fmt = report.student.photo_url.includes('image/png') ? 'PNG' : 'JPEG';
-      doc.addImage(report.student.photo_url, fmt, pageW - 96, 39, 50, 50);
+      const fmt = photoSrc.includes('image/png') ? 'PNG' : 'JPEG';
+      doc.addImage(photoSrc, fmt, pageW - 95, 40, 48, 48);
+      drewStudentPhoto = true;
     } catch {
-      // Fallback gracefully
+      // Fallback gracefully to framed initials
     }
+  }
+  if (!drewStudentPhoto) {
+    const stuInitials = `${report.student.first_name?.[0] || ''}${report.student.last_name?.[0] || ''}`.toUpperCase() || 'ST';
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(14);
+    doc.setTextColor(4, 120, 87);
+    doc.text(stuInitials, pageW - 71, 69, { align: 'center' });
   }
 
   doc.setFont('helvetica', 'bold');
@@ -258,6 +277,54 @@ export function TerminalReportView({
   });
   const [savingMeta, setSavingMeta] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
+
+  const [aiGenerating, setAiGenerating] = useState(false);
+  const [aiTone, setAiTone] = useState<'encouraging' | 'excellence' | 'constructive' | 'holistic'>('encouraging');
+  const [aiResult, setAiResult] = useState<ReportCardAiResult | null>(null);
+
+  const handleGenerateAiComments = useCallback(
+    async (targetTone?: 'encouraging' | 'excellence' | 'constructive' | 'holistic') => {
+      if (!report) return;
+      const toneToUse = targetTone || aiTone;
+      setAiGenerating(true);
+      try {
+        const avgScore = report.subjects.length > 0
+          ? report.subjects.reduce((acc, s) => acc + (s.total_score || 0), 0) / report.subjects.length
+          : 0;
+        const attendanceRate = report.attendance && report.attendance.outOf > 0
+          ? Math.round((report.attendance.attended / report.attendance.outOf) * 100)
+          : undefined;
+        const res = await api.generateAiReportComments({
+          student_name: `${report.student.first_name} ${report.student.last_name}`,
+          grade_level: report.student.grade_level,
+          term,
+          average_score: avgScore,
+          class_rank: report.position ? `${report.position} of ${report.classSize}` : undefined,
+          attendance_rate: attendanceRate,
+          conduct: metaForm.conduct,
+          attitude: metaForm.attitude,
+          interest: metaForm.interest,
+          tone: toneToUse,
+          subjects: report.subjects.map((s) => ({
+            title: s.subject,
+            score: s.total_score,
+            grade: s.letter_grade || 'B',
+          })),
+        });
+        setAiResult(res);
+        setMetaForm((prev) => ({
+          ...prev,
+          teacher_remarks: res.teacher_remarks || prev.teacher_remarks,
+          conduct: res.conduct_recommendation || prev.conduct,
+        }));
+      } catch (err) {
+        console.error('Failed to generate AI report comments:', err);
+      } finally {
+        setAiGenerating(false);
+      }
+    },
+    [aiTone, metaForm.attitude, metaForm.conduct, metaForm.interest, report, term]
+  );
 
   useEffect(() => {
     api.getStudents().then((list) => {
@@ -552,14 +619,29 @@ export function TerminalReportView({
 
         <div className="flex flex-wrap items-center gap-2">
           {allowEditMeta && report && (
-            <button
-              type="button"
-              onClick={() => setMetaModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0"
-            >
-              <Pencil className="w-3.5 h-3.5" />
-              <span>Edit Conduct &amp; Remarks</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setMetaModalOpen(true);
+                  if (!metaForm.teacher_remarks) {
+                    handleGenerateAiComments();
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg whitespace-nowrap shrink-0 transition-colors shadow-xs"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+                <span>AI Draft Remarks</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMetaModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Edit Conduct &amp; Remarks</span>
+              </button>
+            </>
           )}
           {!readOnly && canExport && report && (
             <button
@@ -655,20 +737,33 @@ export function TerminalReportView({
             </div>
 
             {/* Student Photo / Portrait Box */}
-            <div className="w-16 h-16 rounded-md bg-white border border-emerald-200 overflow-hidden flex items-center justify-center shrink-0">
+            <div className="w-16 h-16 rounded-md bg-white border border-slate-200 overflow-hidden flex items-center justify-center shrink-0">
               {report.student.photo_url ? (
                 <img
-                  src={report.student.photo_url}
+                  src={
+                    !report.student.photo_url.startsWith('data:') &&
+                    !report.student.photo_url.startsWith('http') &&
+                    !report.student.photo_url.startsWith('/')
+                      ? `/${report.student.photo_url}`
+                      : report.student.photo_url
+                  }
                   alt={`${report.student.first_name} ${report.student.last_name}`}
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                    const sibling = e.currentTarget.nextElementSibling as HTMLElement | null;
+                    if (sibling) sibling.style.display = 'flex';
+                  }}
                 />
-              ) : (
-                <span className="font-display font-bold text-lg text-[#047857]">
-                  {report.student.first_name[0]}
-                  {report.student.last_name[0]}
-                </span>
-              )}
+              ) : null}
+              <span
+                className="font-display font-bold text-lg text-[#047857] items-center justify-center w-full h-full"
+                style={{ display: report.student.photo_url ? 'none' : 'flex' }}
+              >
+                {report.student.first_name[0]}
+                {report.student.last_name[0]}
+              </span>
             </div>
           </div>
 
@@ -890,14 +985,96 @@ export function TerminalReportView({
         </div>
       )}
 
-      {/* Edit Report Meta Modal */}
+      {/* Edit Report Meta Modal with AI Comment Generator */}
       <Modal
         open={metaModalOpen}
         onClose={() => setMetaModalOpen(false)}
-        title="Edit Conduct & Teacher Remarks"
-        subtitle={report ? `${report.student.first_name} ${report.student.last_name} · ${term}` : ''}
+        title="Terminal Report Conduct & Teacher Remarks"
+        subtitle={report ? `${report.student.first_name} ${report.student.last_name} · ${term} · ${report.student.grade_level}` : ''}
       >
         <form onSubmit={handleSaveMeta} className="space-y-4">
+          {/* AI Generator Assistant Panel */}
+          {report && (
+            <div className="p-3.5 bg-gradient-to-r from-emerald-50/80 via-emerald-50/40 to-white rounded-xl border border-emerald-200/90 shadow-2xs space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <span className="p-1.5 rounded-lg bg-[#047857] text-white">
+                    <Sparkles className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-900 tracking-tight">AI Report Card Comment Generator</h4>
+                    <p className="text-[11px] text-slate-500">Drafts personalized remarks calibrated to grades, attendance &amp; conduct.</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-900 bg-white/90 border border-emerald-200 px-2 py-0.5 rounded-md">
+                  <span>Avg: {(report.subjects.length > 0 ? report.subjects.reduce((a, s) => a + (s.total_score || 0), 0) / report.subjects.length : 0).toFixed(1)}%</span>
+                  {report.position && <span>· #{report.position}</span>}
+                </div>
+              </div>
+
+              {/* Tone Selection */}
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Tone &amp; Pedagogical Focus
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {[
+                    { id: 'encouraging', label: 'Encouraging & Warm' },
+                    { id: 'excellence', label: 'High Academic Merit' },
+                    { id: 'constructive', label: 'Constructive Growth' },
+                    { id: 'holistic', label: 'Holistic & Creative' },
+                  ].map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        const newTone = t.id as any;
+                        setAiTone(newTone);
+                        handleGenerateAiComments(newTone);
+                      }}
+                      className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border text-center transition-all ${
+                        aiTone === t.id
+                          ? 'bg-[#047857] text-white border-[#047857] shadow-xs'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleGenerateAiComments()}
+                  disabled={aiGenerating}
+                  className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg shadow-xs transition-colors disabled:opacity-50"
+                >
+                  <Sparkles className={`w-3.5 h-3.5 ${aiGenerating ? 'animate-spin' : ''}`} />
+                  <span>{aiGenerating ? 'Generating Remarks...' : 'Generate New Remarks'}</span>
+                </button>
+
+                {aiResult?.key_strengths && aiResult.key_strengths.length > 0 && (
+                  <div className="hidden sm:flex items-center gap-1.5">
+                    {aiResult.key_strengths.map((ks, i) => (
+                      <span key={i} className="text-[10px] font-medium bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">
+                        ✓ {ks}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {aiResult?.headteacher_remarks && (
+                <div className="p-2 bg-white/90 border border-emerald-100 rounded-lg text-[11px] text-slate-700">
+                  <span className="font-semibold text-emerald-900">Suggested Headmaster Remark: </span>
+                  &ldquo;{aiResult.headteacher_remarks}&rdquo;
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Conduct</label>
@@ -937,11 +1114,25 @@ export function TerminalReportView({
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-700 mb-1">Class Teacher&apos;s Remarks</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-medium text-slate-700">Class Teacher&apos;s Remarks</label>
+                {report && (
+                  <button
+                    type="button"
+                    onClick={() => handleGenerateAiComments()}
+                    disabled={aiGenerating}
+                    className="text-[11px] font-semibold text-[#047857] hover:underline inline-flex items-center gap-1"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>Auto-Draft with AI</span>
+                  </button>
+                )}
+              </div>
               <textarea
-                rows={2}
+                rows={3}
                 value={metaForm.teacher_remarks}
                 onChange={(e) => setMetaForm({ ...metaForm, teacher_remarks: e.target.value })}
+                placeholder="Enter formal teacher remarks or click Auto-Draft with AI above..."
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#047857]"
               />
             </div>

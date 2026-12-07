@@ -11,6 +11,7 @@ import {
   Lock,
   MessageSquarePlus,
   PackageSearch,
+  Pencil,
   Search,
   Send,
   ShieldAlert,
@@ -41,14 +42,14 @@ const CATEGORY_OPTIONS: Array<{ value: StudentVoiceCategory; label: string; hint
 
 const URGENCY_STYLES: Record<StudentVoiceUrgency, string> = {
   low: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
-  medium: 'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-900/30 dark:text-sky-300 dark:border-sky-800',
+  medium: 'bg-[#faf8f3] text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700',
   high: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-800',
   critical: 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-900/30 dark:text-rose-300 dark:border-rose-800',
 };
 
 const STATUS_STYLES: Record<StudentVoiceStatus, string> = {
   open: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-800',
-  investigating: 'bg-indigo-50 text-indigo-800 border-indigo-200 dark:bg-indigo-900/30 dark:text-indigo-300 dark:border-indigo-800',
+  investigating: 'bg-[#faf8f3] text-[#047857] border-emerald-300 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800',
   action_taken: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800',
   resolved: 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-900/50 dark:text-emerald-200 dark:border-emerald-700',
   dismissed: 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700',
@@ -107,6 +108,20 @@ export function StudentVoiceView({
     lost_found_status: 'reported' as 'reported' | 'claimed' | 'handed_over',
   });
   const [savingReview, setSavingReview] = useState(false);
+
+  // Edit ticket details modal (staff anytime, or student/parent while ticket is open)
+  const [editingReport, setEditingReport] = useState<StudentVoiceReport | null>(null);
+  const [editDetailsForm, setEditDetailsForm] = useState({
+    title: '',
+    category: 'bullying' as StudentVoiceCategory,
+    urgency: 'high' as StudentVoiceUrgency,
+    location: '',
+    incident_date: '',
+    description: '',
+    lost_found_item_type: 'lost' as 'lost' | 'found',
+    lost_found_item_name: '',
+  });
+  const [savingDetails, setSavingDetails] = useState(false);
 
   const loadReports = useCallback(async () => {
     setLoading(true);
@@ -225,6 +240,53 @@ export function StudentVoiceView({
     }
   }
 
+  function openEditDetailsModal(rep: StudentVoiceReport) {
+    setEditingReport(rep);
+    setEditDetailsForm({
+      title: rep.title || '',
+      category: rep.category,
+      urgency: rep.urgency,
+      location: rep.location || '',
+      incident_date: rep.incident_date || new Date().toISOString().slice(0, 10),
+      description: rep.description || '',
+      lost_found_item_type: (rep.lost_found_item_type as 'lost' | 'found') || 'lost',
+      lost_found_item_name: rep.lost_found_item_name || '',
+    });
+  }
+
+  async function handleSaveEditDetails(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingReport) return;
+    setSavingDetails(true);
+    try {
+      const updated = await api.updateStudentVoiceReport(editingReport.id, {
+        title: editDetailsForm.title.trim(),
+        category: editDetailsForm.category,
+        urgency: editDetailsForm.urgency,
+        location: editDetailsForm.location.trim(),
+        incident_date: editDetailsForm.incident_date,
+        description: editDetailsForm.description.trim(),
+        lost_found_item_type:
+          editDetailsForm.category === 'lost_found' ? editDetailsForm.lost_found_item_type : undefined,
+        lost_found_item_name:
+          editDetailsForm.category === 'lost_found' ? editDetailsForm.lost_found_item_name.trim() : undefined,
+      });
+      setReports((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      setEditingReport(null);
+      setNotice({
+        type: 'success',
+        text: `Updated details for ticket ${updated.ticket_code}.`,
+      });
+    } catch (err: unknown) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to update ticket details.',
+      });
+    } finally {
+      setSavingDetails(false);
+    }
+  }
+
   const visibleReports = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return reports.filter((r) => {
@@ -281,10 +343,10 @@ export function StudentVoiceView({
           <button
             type="button"
             onClick={() => setActiveTab('submit')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors border ${
               activeTab === 'submit'
-                ? 'bg-[#047857] text-white shadow-sm'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200'
+                ? 'bg-[#047857] border-[#047857] text-white shadow-xs'
+                : 'bg-[#faf8f3] dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
             }`}
           >
             <MessageSquarePlus className="w-4 h-4" />
@@ -293,10 +355,10 @@ export function StudentVoiceView({
           <button
             type="button"
             onClick={() => setActiveTab('triage')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors border ${
               activeTab === 'triage'
-                ? 'bg-slate-900 dark:bg-emerald-600 text-white shadow-sm'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200'
+                ? 'bg-[#047857] border-[#047857] text-white shadow-xs'
+                : 'bg-[#faf8f3] dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
             }`}
           >
             <ClipboardCheck className="w-4 h-4" />
@@ -305,10 +367,10 @@ export function StudentVoiceView({
           <button
             type="button"
             onClick={() => setActiveTab('track')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors border ${
               activeTab === 'track'
-                ? 'bg-slate-900 dark:bg-emerald-600 text-white shadow-sm'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200'
+                ? 'bg-[#047857] border-[#047857] text-white shadow-xs'
+                : 'bg-[#faf8f3] dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
             }`}
           >
             <Tag className="w-4 h-4" />
@@ -409,9 +471,9 @@ export function StudentVoiceView({
 
             <form onSubmit={handleSubmitReport} className="space-y-4">
               {/* Anonymous Toggle Card */}
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3">
+              <div className="p-3.5 rounded-xl bg-[#faf8f3] dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
+                  <div className="w-9 h-9 rounded-lg bg-[#047857] text-white flex items-center justify-center shrink-0 shadow-2xs">
                     {form.is_anonymous ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </div>
                   <div>
@@ -699,7 +761,7 @@ export function StudentVoiceView({
               {visibleReports.map((rep) => (
                 <div
                   key={rep.id}
-                  className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-emerald-300 transition-colors bg-slate-50/50 dark:bg-slate-800/30"
+                  className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-[#047857]/60 transition-colors bg-[#faf8f3]/80 dark:bg-slate-800/30 hover:bg-white dark:hover:bg-slate-800/50"
                 >
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                     <div className="space-y-1.5 flex-1">
@@ -755,15 +817,27 @@ export function StudentVoiceView({
                       )}
                     </div>
 
-                    {isStaff && (
-                      <button
-                        type="button"
-                        onClick={() => openReviewModal(rep)}
-                        className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 dark:bg-[#047857] dark:hover:bg-[#065f46] rounded-lg whitespace-nowrap shrink-0 self-start"
-                      >
-                        Review &amp; Resolve
-                      </button>
-                    )}
+                    <div className="flex flex-wrap sm:flex-col items-end gap-1.5 shrink-0 self-start">
+                      {(isStaff || rep.status === 'open') && (
+                        <button
+                          type="button"
+                          onClick={() => openEditDetailsModal(rep)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-[#faf8f3] border border-slate-200 rounded-lg whitespace-nowrap"
+                        >
+                          <Pencil className="w-3.5 h-3.5 text-[#047857]" />
+                          <span>Edit Details</span>
+                        </button>
+                      )}
+                      {isStaff && (
+                        <button
+                          type="button"
+                          onClick={() => openReviewModal(rep)}
+                          className="px-3.5 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap"
+                        >
+                          Review &amp; Resolve
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}
@@ -925,6 +999,135 @@ export function StudentVoiceView({
                 className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg shadow-sm disabled:opacity-50"
               >
                 {savingReview ? 'Saving...' : 'Save Triage Update'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+      {/* EDIT TICKET DETAILS MODAL */}
+      <Modal
+        open={editingReport !== null}
+        onClose={() => setEditingReport(null)}
+        title={editingReport ? `Edit Report Details · ${editingReport.ticket_code}` : 'Edit Report'}
+      >
+        {editingReport && (
+          <form onSubmit={handleSaveEditDetails} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Category</label>
+                <select
+                  value={editDetailsForm.category}
+                  onChange={(e) =>
+                    setEditDetailsForm({ ...editDetailsForm, category: e.target.value as StudentVoiceCategory })
+                  }
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+                >
+                  {CATEGORY_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Urgency</label>
+                <select
+                  value={editDetailsForm.urgency}
+                  onChange={(e) =>
+                    setEditDetailsForm({ ...editDetailsForm, urgency: e.target.value as StudentVoiceUrgency })
+                  }
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+                >
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="critical">Critical</option>
+                </select>
+              </div>
+              {editDetailsForm.category === 'lost_found' && (
+                <>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Item Type</label>
+                    <select
+                      value={editDetailsForm.lost_found_item_type}
+                      onChange={(e) =>
+                        setEditDetailsForm({
+                          ...editDetailsForm,
+                          lost_found_item_type: e.target.value as 'lost' | 'found',
+                        })
+                      }
+                      className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+                    >
+                      <option value="lost">Lost Item</option>
+                      <option value="found">Found Item</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Item Name / Color</label>
+                    <input
+                      type="text"
+                      value={editDetailsForm.lost_found_item_name}
+                      onChange={(e) =>
+                        setEditDetailsForm({ ...editDetailsForm, lost_found_item_name: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                </>
+              )}
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Headline *</label>
+                <input
+                  required
+                  type="text"
+                  value={editDetailsForm.title}
+                  onChange={(e) => setEditDetailsForm({ ...editDetailsForm, title: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Campus Location</label>
+                <input
+                  type="text"
+                  value={editDetailsForm.location}
+                  onChange={(e) => setEditDetailsForm({ ...editDetailsForm, location: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Date Observed</label>
+                <input
+                  type="date"
+                  value={editDetailsForm.incident_date}
+                  onChange={(e) => setEditDetailsForm({ ...editDetailsForm, incident_date: e.target.value })}
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Description *</label>
+                <textarea
+                  required
+                  rows={4}
+                  value={editDetailsForm.description}
+                  onChange={(e) => setEditDetailsForm({ ...editDetailsForm, description: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setEditingReport(null)}
+                className="px-4 py-2 text-xs text-slate-700 hover:bg-slate-100 rounded-lg"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingDetails}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg disabled:opacity-50"
+              >
+                {savingDetails ? 'Saving...' : 'Save Changes'}
               </button>
             </div>
           </form>

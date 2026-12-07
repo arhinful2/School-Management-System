@@ -1,11 +1,38 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, Clock, CreditCard, FileText, Plus, Receipt, Trash2 } from 'lucide-react';
+import {
+  AlertCircle,
+  Award,
+  Calendar,
+  Check,
+  CheckCircle2,
+  Clock,
+  CreditCard,
+  FileText,
+  Layers,
+  Percent,
+  Plus,
+  Receipt,
+  RefreshCw,
+  Search,
+  Split,
+  Trash2,
+  Users,
+} from 'lucide-react';
 import { api } from '../api';
-import type { FeeInvoice, School, Student } from '../types';
+import type {
+  CreateScholarshipPayload,
+  FeeInstallmentPlan,
+  FeeInvoice,
+  PendingPaymentRecoveryItem,
+  ScholarshipRecord,
+  School,
+  Student,
+} from '../types';
 import { formatCurrency } from '../utils/format';
 import { downloadStudentBillReceiptPdf } from '../utils/schoolPdf';
 import { Avatar } from './Avatar';
 import { Modal } from './Modal';
+import { TablePagination } from './TablePagination';
 
 function formatMoney(v: number): string {
   return formatCurrency(v, 'GHS', 2);
@@ -48,6 +75,12 @@ export function FeesView({
   const [invoices, setInvoices] = useState<FeeInvoice[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [statusFilter, setStatusFilter] = useState('All');
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [summary, setSummary] = useState({ totalBilled: 0, totalCollected: 0, totalOutstanding: 0 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -72,6 +105,8 @@ export function FeesView({
   const [gatewayContact, setGatewayContact] = useState('');
   const [processingGateway, setProcessingGateway] = useState(false);
   const [gatewaySuccessMsg, setGatewaySuccessMsg] = useState<string | null>(null);
+  const [pendingRecovery, setPendingRecovery] = useState<PendingPaymentRecoveryItem[]>([]);
+  const [recoveryBusyRef, setRecoveryBusyRef] = useState<string | null>(null);
 
   async function handlePayViaGateway(e: React.FormEvent) {
     e.preventDefault();
@@ -94,25 +129,76 @@ export function FeesView({
     }
   }
 
+  async function handleVerifyPending(item: PendingPaymentRecoveryItem) {
+    setRecoveryBusyRef(`verify:${item.reference}`);
+    setError(null);
+    try {
+      const res = await api.verifyPaystackPayment(item.reference);
+      await loadData();
+      if (res.success && res.status === 'Paid') {
+        setGatewaySuccessMsg(`Recovered & confirmed payment ${item.reference} for ${item.invoice_number}.`);
+      } else {
+        setError(res.message || 'Transaction is still pending at Paystack. You can retry checkout below.');
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to verify pending transaction');
+    } finally {
+      setRecoveryBusyRef(null);
+    }
+  }
+
+  async function handleRetryPending(item: PendingPaymentRecoveryItem) {
+    setRecoveryBusyRef(`retry:${item.reference}`);
+    setError(null);
+    try {
+      const res = await api.payInvoiceViaGateway(item.invoice_id, {
+        gateway: 'paystack',
+        force_retry: true,
+      });
+      setGatewaySuccessMsg(`Restarting Paystack checkout for ${res.invoice_number} (${res.reference}).`);
+      window.location.assign(res.authorization_url);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to restart checkout');
+    } finally {
+      setRecoveryBusyRef(null);
+    }
+  }
+
+  useEffect(() => {
+    api.getStudents().then(setStudents).catch(() => {});
+  }, []);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [invData, sData] = await Promise.all([
-        api.getInvoices(statusFilter),
-        api.getStudents(),
+      const [invRes, recData] = await Promise.all([
+        api.getInvoicesPaginated({ status: statusFilter, q: query, page, limit }),
+        api.getPendingRecoveryTransactions().catch(() => [] as PendingPaymentRecoveryItem[]),
       ]);
-      setInvoices(invData);
-      setStudents(sData);
+      setInvoices(invRes.items || []);
+      setTotal(invRes.total || 0);
+      setTotalPages(invRes.totalPages || 1);
+      if (invRes.summary) {
+        setSummary({
+          totalBilled: Number(invRes.summary.totalBilled || 0),
+          totalCollected: Number(invRes.summary.totalCollected || 0),
+          totalOutstanding: Number(invRes.summary.totalOutstanding || 0),
+        });
+      }
+      setPendingRecovery(recData);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load fee ledger');
     } finally {
       setLoading(false);
     }
-  }, [statusFilter]);
+  }, [statusFilter, query, page, limit]);
 
   useEffect(() => {
-    loadData();
+    const t = setTimeout(() => {
+      loadData();
+    }, 150);
+    return () => clearTimeout(t);
   }, [loadData]);
 
   useEffect(() => {
@@ -186,29 +272,46 @@ export function FeesView({
     }
   }
 
-  const activeInvoices = invoices.filter((i) => i.status !== 'Voided');
-  const totalBilled = activeInvoices.reduce((sum, i) => sum + i.amount, 0);
-  const totalCollected = activeInvoices.filter((i) => i.status === 'Paid').reduce((sum, i) => sum + i.amount, 0);
-  const totalOutstanding = totalBilled - totalCollected;
+  const totalBilled = summary.totalBilled;
+  const totalCollected = summary.totalCollected;
+  const totalOutstanding = summary.totalOutstanding;
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start overflow-x-auto">
-          {['All', 'Paid', 'Pending', 'Overdue', 'Voided'].map((st) => (
-            <button
-              key={st}
-              type="button"
-              onClick={() => setStatusFilter(st)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                statusFilter === st
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {st}
-            </button>
-          ))}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative w-full sm:w-64">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Search invoice #, student, ADM..."
+              className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#047857]"
+            />
+          </div>
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start overflow-x-auto">
+            {['All', 'Paid', 'Pending', 'Overdue', 'Voided'].map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => {
+                  setStatusFilter(st);
+                  setPage(1);
+                }}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  statusFilter === st
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {st}
+              </button>
+            ))}
+          </div>
         </div>
 
         {allowCreate && (
@@ -244,6 +347,60 @@ export function FeesView({
           </p>
         </div>
       </div>
+
+      {pendingRecovery.length > 0 && (
+        <div className="bg-[#faf8f3] border border-amber-200 rounded-xl p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-amber-800">
+                Payment Transaction Recovery ({pendingRecovery.length})
+              </p>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Pending or interrupted Paystack checkouts detected. Verify payment status with Paystack or start a fresh checkout attempt.
+              </p>
+            </div>
+          </div>
+          <div className="space-y-2">
+            {pendingRecovery.map((item) => (
+              <div
+                key={item.reference}
+                className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-mono font-bold text-slate-900">{item.invoice_number}</span>
+                    <span className="text-slate-700 font-semibold">{item.first_name} {item.last_name}</span>
+                    <span className="font-mono text-slate-500">Ref: {item.reference}</span>
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    {item.invoice_description} · <strong className="font-mono text-slate-900">{formatMoney(item.amount)}</strong>
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={recoveryBusyRef !== null}
+                    onClick={() => handleVerifyPending(item)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 text-[#047857] ${recoveryBusyRef === `verify:${item.reference}` ? 'animate-spin' : ''}`} />
+                    <span>{recoveryBusyRef === `verify:${item.reference}` ? 'Verifying...' : 'Verify Status'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={recoveryBusyRef !== null}
+                    onClick={() => handleRetryPending(item)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg disabled:opacity-50"
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    <span>{recoveryBusyRef === `retry:${item.reference}` ? 'Starting...' : 'Retry Checkout'}</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="bg-red-50 border border-red-200 text-red-800 text-sm px-4 py-3 rounded-lg">
@@ -387,6 +544,18 @@ export function FeesView({
             </table>
           </div>
         )}
+        <TablePagination
+          page={page}
+          limit={limit}
+          total={total}
+          totalPages={totalPages}
+          onPageChange={setPage}
+          onLimitChange={(nextLimit) => {
+            setLimit(nextLimit);
+            setPage(1);
+          }}
+          noun="invoices"
+        />
       </div>
 
       {/* Create Invoice Modal */}

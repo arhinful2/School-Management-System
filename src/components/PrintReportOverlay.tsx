@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Printer,
   Download,
@@ -451,24 +452,24 @@ export function PrintReportOverlay() {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-slate-900/75 backdrop-blur-xs overflow-hidden"
+      className="fixed inset-0 z-[110] flex flex-col bg-slate-900/75 backdrop-blur-xs overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-labelledby="print-dialog-title"
     >
-      {/* Top Controls Toolbar */}
-      <header className="bg-slate-900 text-white border-b border-slate-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0 shadow-lg">
+      {/* Top Controls Toolbar — Cream & White */}
+      <header className="bg-white text-slate-900 border-b border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0 shadow-sm">
         <div className="flex items-center gap-3">
           <div className="w-8 h-8 rounded-lg bg-[#047857] flex items-center justify-center font-bold text-white text-sm shrink-0">
             <Printer className="w-4 h-4" />
           </div>
           <div>
-            <h2 id="print-dialog-title" className="text-sm font-semibold text-white truncate max-w-sm sm:max-w-md">
+            <h2 id="print-dialog-title" className="text-sm font-semibold text-slate-900 truncate max-w-sm sm:max-w-md">
               Print &amp; PDF Studio · {payload.title}
             </h2>
-            <p className="text-[11px] text-slate-400">
+            <p className="text-[11px] text-slate-500">
               A4 Print Preview · Direct PDF Engine Bypasses Browser Popup Restrictions
             </p>
           </div>
@@ -477,12 +478,12 @@ export function PrintReportOverlay() {
         {/* Configuration Toolbar */}
         <div className="flex flex-wrap items-center gap-2">
           {/* Orientation Selector */}
-          <div className="inline-flex rounded-lg bg-slate-800 p-0.5 border border-slate-700">
+          <div className="inline-flex rounded-lg bg-[#faf8f3] p-0.5 border border-slate-200">
             <button
               type="button"
               onClick={() => setOrientation('portrait')}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all ${
-                orientation === 'portrait' ? 'bg-[#047857] text-white shadow-xs' : 'text-slate-300 hover:text-white'
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all ${
+                orientation === 'portrait' ? 'bg-[#047857] text-white shadow-2xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               Portrait
@@ -490,8 +491,8 @@ export function PrintReportOverlay() {
             <button
               type="button"
               onClick={() => setOrientation('landscape')}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all ${
-                orientation === 'landscape' ? 'bg-[#047857] text-white shadow-xs' : 'text-slate-300 hover:text-white'
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all ${
+                orientation === 'landscape' ? 'bg-[#047857] text-white shadow-2xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               Landscape
@@ -499,12 +500,12 @@ export function PrintReportOverlay() {
           </div>
 
           {/* Color Mode Selector */}
-          <div className="inline-flex rounded-lg bg-slate-800 p-0.5 border border-slate-700">
+          <div className="inline-flex rounded-lg bg-[#faf8f3] p-0.5 border border-slate-200">
             <button
               type="button"
               onClick={() => setColorMode('color')}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all ${
-                colorMode === 'color' ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-white'
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all ${
+                colorMode === 'color' ? 'bg-white text-slate-900 shadow-2xs border border-slate-200' : 'text-slate-500 hover:text-slate-900'
               }`}
             >
               Color
@@ -513,8 +514,8 @@ export function PrintReportOverlay() {
               type="button"
               onClick={() => setColorMode('monochrome')}
               title="Eco Laser Printer Monochrome Mode"
-              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all ${
-                colorMode === 'monochrome' ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-white'
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all ${
+                colorMode === 'monochrome' ? 'bg-white text-slate-900 shadow-2xs border border-slate-200' : 'text-slate-500 hover:text-slate-900'
               }`}
             >
               Eco Mono
@@ -522,13 +523,13 @@ export function PrintReportOverlay() {
           </div>
 
           {/* Section Toggles */}
-          <div className="hidden lg:flex items-center gap-3 text-xs text-slate-300 px-2 py-1 bg-slate-800/80 rounded-lg border border-slate-700">
+          <div className="hidden lg:flex items-center gap-3 text-xs text-slate-700 px-2.5 py-1 bg-[#faf8f3] rounded-lg border border-slate-200">
             <label className="flex items-center gap-1.5 cursor-pointer">
               <input
                 type="checkbox"
                 checked={showKpis}
                 onChange={(e) => setShowKpis(e.target.checked)}
-                className="w-3.5 h-3.5 text-[#047857] rounded"
+                className="w-3.5 h-3.5 text-[#047857] accent-[#047857] rounded"
               />
               <span>KPIs</span>
             </label>
@@ -537,7 +538,7 @@ export function PrintReportOverlay() {
                 type="checkbox"
                 checked={showCharts}
                 onChange={(e) => setShowCharts(e.target.checked)}
-                className="w-3.5 h-3.5 text-[#047857] rounded"
+                className="w-3.5 h-3.5 text-[#047857] accent-[#047857] rounded"
               />
               <span>Charts</span>
             </label>
@@ -546,7 +547,7 @@ export function PrintReportOverlay() {
                 type="checkbox"
                 checked={showTable}
                 onChange={(e) => setShowTable(e.target.checked)}
-                className="w-3.5 h-3.5 text-[#047857] rounded"
+                className="w-3.5 h-3.5 text-[#047857] accent-[#047857] rounded"
               />
               <span>Table</span>
             </label>
@@ -555,7 +556,7 @@ export function PrintReportOverlay() {
                 type="checkbox"
                 checked={showSignatures}
                 onChange={(e) => setShowSignatures(e.target.checked)}
-                className="w-3.5 h-3.5 text-[#047857] rounded"
+                className="w-3.5 h-3.5 text-[#047857] accent-[#047857] rounded"
               />
               <span>Signatures</span>
             </label>
@@ -567,7 +568,7 @@ export function PrintReportOverlay() {
               type="button"
               onClick={handleDownloadPdf}
               disabled={generatingPdf}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg shadow-sm transition-all disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg shadow-2xs transition-all disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
               <span>{generatingPdf ? 'Building PDF...' : 'Download PDF'}</span>
@@ -576,7 +577,7 @@ export function PrintReportOverlay() {
             <button
               type="button"
               onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-900 bg-white hover:bg-slate-100 rounded-lg shadow-sm transition-all"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-[#faf8f3] hover:bg-slate-100 border border-slate-200 rounded-lg shadow-2xs transition-all"
             >
               <Printer className="w-3.5 h-3.5 text-[#047857]" />
               <span>Print Physical</span>
@@ -587,7 +588,7 @@ export function PrintReportOverlay() {
                 type="button"
                 onClick={handleExportCsv}
                 title="Export CSV Data"
-                className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
+                className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-[#faf8f3] rounded-lg transition-colors"
               >
                 <FileSpreadsheet className="w-4 h-4" />
               </button>
@@ -597,16 +598,16 @@ export function PrintReportOverlay() {
               type="button"
               onClick={handleCopySummary}
               title="Copy Summary to Clipboard"
-              className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
+              className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-[#faf8f3] rounded-lg transition-colors"
             >
-              {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+              {copied ? <Check className="w-4 h-4 text-[#047857]" /> : <Copy className="w-4 h-4" />}
             </button>
 
             <button
               type="button"
               onClick={closePrintReport}
               aria-label="Close Print Preview"
-              className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors ml-1"
+              className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors ml-1"
             >
               <X className="w-5 h-5" />
             </button>
@@ -616,9 +617,9 @@ export function PrintReportOverlay() {
 
       {/* Info notice when popups might be suppressed */}
       {printBlockedNotice && (
-        <div className="bg-amber-500/10 border-b border-amber-500/20 px-4 py-2 text-xs text-amber-300 flex items-center justify-between">
+        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-900 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Info className="w-4 h-4 text-amber-400 shrink-0" />
+            <Info className="w-4 h-4 text-amber-600 shrink-0" />
             <span>
               If your browser suppressed native print dialogs in this sandbox, click <strong>"Download PDF"</strong> to
               save and print the document directly!
@@ -627,7 +628,7 @@ export function PrintReportOverlay() {
           <button
             type="button"
             onClick={() => setPrintBlockedNotice(false)}
-            className="text-amber-400 hover:text-amber-200 text-xs underline"
+            className="text-amber-800 hover:text-amber-950 font-semibold text-xs underline"
           >
             Dismiss
           </button>
@@ -635,7 +636,7 @@ export function PrintReportOverlay() {
       )}
 
       {/* Scrollable Document Container */}
-      <div className="flex-1 overflow-auto p-4 sm:p-8 flex justify-center bg-slate-950/40">
+      <div className="flex-1 overflow-auto p-4 sm:p-8 flex justify-center bg-[#efeae0]/85">
         <div
           id="print-document-root"
           className={`bg-white text-slate-900 shadow-2xl transition-all duration-200 rounded-sm ${
@@ -974,6 +975,7 @@ export function PrintReportOverlay() {
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

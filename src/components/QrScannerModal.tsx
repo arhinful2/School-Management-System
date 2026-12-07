@@ -249,7 +249,7 @@ export function QrScannerModal({
                 onClick={() =>
                   processScannedCode(scanFeedback.unrecognizedOrNotEnrolledCode!, true)
                 }
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-[#047857] hover:bg-[#065f46] rounded whitespace-nowrap shrink-0"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 <span>Enroll &amp; Mark Present</span>
@@ -267,13 +267,13 @@ export function QrScannerModal({
               value={manualCode}
               onChange={(e) => setManualCode(e.target.value)}
               placeholder="Or type / USB-scan Student ID (e.g. STU-2026-001)..."
-              className="w-full pl-9 pr-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900"
+              className="w-full pl-9 pr-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#047857]"
             />
           </div>
           <button
             type="submit"
             disabled={!manualCode.trim()}
-            className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap shrink-0 disabled:opacity-40"
+            className="px-4 py-2 text-xs font-medium text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap shrink-0 disabled:opacity-40"
           >
             Mark Present
           </button>

@@ -22,6 +22,7 @@ import { downloadAdmissionLetterPdf } from '../utils/schoolPdf';
 import { Avatar } from './Avatar';
 import { Drawer, ImageZoomModal, Modal } from './Modal';
 import { StudentIdCardModal } from './StudentIdCardModal';
+import { TablePagination } from './TablePagination';
 
 const emptyForm = {
   first_name: '',
@@ -73,7 +74,12 @@ export function StudentsView({
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [gradeFilter, setGradeFilter] = useState('All');
+  const [statusFilter, setStatusFilter] = useState('All');
   const [showArchived, setShowArchived] = useState(false);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -93,14 +99,24 @@ export function StudentsView({
     setLoading(true);
     setError(null);
     try {
-      const data = await api.getStudents({ q: query, grade: gradeFilter, archived: showArchived });
-      setStudents(data);
+      const res = await api.getStudentsPaginated({
+        q: query,
+        grade: gradeFilter,
+        status: statusFilter,
+        archived: showArchived,
+        page,
+        limit,
+      });
+      setStudents(res.items || []);
+      setTotal(res.total || 0);
+      setTotalPages(res.totalPages || 1);
+      if (res.page && res.page !== page) setPage(res.page);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load students');
     } finally {
       setLoading(false);
     }
-  }, [query, gradeFilter, showArchived]);
+  }, [query, gradeFilter, statusFilter, showArchived, page, limit]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -221,18 +237,39 @@ export function StudentsView({
               <input
                 type="text"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search name, ADM No, or guardian..."
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Search name, ADM No, email, guardian..."
                 className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#047857]"
               />
             </div>
+
+            <select
+              aria-label="Filter by student status"
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setPage(1);
+              }}
+              className="px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#047857]"
+            >
+              <option value="All">All Statuses</option>
+              <option value="Active">Active</option>
+              <option value="On Leave">On Leave</option>
+              <option value="Graduated">Graduated</option>
+            </select>
 
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
               {availableGrades.map((grade) => (
                 <button
                   key={grade}
                   type="button"
-                  onClick={() => setGradeFilter(grade)}
+                  onClick={() => {
+                    setGradeFilter(grade);
+                    setPage(1);
+                  }}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                     gradeFilter === grade
                       ? 'bg-white text-slate-900 shadow-xs'
@@ -255,11 +292,14 @@ export function StudentsView({
             {(canEdit || canDelete) && (
               <button
                 type="button"
-                onClick={() => setShowArchived((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border rounded-lg whitespace-nowrap ${
+                onClick={() => {
+                  setShowArchived((v) => !v);
+                  setPage(1);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border rounded-lg whitespace-nowrap transition-colors ${
                   showArchived
-                    ? 'bg-slate-900 border-slate-900 text-white'
-                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    ? 'bg-[#047857] border-[#047857] text-white shadow-2xs'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-[#faf8f3]'
                 }`}
               >
                 <Archive className="w-3.5 h-3.5" />
@@ -464,6 +504,18 @@ export function StudentsView({
             </table>
           </div>
         )}
+        <TablePagination
+          page={page}
+          limit={limit}
+          total={total}
+          totalPages={totalPages}
+          onPageChange={setPage}
+          onLimitChange={(nextLimit) => {
+            setLimit(nextLimit);
+            setPage(1);
+          }}
+          noun="students"
+        />
       </div>
 
       {/* Edit Modal */}

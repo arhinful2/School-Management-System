@@ -29,6 +29,7 @@ import {
   teacherToCardSubject,
 } from './IdCardStudio';
 import { Drawer, ImageZoomModal, Modal } from './Modal';
+import { TablePagination } from './TablePagination';
 import { formatCurrency, readImageFileAsDataUrl } from '../utils/format';
 import { downloadStaffPayslipPdf } from '../utils/schoolPdf';
 
@@ -62,6 +63,11 @@ export function StaffManagementView({
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState(initialSearchQuery);
   const [staffFilter, setStaffFilter] = useState<'All' | StaffType>('All');
+  const [statusFilter, setStatusFilter] = useState('All');
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
   const [error, setError] = useState<string | null>(null);
 
   const [formOpen, setFormOpen] = useState(false);
@@ -132,17 +138,22 @@ export function StaffManagementView({
     setLoading(true);
     setError(null);
     try {
-      const data = await api.getTeachers({
+      const res = await api.getTeachersPaginated({
         q: query,
-        staff_type: staffFilter === 'All' ? undefined : staffFilter,
+        staff_type: staffFilter,
+        status: statusFilter,
+        page,
+        limit,
       });
-      setStaff(data);
+      setStaff(res.items || []);
+      setTotal(res.total || 0);
+      setTotalPages(res.totalPages || 1);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load staff directory');
     } finally {
       setLoading(false);
     }
-  }, [query, staffFilter]);
+  }, [query, staffFilter, statusFilter, page, limit]);
 
   useEffect(() => {
     const t = setTimeout(loadStaff, 150);
@@ -282,18 +293,39 @@ export function StaffManagementView({
             <input
               type="text"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setPage(1);
+              }}
               placeholder="Search name, code, department..."
               className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#047857]"
             />
           </div>
+
+          <select
+            aria-label="Filter by staff status"
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setPage(1);
+            }}
+            className="px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#047857]"
+          >
+            <option value="All">All Statuses</option>
+            <option value="Active">Active</option>
+            <option value="On Leave">On Leave</option>
+            <option value="Inactive">Inactive</option>
+          </select>
 
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
             {(['All', 'Teaching', 'Non-Teaching'] as const).map((type) => (
               <button
                 key={type}
                 type="button"
-                onClick={() => setStaffFilter(type)}
+                onClick={() => {
+                  setStaffFilter(type);
+                  setPage(1);
+                }}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                   staffFilter === type ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
@@ -432,6 +464,18 @@ export function StaffManagementView({
             </table>
           </div>
         )}
+        <TablePagination
+          page={page}
+          limit={limit}
+          total={total}
+          totalPages={totalPages}
+          onPageChange={setPage}
+          onLimitChange={(nextLimit) => {
+            setLimit(nextLimit);
+            setPage(1);
+          }}
+          noun="staff members"
+        />
       </div>
 
       {/* Add / Edit Staff Member Modal */}
