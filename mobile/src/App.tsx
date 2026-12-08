@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   SafeAreaView,
@@ -29,6 +29,7 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('overview');
   const [overview, setOverview] = useState<Record<string, any> | null>(null);
   const [rows, setRows] = useState<Array<Record<string, any>>>([]);
+  const [studentQuery, setStudentQuery] = useState('');
 
   useEffect(() => {
     (async () => {
@@ -48,13 +49,19 @@ export default function App() {
   const loadTabData = async (target: Tab) => {
     setTab(target);
     setLoading(true);
+    setError('');
     try {
       if (target === 'overview') {
         const data = await mobileApi.getOverview();
         setOverview(data);
       } else if (target === 'students') {
         const data = await mobileApi.getStudents();
-        setRows(Array.isArray(data) ? data.slice(0, 30) : []);
+        const list = Array.isArray(data)
+          ? data
+          : Array.isArray((data as { items?: unknown[] })?.items)
+          ? ((data as { items: Array<Record<string, any>> }).items)
+          : [];
+        setRows(list);
       } else if (target === 'grades') {
         const data = await mobileApi.getGrades();
         setRows(Array.isArray(data) ? data.slice(0, 30) : []);
@@ -72,6 +79,29 @@ export default function App() {
   useEffect(() => {
     if (user) void loadTabData('overview');
   }, [user]);
+
+  const matchedStudents = useMemo(() => {
+    if (tab !== 'students') return [];
+    const q = studentQuery.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((item) => {
+      const fullName = `${item.first_name ?? ''} ${item.last_name ?? ''}`.trim().toLowerCase();
+      const studentName = String(item.student_name ?? item.full_name ?? '').toLowerCase();
+      const studentCode = String(item.student_code ?? '').toLowerCase();
+      const studentId = String(item.id ?? '').toLowerCase();
+      return (
+        fullName.includes(q) ||
+        studentName.includes(q) ||
+        studentCode.includes(q) ||
+        studentId.includes(q)
+      );
+    });
+  }, [tab, rows, studentQuery]);
+
+  const displayRows = useMemo(() => {
+    if (tab !== 'students') return rows;
+    return matchedStudents.slice(0, 50);
+  }, [tab, rows, matchedStudents]);
 
   const handleLogin = async () => {
     setError('');
@@ -147,7 +177,14 @@ export default function App() {
           <Text style={styles.headerTitle}>{school?.name || 'School Portal'}</Text>
           <Text style={styles.headerSub}>{user.fullName} · {user.roleName}</Text>
         </View>
-        <TouchableOpacity onPress={() => mobileApi.logout().then(() => setUser(null))}>
+        <TouchableOpacity
+          onPress={() =>
+            mobileApi.logout().then(() => {
+              setUser(null);
+              setStudentQuery('');
+            })
+          }
+        >
           <Text style={styles.logoutLink}>Sign Out</Text>
         </TouchableOpacity>
       </View>
@@ -160,6 +197,41 @@ export default function App() {
         ))}
       </View>
 
+      {tab === 'students' && (
+        <View style={styles.searchSection}>
+          <View style={styles.searchInputRow}>
+            <TextInput
+              style={styles.searchInput}
+              value={studentQuery}
+              onChangeText={setStudentQuery}
+              placeholder="Search students by name or ID..."
+              placeholderTextColor="#94a3b8"
+              autoCapitalize="none"
+              autoCorrect={false}
+              clearButtonMode="while-editing"
+              returnKeyType="search"
+              accessibilityLabel="Search students by name or ID"
+            />
+            {studentQuery.length > 0 ? (
+              <TouchableOpacity
+                style={styles.clearBtn}
+                onPress={() => setStudentQuery('')}
+                accessibilityLabel="Clear student search"
+              >
+                <Text style={styles.clearBtnText}>Clear</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+          {!loading ? (
+            <Text style={styles.searchMeta}>
+              {studentQuery.trim()
+                ? `${matchedStudents.length} ${matchedStudents.length === 1 ? 'student' : 'students'} matched`
+                : `Showing ${displayRows.length} of ${rows.length} students`}
+            </Text>
+          ) : null}
+        </View>
+      )}
+
       <ScrollView contentContainerStyle={styles.body}>
         {loading ? (
           <ActivityIndicator color="#047857" />
@@ -171,15 +243,24 @@ export default function App() {
             <Text style={styles.statLine}>Attendance Rate: {overview.attendanceRate ?? 0}%</Text>
             <Text style={styles.statLine}>Fee Collection Rate: {overview.feeCollectionRate ?? 0}%</Text>
           </View>
+        ) : tab === 'students' && displayRows.length === 0 ? (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>No Matching Students</Text>
+            <Text style={styles.statLine}>
+              {studentQuery.trim()
+                ? `No students found matching "${studentQuery.trim()}".`
+                : 'No students are available for this account.'}
+            </Text>
+          </View>
         ) : (
-          rows.map((item, idx) => (
+          displayRows.map((item, idx) => (
             <View key={item.id ?? idx} style={styles.card}>
               <Text style={styles.cardTitle}>
                 {item.first_name ? `${item.first_name} ${item.last_name}` : item.student_name || item.title || item.invoice_number}
               </Text>
               <Text style={styles.statLine}>
                 {tab === 'students'
-                  ? `${item.student_code} · ${item.grade_level}`
+                  ? `${item.student_code} · ${item.grade_level}${item.section ? ` ${item.section}` : ''}`
                   : tab === 'grades'
                   ? `${item.course_title || 'Subject'} · Score: ${item.score} (${item.letter_grade})`
                   : `${item.invoice_number} · ${item.status} · Amount: ${item.amount}`}
@@ -193,8 +274,8 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#f8fafc' },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  container: { flex: 1, backgroundColor: '#faf8f3' },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#faf8f3' },
   loginBox: { padding: 24, gap: 10 },
   brand: { fontSize: 24, fontWeight: '700', color: '#064e3b' },
   subtitle: { fontSize: 13, color: '#475569', marginBottom: 12 },
@@ -212,6 +293,37 @@ const styles = StyleSheet.create({
   tabBtnActive: { borderBottomWidth: 2, borderColor: '#047857' },
   tabText: { fontSize: 11, fontWeight: '700', color: '#64748b' },
   tabTextActive: { color: '#047857' },
+  searchSection: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 8,
+    backgroundColor: '#ffffff',
+    borderBottomWidth: 1,
+    borderColor: '#e2e8f0',
+    gap: 6,
+  },
+  searchInputRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  searchInput: {
+    flex: 1,
+    backgroundColor: '#faf8f3',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+    color: '#0f172a',
+  },
+  clearBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: '#ecfdf5',
+    borderWidth: 1,
+    borderColor: '#a7f3d0',
+  },
+  clearBtnText: { fontSize: 12, fontWeight: '700', color: '#047857' },
+  searchMeta: { fontSize: 11, fontWeight: '600', color: '#047857' },
   body: { padding: 16, gap: 10 },
   card: { backgroundColor: '#ffffff', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: '#e2e8f0' },
   cardTitle: { fontSize: 14, fontWeight: '700', color: '#0f172a', marginBottom: 4 },

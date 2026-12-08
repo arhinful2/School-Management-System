@@ -462,6 +462,13 @@ export function HomePortalView({
   } | null>(null);
 
   const isStudentOrParent = user?.role === 'student' || user?.role === 'parent';
+  const canQuickAttendance =
+    !isStudentOrParent &&
+    school?.enabled_modules?.attendance !== false &&
+    (!allowedSections || allowedSections.has('attendance')) &&
+    (user?.roleSlug === 'teacher' ||
+      user?.staffType === 'Teaching' ||
+      Boolean(user?.permissions?.attendance?.create || user?.permissions?.attendance?.edit));
   const [familySummary, setFamilySummary] = useState<FamilySummaryResponse | null>(null);
 
   useEffect(() => {
@@ -551,6 +558,17 @@ export function HomePortalView({
     handleSpotlightNavigate(
       t('home.addQrScanner', 'Add QR scanner'),
       isStudentOrParent ? 'status_checker' : 'attendance'
+    );
+  }
+
+  function handleQuickAttendance() {
+    if (onOpenQrScanner && onOpenQrScanner()) {
+      setFallbackNotice(null);
+      return;
+    }
+    handleSpotlightNavigate(
+      t('home.quickAttendance', 'Quick Attendance'),
+      'attendance'
     );
   }
 
@@ -857,15 +875,29 @@ export function HomePortalView({
             </h2>
           </div>
 
-          <div className="relative w-full sm:w-72">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              placeholder={t('home.searchServices')}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 text-xs bg-[#faf8f3] dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-[#047857]"
-            />
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 w-full sm:w-auto">
+            {canQuickAttendance && (
+              <button
+                type="button"
+                onClick={handleQuickAttendance}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title={t('home.quickAttendanceHint', 'Open QR ID Attendance Scanner')}
+              >
+                <QrCode className="w-4 h-4 shrink-0" />
+                <span>{t('home.quickAttendance', 'Quick Attendance')}</span>
+              </button>
+            )}
+
+            <div className="relative w-full sm:w-72">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                placeholder={t('home.searchServices')}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full pl-9 pr-3 py-2 text-xs bg-[#faf8f3] dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-[#047857]"
+              />
+            </div>
           </div>
         </div>
 
