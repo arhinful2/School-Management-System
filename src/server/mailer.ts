@@ -195,7 +195,7 @@ export function buildBrandedSchoolEmailHtml(params: {
               ${contactLine ? `<div>${contactLine}</div>` : ''}
               ${params.school.address ? `<div>${escapeHtml(params.school.address)}</div>` : ''}
               <div style="margin-top:6px;color:#94a3b8;">${escapeHtml(
-                params.footerNote || 'Official communication sent via Sirbus Campus OS Multi-Tenant School ERP.'
+                params.footerNote || 'Official communication sent via Sirbus Campus OS School Management System.'
               )}</div>
             </td>
           </tr>

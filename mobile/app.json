@@ -1,0 +1,19 @@
+{
+  "expo": {
+    "name": "Sirbus Campus OS",
+    "slug": "sirbus-campus-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "android": {
+      "package": "com.sirbus.campus.mobile",
+      "versionCode": 1,
+      "permissions": ["INTERNET"],
+      "usesCleartextTraffic": false
+    },
+    "ios": {
+      "bundleIdentifier": "com.sirbus.campus.mobile",
+      "supportsTablet": true
+    }
+  }
+}

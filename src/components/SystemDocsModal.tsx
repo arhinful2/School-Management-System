@@ -33,7 +33,7 @@ export function SystemDocsModal({ open, onClose, school }: { open: boolean; onCl
             <span>2. Data Ownership &amp; Data Protection Policy</span>
           </h3>
           <p className="leading-relaxed text-slate-600">
-            <strong className="text-slate-900">{school.name} owns 100% of its institutional data.</strong> All student records, fee ledgers, staff payroll, and academic transcripts are securely isolated via tenant-scoped Row-Level Security (RLS). No institutional data is shared across schools. You retain full export and backup privileges (JSON full backups and Excel/CSV registers) at any time.
+            <strong className="text-slate-900">{school.name} owns 100% of its institutional software and data.</strong> All student records, fee ledgers, staff payroll, and academic transcripts are securely protected with dedicated institutional encryption. Your school has complete private ownership with zero external data sharing. You retain full sovereign export and backup privileges (JSON full backups and Excel/CSV registers) at any time.
           </p>
         </div>
 

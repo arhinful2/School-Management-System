@@ -102,6 +102,9 @@ import {
 import { SystemDocsModal } from './components/SystemDocsModal';
 import { FeatureTourModal } from './components/FeatureTourModal';
 import { DriverTourModal } from './components/DriverTourModal';
+import { AcademicCalendarView } from './components/AcademicCalendarView';
+import { CampusCommunityBoardView } from './components/CampusCommunityBoardView';
+import { LicensingSyncPanel } from './components/LicensingSyncPanel';
 
 const SECTION_META: Record<NavSection, { group: string; title: string; subtitle: string }> = {
   home: {
@@ -312,12 +315,12 @@ const SECTION_META: Record<NavSection, { group: string; title: string; subtitle:
   settings: {
     group: 'Administration',
     title: 'School Settings',
-    subtitle: 'Tenant school branding, Cloudflare R2 storage, Gmail SMTP verification, and reopening schedule',
+    subtitle: 'School branding, Cloudflare R2 storage, Gmail SMTP verification, and reopening schedule',
   },
   user_profile: {
     group: 'Account',
     title: 'My Profile & Security',
-    subtitle: 'Account role details, encryption & tenant isolation status, and profile photo management',
+    subtitle: 'Account role details, dedicated encryption, private school data protection, and profile photo management',
   },
   status_checker: {
     group: 'Portal Services',
@@ -398,6 +401,21 @@ const SECTION_META: Record<NavSection, { group: string; title: string; subtitle:
     group: 'Academics',
     title: 'Departments & Faculties',
     subtitle: 'Academic department structure, subject codes, and Head of Department (HOD) assignments',
+  },
+  academic_calendar: {
+    group: 'Academics',
+    title: 'Academic & Holidays Calendar',
+    subtitle: 'Country-specific public holidays, non-public observances, exam dates, homework deadlines, and school breaks',
+  },
+  community_board: {
+    group: 'Communication',
+    title: 'Campus Community & Lost/Found',
+    subtitle: 'Campus bulletin board for student notices, club updates, campus events, and Lost & Found items',
+  },
+  licensing_sync: {
+    group: 'Administration',
+    title: 'Licensing, Sync & Client Apps',
+    subtitle: 'Commercial Paystack/Stripe SaaS plans, Ed25519 offline desktop tokens, sync conflicts, and term grade locks',
   },
 };
 
@@ -531,8 +549,8 @@ function AppContent() {
           ]),
         },
         notes: [
-          'Generated from Apex School Management ERP.',
-          'PostgreSQL Row-Level Security isolation active for this tenant.',
+          'Generated from Sirbus School Management System.',
+          'Dedicated school database encryption and privacy protection active.',
         ],
       });
       return;
@@ -556,7 +574,7 @@ function AppContent() {
       kpis: [
         { label: 'Academic Session', value: school.academic_year, change: school.current_term, positive: true },
         { label: 'Configured Levels', value: `${school.educational_levels?.length || 6} Levels`, change: 'Active', positive: true },
-        { label: 'Security Scope', value: 'RLS Scoped', change: `Tenant #${school.id}`, positive: true },
+        { label: 'Security Scope', value: 'Private & Dedicated', change: '100% School Owned', positive: true },
         { label: 'System Status', value: 'Operational', change: '99.9% Uptime', positive: true },
       ],
       table: {
@@ -564,14 +582,14 @@ function AppContent() {
         columns: ['Setting / Parameter', 'Assigned Value', 'Scope', 'Status'],
         rows: [
           ['Active Section', currentMeta.title, currentMeta.group, 'Operational'],
-          ['School Tenant', school.name, school.district, 'Verified'],
+          ['School Name', school.name, school.district, 'Verified'],
           ['Academic Term', school.current_term, school.academic_year, 'Active'],
           ['Current Operator', user?.fullName || 'Administrator', user?.roleName || 'Admin', 'Authenticated'],
         ],
       },
       notes: [
         'Official record generated from the computerized school management information system.',
-        'PostgreSQL Row-Level Security multi-tenant policies active.',
+        'Dedicated school database protection and sovereign access active.',
       ],
     });
   }, [school, section, overview, user, openPrintReport]);
@@ -601,6 +619,8 @@ function AppContent() {
       'student_voice',
       'canteen',
       'clubs',
+      'academic_calendar',
+      'community_board',
     ]);
     if (!user || !school) return set;
     const isStudentOrParent = user.role === 'student' || user.role === 'parent';
@@ -676,6 +696,7 @@ function AppContent() {
     if (can('document_management', 'view')) set.add('documents');
     if (!isStudentOrParent && can('school_settings', 'view')) {
       set.add('governance');
+      set.add('licensing_sync');
       set.add('settings');
     }
     if (
@@ -1017,20 +1038,35 @@ function AppContent() {
     ],
     attendance: [
       { id: 'attendance_report', label: 'Attendance Report' },
+      { id: 'academic_calendar', label: 'Holidays & Calendar' },
       { id: 'staff_attendance', label: 'Staff Attendance' },
       { id: 'timetable', label: 'Timetable' },
       { id: 'all_reports', label: 'All Reports Hub' },
     ],
     attendance_report: [
       { id: 'attendance', label: 'Take Attendance' },
+      { id: 'academic_calendar', label: 'Holidays & Calendar' },
       { id: 'staff_attendance', label: 'Staff Attendance' },
       { id: 'all_reports', label: 'All Reports Hub' },
     ],
     exam_schedule: [
       { id: 'marks_entry', label: 'Marks Entry (30/70)' },
       { id: 'class_results', label: 'Class Result' },
+      { id: 'academic_calendar', label: 'Academic Calendar' },
       { id: 'timetable', label: 'Timetable' },
       { id: 'all_reports', label: 'All Reports Hub' },
+    ],
+    academic_calendar: [
+      { id: 'exam_schedule', label: 'Exams Schedule' },
+      { id: 'homework', label: 'Homework & Quizzes' },
+      { id: 'attendance', label: 'Attendance & QR' },
+      { id: 'community_board', label: 'Campus Events & Board' },
+      { id: 'settings', label: 'School Country Settings' },
+    ],
+    community_board: [
+      { id: 'academic_calendar', label: 'Academic Calendar' },
+      { id: 'announcements', label: 'Official Notices' },
+      { id: 'clubs', label: 'Clubs & Societies' },
     ],
     marks_entry: [
       { id: 'class_results', label: 'Class Result' },
@@ -1640,6 +1676,17 @@ function AppContent() {
               readOnly={isStudentOrParent || (!can('attendance', 'create') && !can('attendance', 'edit'))}
               autoOpenScanner={openQrOnAttendance}
               onAutoOpenHandled={() => setOpenQrOnAttendance(false)}
+              school={school}
+              onOpenCalendar={() => navigateTo('academic_calendar')}
+            />
+          )}
+
+          {section === 'academic_calendar' && allowedSections.has('academic_calendar') && (
+            <AcademicCalendarView
+              school={school}
+              canEdit={!isStudentOrParent && can('school_settings', 'edit')}
+              onSchoolUpdated={setSchool}
+              onNavigate={navigateTo}
             />
           )}
 
@@ -1834,6 +1881,13 @@ function AppContent() {
             />
           )}
 
+          {section === 'community_board' && allowedSections.has('community_board') && (
+            <CampusCommunityBoardView
+              currentUser={user}
+              canModerate={!isStudentOrParent && (can('communication_announcements', 'edit') || user.role === 'admin')}
+            />
+          )}
+
           {section === 'notifications_log' && allowedSections.has('notifications_log') && (
             <NotificationsLogView
               canCreate={can('sms_email_notifications', 'create')}
@@ -1984,6 +2038,14 @@ function AppContent() {
               canCreate={!isStudentOrParent && can('class_department', 'create')}
               canEdit={!isStudentOrParent && (can('class_department', 'edit') || can('class_department', 'create'))}
               canDelete={!isStudentOrParent && can('class_department', 'delete')}
+            />
+          )}
+
+          {section === 'licensing_sync' && allowedSections.has('licensing_sync') && (
+            <LicensingSyncPanel
+              school={school}
+              canEdit={!isStudentOrParent && can('school_settings', 'edit')}
+              canApproveGrades={!isStudentOrParent && (can('examination_assessment', 'approve') || user.role === 'admin')}
             />
           )}
 

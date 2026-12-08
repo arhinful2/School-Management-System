@@ -467,14 +467,14 @@ export function OverviewView({
             <div className="flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-[#047857]" />
               <span className="text-xs font-mono font-bold uppercase tracking-wider text-[#047857]">
-                System Health: 100% Operational · RLS Tenant Encryption Active
+                System Health: 100% Operational · Dedicated School Encryption Active
               </span>
             </div>
             <h2 className="text-base font-display font-bold text-slate-900">
               {school?.name || 'Sirbus Campus OS'} — Status Checker &amp; Privacy Hub
             </h2>
             <p className="text-xs text-slate-600 max-w-xl">
-              PostgreSQL/SQLite verified, tenant data isolated, continuous 30/70 SBA arithmetic online. Active unread alerts: {activeAlerts.length}.
+              Database verified, school data privately encrypted &amp; protected, continuous 30/70 SBA arithmetic online. Active unread alerts: {activeAlerts.length}.
             </p>
           </div>
 

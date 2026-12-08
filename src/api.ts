@@ -99,6 +99,9 @@ import type {
   ReportCardAiPromptPayload,
   ReportCardAiResult,
   ScholarshipRecord,
+  CalendarEventCategory,
+  CalendarFeedResponse,
+  SchoolCalendarEvent,
   PendingPaymentRecoveryItem,
   CanteenItem,
   CanteenSale,
@@ -110,6 +113,13 @@ import type {
   GraduationTemplateKey,
   ParentDirectoryEntry,
   SchoolDepartment,
+  SubscriptionPlanInfo,
+  LicensingStatusResponse,
+  PlanKey,
+  SyncStatusResponse,
+  SyncConflictItem,
+  GradeLockRecord,
+  FamilySummaryResponse,
 } from './types';
 import {
   clearCachedEncryptionKey,
@@ -124,6 +134,12 @@ let sessionExpiredHandler: (() => void) | null = null;
 
 export function setAuthToken(token: string | null) {
   authToken = token;
+  if (typeof window !== 'undefined' && token) {
+    const desktopBridge = (window as unknown as { sirbusDesktop?: { setCloudSession?: (t: { local_token: string; cloud_token: string }) => Promise<unknown> } }).sirbusDesktop;
+    if (desktopBridge?.setCloudSession) {
+      desktopBridge.setCloudSession({ local_token: token, cloud_token: token }).catch(() => {});
+    }
+  }
 }
 
 export function getAuthToken(): string | null {
@@ -389,7 +405,7 @@ export const api = {
     return request<import('./types').PaginatedResponse<Student>>(`/api/students?${sp.toString()}`);
   },
   getStudentDossier: (id: number) => request<StudentDossier>(`/api/students/${id}/dossier`),
-  createStudent: (payload: Partial<Student> & { portal_password?: string }) =>
+  createStudent: (payload: Partial<Student> & { portal_password?: string; sibling_of_student_id?: number }) =>
     encryptedRequest<Student>('/api/students', 'POST', payload),
   updateStudent: (id: number, payload: Partial<Student>) =>
     encryptedRequest<Student>(`/api/students/${id}`, 'PUT', payload),
@@ -1823,5 +1839,135 @@ export const api = {
     const qs = sp.toString();
     return request<FeeInstallmentPlan[]>(`/api/fee-installments${qs ? `?${qs}` : ''}`);
   },
+
+  // Academic & Country Holidays Calendar
+  getCalendarFeed: (year?: number) => {
+    const qs = year ? `?year=${year}` : '';
+    return request<CalendarFeedResponse>(`/api/calendar${qs}`);
+  },
+  createCalendarEvent: (payload: {
+    title: string;
+    event_date: string;
+    end_date?: string;
+    category: CalendarEventCategory;
+    is_public_holiday?: boolean;
+    location?: string;
+    description?: string;
+  }) =>
+    request<SchoolCalendarEvent>('/api/calendar/events', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteCalendarEvent: (id: number) =>
+    request<{ deleted: boolean }>(`/api/calendar/events/${id}`, { method: 'DELETE' }),
+
+  // Commercial SaaS Licensing, Ed25519 Offline Tokens, Delta Sync & Grade Locks
+  getLicensingPlans: () => request<SubscriptionPlanInfo[]>('/api/licensing/plans'),
+  getLicensingStatus: () => request<LicensingStatusResponse>('/api/licensing/status'),
+  subscribePlan: (payload: {
+    plan_key: PlanKey;
+    billing_cycle: 'monthly' | 'yearly';
+    provider: 'paystack' | 'stripe';
+    simulate_immediate_paid?: boolean;
+  }) =>
+    request<{
+      activated?: boolean;
+      pending_confirmation?: boolean;
+      reference?: string;
+      checkout_url?: string;
+    }>('/api/licensing/subscribe', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  verifySubscription: (reference: string, confirmSandbox = false) =>
+    request<{ verified: boolean; licensing: LicensingStatusResponse }>(
+      `/api/licensing/verify/${encodeURIComponent(reference)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ confirm_sandbox: confirmSandbox }),
+      }
+    ),
+  issueOfflineLicense: (payload: {
+    device_fingerprint?: string;
+    valid_days?: number;
+    offline_grace_days?: number;
+  }) =>
+    request<{
+      license_id: string;
+      token_string: string;
+      public_key_pem: string;
+    }>('/api/licensing/issue-offline-token', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  verifyOfflineLicense: (payload: {
+    token_string: string;
+    device_fingerprint?: string;
+    last_seen_utc?: string;
+  }) =>
+    request<{
+      valid: boolean;
+      signatureValid: boolean;
+      revoked: boolean;
+      clockRollbackDetected: boolean;
+      mode: string;
+      graceDaysRemaining: number;
+      reason: string;
+    }>('/api/licensing/verify-offline-token', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getSyncStatus: () => request<SyncStatusResponse>('/api/sync/status'),
+  getSyncConflicts: (status = 'open') =>
+    request<SyncConflictItem[]>(`/api/sync/conflicts?status=${encodeURIComponent(status)}`),
+  resolveSyncConflict: (id: number, decision: 'keep_server' | 'apply_client' | 'dismiss') =>
+    request<SyncConflictItem>(`/api/sync/conflicts/${id}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    }),
+  getGradeLocks: () => request<GradeLockRecord[]>('/api/grades/locks'),
+  setTermGradeLock: (payload: {
+    term: string;
+    grade_level?: string;
+    locked: boolean;
+    lock_reason?: string;
+  }) =>
+    request<GradeLockRecord>('/api/grades/lock-term', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  exportFullData: () => request<Record<string, unknown>>('/api/licensing/export-data'),
+  linkSiblings: (payload: {
+    student_ids: number[];
+    guardian_name?: string;
+    mother_name?: string;
+    guardian_phone?: string;
+    guardian_email?: string;
+    address?: string;
+    relationship?: string;
+    create_or_sync_portal_account?: boolean;
+    portal_password?: string;
+  }) =>
+    request<{
+      linked_count: number;
+      guardian_id: number;
+      guardian_name: string;
+      portal_user_id: number | null;
+      portal_email: string;
+      student_ids: number[];
+    }>('/api/parents/link-siblings', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  unlinkSibling: (studentId: number) =>
+    request<{ unlinked: boolean; student_id: number }>('/api/parents/unlink-sibling', {
+      method: 'POST',
+      body: JSON.stringify({ student_id: studentId }),
+    }),
+  getMyFamily: (studentId?: number) =>
+    request<FamilySummaryResponse>(
+      studentId ? `/api/parents/my-family?student_id=${encodeURIComponent(studentId)}` : '/api/parents/my-family'
+    ),
 };
+
 

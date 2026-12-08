@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { GHANA_EDUCATION_LEVELS } from '../ghanaConfig';
+import { SUPPORTED_COUNTRIES, detectSchoolCountryCode } from '../utils/countryHolidays';
 import type {
   GradingScaleBand,
   IntegrationsStatus,
@@ -58,6 +59,7 @@ export function SchoolSettingsView({
     logo_url: school.logo_url || '',
     primary_color: school.primary_color || '#047857',
     currency: school.currency || 'GHS',
+    country: detectSchoolCountryCode(school),
     class_teacher_signature_url: school.class_teacher_signature_url || '',
     head_teacher_signature_url: school.head_teacher_signature_url || '',
     academic_year: school.academic_year,
@@ -124,6 +126,7 @@ export function SchoolSettingsView({
       logo_url: school.logo_url || '',
       primary_color: school.primary_color || '#047857',
       currency: school.currency || 'GHS',
+      country: detectSchoolCountryCode(school),
       class_teacher_signature_url: school.class_teacher_signature_url || '',
       head_teacher_signature_url: school.head_teacher_signature_url || '',
       academic_year: school.academic_year,
@@ -489,7 +492,11 @@ export function SchoolSettingsView({
                 className="flex-1 px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg disabled:bg-slate-50"
               >
                 <option value="GHS">GHS (GH₵)</option>
+                <option value="NGN">NGN (₦)</option>
                 <option value="USD">USD ($)</option>
+                <option value="KES">KES (KSh)</option>
+                <option value="ZAR">ZAR (R)</option>
+                <option value="GBP">GBP (£)</option>
               </select>
               <input
                 disabled={!canEdit}
@@ -500,6 +507,21 @@ export function SchoolSettingsView({
                 className="h-9 w-12 p-1 bg-white border border-slate-200 rounded-lg cursor-pointer disabled:opacity-60"
               />
             </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Country (Holidays &amp; Calendar)</label>
+            <select
+              disabled={!canEdit}
+              value={form.country}
+              onChange={(e) => setForm({ ...form, country: e.target.value })}
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg disabled:bg-slate-50"
+            >
+              {SUPPORTED_COUNTRIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.name} ({c.code})
+                </option>
+              ))}
+            </select>
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">Academic Year</label>
@@ -535,7 +557,7 @@ export function SchoolSettingsView({
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg disabled:bg-slate-50"
             />
           </div>
-          <div className="sm:col-span-2 lg:col-span-3">
+          <div className="sm:col-span-2 lg:col-span-2">
             <label className="block text-xs font-medium text-slate-700 mb-1">School Address</label>
             <input
               disabled={!canEdit}
@@ -1226,7 +1248,7 @@ export function SchoolSettingsView({
                 Neon PostgreSQL, Cloudflare R2 Storage &amp; Gmail SMTP
               </h2>
               <p className="text-xs text-slate-500">
-                Server secrets live securely in environment variables (<code className="font-mono">.env</code> / Secrets); tenant branding &amp; routing preferences save below.
+                Server secrets live securely in environment variables (<code className="font-mono">.env</code> / Secrets); school branding &amp; routing preferences save below.
               </p>
             </div>
           </div>
@@ -1508,7 +1530,7 @@ export function SchoolSettingsView({
             <span className="font-mono text-slate-700">{enabledCount}/26 modules active</span>
           </p>
           <p className="text-xs text-slate-500">
-            Configure educational levels safely without deleting records, toggle modules with dependency checks, customize role permissions &amp; per-user overrides, manage multi-child parent links, inspect audit logs, or download tenant backups.
+            Configure educational levels safely without deleting records, toggle modules with dependency checks, customize role permissions &amp; per-user overrides, manage multi-child parent links, inspect audit logs, or download full school backups.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">

@@ -21,6 +21,7 @@ import {
   ClipboardCheck,
   Clock,
   Contact2,
+  Link2,
   LogOut,
   Pencil,
   Plus,
@@ -3461,6 +3462,22 @@ export function ParentsDirectoryView({ canEdit }: { canEdit: boolean }) {
   const [form, setForm] = useState({ guardian_name: '', guardian_phone: '', email: '' });
   const [saving, setSaving] = useState(false);
 
+  // Sibling & Parent Portal Linking Modal State
+  const [linkModalOpen, setLinkModalOpen] = useState(false);
+  const [allStudents, setAllStudents] = useState<Student[]>([]);
+  const [studentPickerQuery, setStudentPickerQuery] = useState('');
+  const [selectedSiblingIds, setSelectedSiblingIds] = useState<number[]>([]);
+  const [linkForm, setLinkForm] = useState({
+    guardian_name: '',
+    mother_name: '',
+    guardian_phone: '',
+    guardian_email: '',
+    address: '',
+    create_or_sync_portal_account: true,
+    portal_password: '',
+  });
+  const [linking, setLinking] = useState(false);
+
   const loadParents = useCallback(async () => {
     setLoading(true);
     try {
@@ -3502,6 +3519,71 @@ export function ParentsDirectoryView({ canEdit }: { canEdit: boolean }) {
     });
   };
 
+  const openLinkSiblingsModal = async (entry?: ParentDirectoryEntry) => {
+    setLinkModalOpen(true);
+    setStudentPickerQuery('');
+    setSelectedSiblingIds(entry ? entry.wards.map((w) => w.student_id) : []);
+    setLinkForm({
+      guardian_name: entry?.guardian_name || '',
+      mother_name: entry?.mother_name || '',
+      guardian_phone: entry?.guardian_phone || '',
+      guardian_email: entry?.portal_email || entry?.guardian_email || '',
+      address: entry?.address || '',
+      create_or_sync_portal_account: true,
+      portal_password: '',
+    });
+    if (allStudents.length === 0) {
+      try {
+        const list = await api.getStudents();
+        setAllStudents(Array.isArray(list) ? list : []);
+      } catch {
+        // ignore picker load error
+      }
+    }
+  };
+
+  const handleLinkSiblings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selectedSiblingIds.length === 0) {
+      setError('Select at least one student to link to this parent/guardian family.');
+      return;
+    }
+    setLinking(true);
+    setError(null);
+    try {
+      const res = await api.linkSiblings({
+        student_ids: selectedSiblingIds,
+        guardian_name: linkForm.guardian_name.trim() || undefined,
+        mother_name: linkForm.mother_name.trim() || undefined,
+        guardian_phone: linkForm.guardian_phone.trim() || undefined,
+        guardian_email: linkForm.guardian_email.trim() || undefined,
+        address: linkForm.address.trim() || undefined,
+        create_or_sync_portal_account: linkForm.create_or_sync_portal_account,
+        portal_password: linkForm.portal_password.trim() || undefined,
+      });
+      setNotice(
+        `Linked ${res.linked_count} sibling(s) under ${res.guardian_name}${res.portal_email ? ` · Parent Portal synced (${res.portal_email})` : ''}.`
+      );
+      setLinkModalOpen(false);
+      await loadParents();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to link siblings');
+    } finally {
+      setLinking(false);
+    }
+  };
+
+  const handleUnlinkChild = async (studentId: number, studentName: string) => {
+    setError(null);
+    try {
+      await api.unlinkSibling(studentId);
+      setNotice(`Removed ${studentName} from family sibling group.`);
+      await loadParents();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to unlink sibling');
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingEntry) return;
@@ -3523,6 +3605,17 @@ export function ParentsDirectoryView({ canEdit }: { canEdit: boolean }) {
       setSaving(false);
     }
   };
+
+  const pickerStudents = useMemo(() => {
+    const q = studentPickerQuery.trim().toLowerCase();
+    const list = allStudents.filter((s) => s.is_archived !== 1);
+    if (!q) return list.slice(0, 60);
+    return list
+      .filter((s) =>
+        `${s.first_name} ${s.last_name} ${s.student_code} ${s.grade_level} ${s.guardian_name || ''}`.toLowerCase().includes(q)
+      )
+      .slice(0, 60);
+  }, [allStudents, studentPickerQuery]);
 
   return (
     <div className="space-y-6">
@@ -3569,20 +3662,32 @@ export function ParentsDirectoryView({ canEdit }: { canEdit: boolean }) {
         <div className="px-5 py-4 border-b border-slate-200 bg-[#faf8f3] flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-bold text-slate-900">Parents &amp; Legal Guardians Directory</h3>
-            <p className="text-xs text-slate-500">Sibling groupings, portal status, fee balances, and editable family contacts.</p>
+            <p className="text-xs text-slate-500">Sibling groupings, one-login Parent Portal sync, fee balances, and editable family contacts.</p>
           </div>
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setPage(1);
-              }}
-              placeholder="Search guardian, phone, ward..."
-              className="pl-9 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Search guardian, phone, ward..."
+                className="pl-9 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg"
+              />
+            </div>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => void openLinkSiblingsModal()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                Link Siblings / Family
+              </button>
+            )}
           </div>
         </div>
 
@@ -3595,10 +3700,10 @@ export function ParentsDirectoryView({ canEdit }: { canEdit: boolean }) {
                 <tr>
                   <th className="py-3 px-4">Guardian</th>
                   <th className="py-3 px-4">Contact Phone &amp; Email</th>
-                  <th className="py-3 px-4">Linked Children / Wards</th>
+                  <th className="py-3 px-4">Linked Children / Siblings</th>
                   <th className="py-3 px-4 text-right">Ward Fee Balance</th>
                   <th className="py-3 px-4">Portal</th>
-                  {canEdit && <th className="py-3 px-4 text-right">Edit</th>}
+                  {canEdit && <th className="py-3 px-4 text-right">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -3611,18 +3716,37 @@ export function ParentsDirectoryView({ canEdit }: { canEdit: boolean }) {
                 ) : (
                   filtered.map((entry) => (
                     <tr key={entry.key} className="hover:bg-[#faf8f3]/70">
-                      <td className="py-3 px-4 font-semibold text-slate-900">{entry.guardian_name || 'Parent / Guardian'}</td>
+                      <td className="py-3 px-4">
+                        <p className="font-semibold text-slate-900">{entry.guardian_name || 'Parent / Guardian'}</p>
+                        {entry.wards.length > 1 && (
+                          <span className="inline-block mt-1 px-2 py-0.5 text-[10px] font-bold uppercase rounded bg-emerald-100 text-emerald-800">
+                            {entry.wards.length} Siblings Linked
+                          </span>
+                        )}
+                      </td>
                       <td className="py-3 px-4 text-xs text-slate-600">
                         <p className="font-medium text-slate-800">{entry.guardian_phone || '—'}</p>
                         <p>{entry.guardian_email || 'No email recorded'}</p>
                       </td>
                       <td className="py-3 px-4">
-                        <div className="flex flex-col gap-1">
+                        <div className="flex flex-col gap-1.5">
                           {entry.wards.map((w) => (
-                            <div key={w.student_id} className="flex items-center gap-2 text-xs">
-                              <Avatar photoUrl={w.photo_url} name={`${w.first_name} ${w.last_name}`} size="xs" />
-                              <span className="font-medium text-slate-800">{w.first_name} {w.last_name}</span>
-                              <span className="text-slate-500">({w.grade_level})</span>
+                            <div key={w.student_id} className="flex items-center justify-between gap-2 text-xs">
+                              <div className="flex items-center gap-2">
+                                <Avatar photoUrl={w.photo_url} name={`${w.first_name} ${w.last_name}`} size="xs" />
+                                <span className="font-medium text-slate-800">{w.first_name} {w.last_name}</span>
+                                <span className="text-slate-500">({w.grade_level})</span>
+                              </div>
+                              {canEdit && entry.wards.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleUnlinkChild(w.student_id, `${w.first_name} ${w.last_name}`)}
+                                  className="text-[10px] text-rose-600 hover:underline"
+                                  title="Unlink from sibling group"
+                                >
+                                  Unlink
+                                </button>
+                              )}
                             </div>
                           ))}
                         </div>
@@ -3643,14 +3767,24 @@ export function ParentsDirectoryView({ canEdit }: { canEdit: boolean }) {
                       </td>
                       {canEdit && (
                         <td className="py-3 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => openEdit(entry)}
-                            title="Edit guardian details"
-                            className="p-1.5 text-slate-600 hover:text-[#047857] hover:bg-emerald-50 rounded-md"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void openLinkSiblingsModal(entry)}
+                              title="Link more siblings or sync Parent Portal"
+                              className="p-1.5 text-slate-600 hover:text-[#047857] hover:bg-emerald-50 rounded-md"
+                            >
+                              <Link2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEdit(entry)}
+                              title="Edit guardian details"
+                              className="p-1.5 text-slate-600 hover:text-[#047857] hover:bg-emerald-50 rounded-md"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                          </div>
                         </td>
                       )}
                     </tr>
@@ -3714,6 +3848,135 @@ export function ParentsDirectoryView({ canEdit }: { canEdit: boolean }) {
             </button>
             <button type="submit" disabled={saving} className="px-4 py-2 text-xs font-semibold bg-[#047857] hover:bg-[#065f46] text-white rounded-lg disabled:opacity-60">
               {saving ? 'Saving...' : 'Update Guardian'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={linkModalOpen}
+        onClose={() => setLinkModalOpen(false)}
+        title="Link Siblings &amp; Parent Family Account"
+        subtitle="Connect children from the same parent or guardian so one family record and one Parent Portal login manages all siblings."
+      >
+        <form onSubmit={handleLinkSiblings} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Primary Parent / Guardian Name *</label>
+              <input
+                required
+                value={linkForm.guardian_name}
+                onChange={(e) => setLinkForm((p) => ({ ...p, guardian_name: e.target.value }))}
+                placeholder="e.g. Mr. Kwame Mensah"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Guardian Phone / WhatsApp</label>
+              <input
+                value={linkForm.guardian_phone}
+                onChange={(e) => setLinkForm((p) => ({ ...p, guardian_phone: e.target.value }))}
+                placeholder="+233 24 000 0000"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Parent Portal Email</label>
+              <input
+                type="email"
+                value={linkForm.guardian_email}
+                onChange={(e) => setLinkForm((p) => ({ ...p, guardian_email: e.target.value }))}
+                placeholder="parent@family.com (auto-generated if blank)"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Co-Parent / Mother Name</label>
+              <input
+                value={linkForm.mother_name}
+                onChange={(e) => setLinkForm((p) => ({ ...p, mother_name: e.target.value }))}
+                placeholder="Optional second guardian"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-slate-700">
+                Select Children / Siblings to Link ({selectedSiblingIds.length} selected)
+              </label>
+              <input
+                type="text"
+                value={studentPickerQuery}
+                onChange={(e) => setStudentPickerQuery(e.target.value)}
+                placeholder="Filter by student name, ID, class..."
+                className="px-2.5 py-1 text-xs border border-slate-300 rounded-lg w-56"
+              />
+            </div>
+            <div className="max-h-52 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+              {pickerStudents.map((st) => {
+                const checked = selectedSiblingIds.includes(st.id);
+                return (
+                  <label key={st.id} className="px-3 py-2 flex items-center justify-between gap-3 text-xs hover:bg-slate-50 cursor-pointer">
+                    <div className="flex items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setSelectedSiblingIds((prev) =>
+                            checked ? prev.filter((id) => id !== st.id) : [...prev, st.id]
+                          )
+                        }
+                        className="rounded border-slate-300 text-[#047857]"
+                      />
+                      <span className="font-semibold text-slate-900">
+                        {st.first_name} {st.last_name}
+                      </span>
+                      <span className="font-mono text-slate-500">
+                        {st.student_code} · {st.grade_level}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-slate-500 truncate max-w-[160px]">
+                      {st.guardian_name || 'No guardian yet'}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="p-3 rounded-lg bg-emerald-50/70 border border-emerald-200 space-y-2">
+            <label className="flex items-center gap-2 text-xs font-semibold text-emerald-950 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={linkForm.create_or_sync_portal_account}
+                onChange={(e) => setLinkForm((p) => ({ ...p, create_or_sync_portal_account: e.target.checked }))}
+                className="rounded border-emerald-300 text-[#047857]"
+              />
+              Create or sync unified Parent Portal login across all selected siblings
+            </label>
+            {linkForm.create_or_sync_portal_account && (
+              <input
+                type="text"
+                value={linkForm.portal_password}
+                onChange={(e) => setLinkForm((p) => ({ ...p, portal_password: e.target.value }))}
+                placeholder="Optional new Parent Portal password (min 6 chars; leave blank to keep existing)"
+                className="w-full px-3 py-1.5 text-xs bg-white border border-emerald-200 rounded-lg"
+              />
+            )}
+          </div>
+
+          <div className="pt-2 flex justify-end gap-2">
+            <button type="button" onClick={() => setLinkModalOpen(false)} className="px-4 py-2 text-xs font-semibold border border-slate-300 rounded-lg">
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={linking || selectedSiblingIds.length === 0}
+              className="px-4 py-2 text-xs font-semibold bg-[#047857] hover:bg-[#065f46] text-white rounded-lg disabled:opacity-60"
+            >
+              {linking ? 'Linking Siblings...' : `Link ${selectedSiblingIds.length} Sibling(s)`}
             </button>
           </div>
         </form>

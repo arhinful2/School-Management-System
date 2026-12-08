@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { CalendarCheck, Check, CheckCheck, QrCode, Save, Search } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CalendarCheck, CalendarDays, Check, CheckCheck, QrCode, Save, Search } from 'lucide-react';
 import { api } from '../api';
-import type { AttendanceRecord, AttendanceStatus, Course } from '../types';
+import type { AttendanceRecord, AttendanceStatus, Course, School } from '../types';
+import { detectSchoolCountryCode, findHolidayOnDate } from '../utils/countryHolidays';
 import { Avatar } from './Avatar';
 import { QrScannerModal } from './QrScannerModal';
 import { TablePagination } from './TablePagination';
@@ -16,10 +17,14 @@ export function AttendanceView({
   readOnly = false,
   autoOpenScanner = false,
   onAutoOpenHandled,
+  school,
+  onOpenCalendar,
 }: {
   readOnly?: boolean;
   autoOpenScanner?: boolean;
   onAutoOpenHandled?: () => void;
+  school?: School | null;
+  onOpenCalendar?: () => void;
 }) {
   const [courses, setCourses] = useState<Course[]>([]);
   const [selectedCourseId, setSelectedCourseId] = useState<number>(0);
@@ -185,6 +190,11 @@ export function AttendanceView({
   const absentCount = summary.absent;
   const excusedCount = summary.excused;
 
+  const holidayMatch = useMemo(() => {
+    const cc = detectSchoolCountryCode(school);
+    return findHolidayOnDate(cc, date);
+  }, [school, date]);
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -298,6 +308,37 @@ export function AttendanceView({
           </div>
         )}
       </div>
+
+      {holidayMatch && (
+        <div
+          className={`border rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+            holidayMatch.category === 'public_holiday'
+              ? 'bg-red-50 border-red-200 text-red-900'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            <CalendarDays className="w-4 h-4 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">
+                {holidayMatch.category === 'public_holiday' ? 'Public Holiday' : 'Non-Public Observance'} ({holidayMatch.countryName}): {holidayMatch.title}
+              </p>
+              <p className="opacity-85 mt-0.5">
+                {holidayMatch.schoolImpact} · {holidayMatch.description}
+              </p>
+            </div>
+          </div>
+          {onOpenCalendar && (
+            <button
+              type="button"
+              onClick={onOpenCalendar}
+              className="px-3 py-1.5 text-xs font-semibold bg-white border border-current/20 rounded-md hover:bg-white/80 whitespace-nowrap shrink-0 self-start sm:self-center"
+            >
+              View Calendar
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Summary bar */}
       <div className="grid grid-cols-2 sm:grid-cols-4 bg-white border border-slate-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-slate-200">

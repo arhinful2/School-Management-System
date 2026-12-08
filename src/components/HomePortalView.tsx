@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -39,7 +39,8 @@ import {
   Video,
 } from 'lucide-react';
 import type { NavSection } from './Sidebar';
-import type { AppLanguage, AuthUser, ModuleKey, School, UserPreferences } from '../types';
+import type { AppLanguage, AuthUser, FamilySummaryResponse, ModuleKey, School, UserPreferences } from '../types';
+import { api } from '../api';
 import { Modal } from './Modal';
 import { useTranslation } from '../i18n';
 
@@ -461,6 +462,15 @@ export function HomePortalView({
   } | null>(null);
 
   const isStudentOrParent = user?.role === 'student' || user?.role === 'parent';
+  const [familySummary, setFamilySummary] = useState<FamilySummaryResponse | null>(null);
+
+  useEffect(() => {
+    if (user?.role === 'parent') {
+      api.getMyFamily().then(setFamilySummary).catch(() => {});
+    } else {
+      setFamilySummary(null);
+    }
+  }, [user?.role, user?.userId]);
 
   const visibleCards = useMemo(() => {
     return FEATURE_CARDS.filter((card) => {
@@ -568,6 +578,59 @@ export function HomePortalView({
 
   return (
     <div className="space-y-6">
+      {user?.role === 'parent' && familySummary && familySummary.children.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/70 rounded-xl p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+            <div>
+              <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Users className="w-4 h-4 text-[#047857]" />
+                My Linked Children &amp; Siblings ({familySummary.children.length})
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                All siblings connected to your family portal account.
+              </p>
+            </div>
+            <span className="text-xs font-bold font-mono px-2.5 py-1 rounded-lg bg-emerald-50 text-[#047857] border border-emerald-200">
+              Combined Fee Balance: {school?.currency || 'GH₵'} {Number(familySummary.family_total_unpaid || 0).toFixed(2)}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            {familySummary.children.map((child) => (
+              <div key={child.id} className="rounded-xl border border-slate-200 dark:border-slate-700 p-3.5 flex flex-col justify-between gap-2 bg-[#faf8f3]/70 dark:bg-slate-800/50">
+                <div>
+                  <p className="font-display text-sm font-bold text-slate-900 dark:text-white">{child.full_name}</p>
+                  <p className="text-xs font-mono text-slate-500">
+                    {child.student_code} · {child.grade_level} {child.section}
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                    <span>Avg: <strong>{child.average_score}%</strong></span>
+                    <span>·</span>
+                    <span>Attendance: <strong>{child.attendance_rate}%</strong></span>
+                    <span>·</span>
+                    <span>Due: <strong>{school?.currency || 'GH₵'} {Number(child.unpaid_balance || 0).toFixed(2)}</strong></span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('terminal_report')}
+                    className="px-2.5 py-1 text-[11px] font-semibold text-[#047857] bg-white border border-emerald-200 hover:bg-emerald-50 rounded-lg"
+                  >
+                    Report Card
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('fees')}
+                    className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
+                  >
+                    Fee Ledger
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       {/* Spotlight Quick-Action Cards — Unified Cream & White */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
         {onOpenTour && (

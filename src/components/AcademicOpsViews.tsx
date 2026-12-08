@@ -1524,14 +1524,27 @@ export function HomeworkView({
                                 View Result
                               </button>
                             ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmTarget(hw)}
-                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg shadow-xs"
-                              >
-                                <ShieldCheck className="w-3.5 h-3.5" />
-                                <span>Launch SEB Secure Exam</span>
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmTarget(hw)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg shadow-xs"
+                                >
+                                  <ShieldCheck className="w-3.5 h-3.5" />
+                                  <span>Test Runner (Recommended)</span>
+                                </button>
+                                {hw.seb_required && (
+                                  <button
+                                    type="button"
+                                    onClick={() => api.downloadHomeworkSebConfig(hw.id, hw.title)}
+                                    title="Alternative: Open with Safe Exam Browser (.seb)"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 rounded-lg border border-amber-200"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                    <span>.seb</span>
+                                  </button>
+                                )}
+                              </>
                             )
                           ) : (
                             <>

@@ -1,0 +1,39 @@
+appId: com.sirbus.campus.desktop
+productName: Sirbus Campus OS
+copyright: Copyright © 2026 Sirbus Campus OS
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist-electron/**/*
+  - ../dist/**/*
+  - ../server.ts
+  - ../src/server/**/*
+  - ../src/ghanaConfig.ts
+  - ../src/types.ts
+  - ../src/worldLanguages.ts
+  - ../package.json
+asar: true
+asarUnpack:
+  - ../server.ts
+  - ../src/server/**/*
+  - ../src/ghanaConfig.ts
+  - ../src/types.ts
+  - ../src/worldLanguages.ts
+  - ../node_modules/tsx/**/*
+  - ../node_modules/better-sqlite3/**/*
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: SirbusCampusOS-Setup-${version}.exe
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Sirbus Campus OS
+  uninstallDisplayName: Sirbus Campus OS
+  runAfterFinish: true

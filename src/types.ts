@@ -109,6 +109,7 @@ export interface School {
   crest_url?: string;
   primary_color?: string;
   currency?: string;
+  country?: string;
   class_teacher_signature_url?: string;
   head_teacher_signature_url?: string;
   pdf_signatories?: PdfSignatoryConfig;
@@ -659,6 +660,16 @@ export interface StudentDossier {
     total: number;
     rate: number;
   };
+  siblings?: Array<{
+    id: number;
+    student_code: string;
+    first_name: string;
+    last_name: string;
+    grade_level: string;
+    section: string;
+    photo_url?: string;
+    status: string;
+  }>;
 }
 
 export interface TeacherProfile {
@@ -1875,8 +1886,11 @@ export interface ParentWardSummary {
 export interface ParentDirectoryEntry {
   key: string;
   guardian_name: string;
+  mother_name?: string;
   guardian_phone: string;
   guardian_email: string;
+  portal_email?: string;
+  address?: string;
   has_portal_account: boolean;
   wards: ParentWardSummary[];
   total_unpaid_balance: number;
@@ -2013,4 +2027,147 @@ export interface PayPartialPayload {
   payment_method?: string;
   note?: string;
 }
+
+export type CalendarEventCategory =
+  | 'public_holiday'
+  | 'non_public_holiday'
+  | 'school_event'
+  | 'academic_break'
+  | 'exam'
+  | 'homework'
+  | 'community_event';
+
+export interface SchoolCalendarEvent {
+  id: number | string;
+  school_id?: number;
+  title: string;
+  event_date: string;
+  end_date?: string;
+  category: CalendarEventCategory;
+  is_public_holiday?: boolean;
+  country_code?: string;
+  location?: string;
+  description?: string;
+  target_section?: string;
+  source?: 'custom' | 'holiday_engine' | 'exam' | 'homework' | 'community_board';
+  created_by_name?: string;
+  created_at?: string;
+}
+
+export interface CalendarFeedResponse {
+  country_code: string;
+  year: number;
+  custom_events: SchoolCalendarEvent[];
+  exams: SchoolCalendarEvent[];
+  homeworks: SchoolCalendarEvent[];
+  community_events: SchoolCalendarEvent[];
+}
+
+export type PlanKey = 'free' | 'basic' | 'standard' | 'pro';
+export type LicenseMode = 'full' | 'grace' | 'read_only';
+
+export interface SubscriptionPlanInfo {
+  plan_key: PlanKey;
+  name: string;
+  description: string;
+  price_ghs_monthly: number;
+  price_ghs_yearly: number;
+  price_usd_monthly: number;
+  max_students: number;
+  max_staff: number;
+  max_campuses: number;
+  offline_desktop_enabled: number;
+  mobile_sync_enabled: number;
+  ai_features_enabled: number;
+  multi_branch_enabled: number;
+  offline_grace_days: number;
+  features: string[];
+}
+
+export interface LicensingStatusResponse {
+  plan_key: PlanKey;
+  plan_name: string;
+  status: string;
+  mode: LicenseMode;
+  grace_days_remaining: number;
+  max_students: number;
+  current_students: number;
+  offline_desktop_enabled: boolean;
+  ai_features_enabled: boolean;
+  multi_branch_enabled: boolean;
+  current_period_end: string;
+  grace_until: string;
+  public_key_pem: string;
+  active_license: Record<string, unknown> | null;
+  transactions: Array<Record<string, unknown>>;
+}
+
+export interface SyncDeviceInfo {
+  id: number;
+  device_id: string;
+  device_name: string;
+  platform: string;
+  app_version: string;
+  last_cursor: number;
+  last_seen_utc: string;
+  status: 'Active' | 'Revoked';
+}
+
+export interface SyncStatusResponse {
+  server_utc: string;
+  latest_seq: number;
+  open_conflicts: number;
+  pending_outbox: number;
+  devices: SyncDeviceInfo[];
+}
+
+export interface SyncConflictItem {
+  id: number;
+  conflict_uuid: string;
+  device_id: string;
+  table_name: string;
+  record_uuid: string;
+  record_id: number | null;
+  resolution_policy: string;
+  client_version: number;
+  server_version: number;
+  client_payload_json: string;
+  server_payload_json: string;
+  status: string;
+  created_at: string;
+}
+
+export interface GradeLockRecord {
+  id: number;
+  term: string;
+  grade_level: string;
+  is_locked: number;
+  locked_by_name: string;
+  lock_reason: string;
+  locked_at: string;
+}
+
+export interface FamilySiblingChild {
+  id: number;
+  student_code: string;
+  first_name: string;
+  last_name: string;
+  full_name: string;
+  grade_level: string;
+  section: string;
+  photo_url?: string;
+  status: string;
+  guardian_name: string;
+  guardian_phone: string;
+  unpaid_balance: number;
+  average_score: number;
+  attendance_rate: number;
+}
+
+export interface FamilySummaryResponse {
+  children: FamilySiblingChild[];
+  family_total_unpaid: number;
+}
+
+
 

@@ -4215,10 +4215,10 @@ export function UserProfileView({
                 <div className="p-3 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-md">
                   <p className="font-medium text-slate-800 dark:text-slate-200">{t('profile.rowLevelScope')}</p>
                   <p className="text-[11px] font-mono text-slate-600 dark:text-slate-400 mt-0.5">
-                    School Tenant #{securityStatus.rls.tenantIsolationSchoolId}
+                    School Database ID #{securityStatus.rls.tenantIsolationSchoolId}
                     {securityStatus.rls.postgresConnected
-                      ? ` · ${securityStatus.rls.policiesApplied} PG RLS policies`
-                      : ' · Strict tenant guard'}
+                      ? ` · ${securityStatus.rls.policiesApplied} security policies`
+                      : ' · Dedicated school guard'}
                   </p>
                 </div>
               </div>

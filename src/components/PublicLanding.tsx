@@ -10,30 +10,41 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Cookie,
   CreditCard,
   DatabaseBackup,
+  Eye,
   FileSpreadsheet,
   FileText,
+  Film,
   GraduationCap,
+  HeartPulse,
   KeyRound,
   Lock,
   MailCheck,
+  Maximize2,
+  MessageSquare,
   Pause,
   Play,
   QrCode,
   Receipt,
+  RotateCcw,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Upload,
   UserCheck,
   Users,
+  Utensils,
   Wallet,
   X,
+  ZoomIn,
 } from 'lucide-react';
 import { api, setAuthToken } from '../api';
 import { Modal } from './Modal';
+import { CampusScreenSimulator } from './CampusScreenSimulator';
 import {
   GHANA_EDUCATION_LEVELS,
   SCHOOL_TYPE_PROFILES,
@@ -203,6 +214,141 @@ interface ShowcaseSlide {
   previewRows: Array<{ col1: string; col2: string; col3: string; status: string }>;
 }
 
+export interface CampusGallerySlide {
+  id: string;
+  categoryNumber: string;
+  categoryTitle: string;
+  title: string;
+  badge: string;
+  description: string;
+  features: string[];
+  image: string;
+  highlightStat: { label: string; value: string };
+}
+
+export const CAMPUS_GALLERY_SLIDES: CampusGallerySlide[] = [
+  {
+    id: 'students_admissions',
+    categoryNumber: '01',
+    categoryTitle: 'Students & Admissions',
+    title: 'Automated Student Enrollment & Sibling Household Linking',
+    badge: 'Core Registry',
+    description:
+      'Admit learners with automatic ADM codes, link siblings under one parent contact, print QR photo ID cards, and manage student lifecycle records.',
+    features: ['Auto ADM Numbering', 'Guardian Sibling Linking', 'Printable Photo ID Badges', 'Alumni Transfer Records'],
+    image: '/src/assets/images/students_admissions_preview_1796659695176.jpg',
+    highlightStat: { label: 'Enrollment Speed', value: 'Instant ADM Generation' },
+  },
+  {
+    id: 'fees_accounts',
+    categoryNumber: '02',
+    categoryTitle: 'Fees & Accounts',
+    title: 'Bursar Counter, Cashless MoMo & Parent WhatsApp Invoices',
+    badge: 'Bursar & Finance',
+    description:
+      'Collect tuition via Mobile Money, Bank, or Cash with signed PDF receipts, send instant WhatsApp billing alerts, and track fee defaulters cleanly.',
+    features: ['Quick Fee Counter', 'MoMo & Cash Receipts', 'WhatsApp Fee Alerts', 'Protected Deletion Audit'],
+    image: '/src/assets/images/fees_accounts_preview_1796659694719.jpg',
+    highlightStat: { label: 'Reconciliation', value: 'Zero Payment Discrepancy' },
+  },
+  {
+    id: 'exams_reports',
+    categoryNumber: '03',
+    categoryTitle: 'Examinations & Reports',
+    title: '30/70 SBA Marks Broadsheet & A4 Terminal Report Cards',
+    badge: 'Academic Records',
+    description:
+      'Record 30% class work and 70% exam scores once to automatically calculate positions, remarks, grade locks, and printable A4 report cards.',
+    features: ['30/70 Weighted Grading', 'Tie-Aware Class Ranks', 'Headteacher Grade Lock', 'Signed A4 PDF Report Cards'],
+    image: '/src/assets/images/exams_reports_preview_1796659694643.jpg',
+    highlightStat: { label: 'Grading Accuracy', value: '100% Automated Calculations' },
+  },
+  {
+    id: 'attendance_timetable',
+    categoryNumber: '04',
+    categoryTitle: 'Attendance & Timetable',
+    title: 'Morning Roll-Call Register & Interactive Classroom Timetable',
+    badge: 'Daily Operations',
+    description:
+      'Conduct morning roll-call with single-tap or QR attendance, monitor 30-day class trends, and organize clash-free weekly timetable schedules.',
+    features: ['Daily Morning Roll-Call', '30-Day Attendance Reports', 'Weekly Subject Timetable', 'QR Mobile Check-In'],
+    image: '/src/assets/images/attendance_timetable_preview_1796660230935.jpg',
+    highlightStat: { label: 'Daily Roll-Call Rate', value: '98%+ Accuracy' },
+  },
+  {
+    id: 'library_transport',
+    categoryNumber: '05',
+    categoryTitle: 'Library & Transport',
+    title: 'Textbook Circulation System & Real-Time Campus Fleet Bus Routes',
+    badge: 'Campus Logistics',
+    description:
+      'Catalog books by ISBN, track student loans and overdue fines, while monitoring school bus routes, drivers, and pickup/drop-off manifests.',
+    features: ['ISBN Book Cataloging', 'Student Loan Tracker', 'Overdue Fine Alerts', 'Bus Route & Fleet Manifests'],
+    image: '/src/assets/images/library_transport_preview_1796660232507.jpg',
+    highlightStat: { label: 'Fleet & Catalog', value: 'Live Bus & Book Tracking' },
+  },
+  {
+    id: 'staff_payroll',
+    categoryNumber: '06',
+    categoryTitle: 'Staff & Payroll',
+    title: 'Teacher Profiles, Attendance-Linked Hours & Monthly Payroll',
+    badge: 'Human Resources',
+    description:
+      'Manage teaching and support staff records, track daily clock-in hours, compute overtime and tax deductions, and export individual payslips.',
+    features: ['Staff Credential Directory', 'Clock-In Overtime Sync', 'Automated Payroll Sheet', 'Branded Payslip Exports'],
+    image: '/src/assets/images/staff_payroll_preview_1796660232279.jpg',
+    highlightStat: { label: 'Monthly Payroll', value: 'One-Click Payslips' },
+  },
+  {
+    id: 'visitor_security',
+    categoryNumber: '07',
+    categoryTitle: 'Visitor & Security Gateway',
+    title: 'Front Gate Visitor Pass, Vehicle Log & Emergency Campus Lockdown',
+    badge: 'Campus Safety',
+    description:
+      'Sign visitors in with photo verification, issue electronic gate passes, track vehicle license plates, and initiate instant emergency roll-call.',
+    features: ['Digital Photo Gate Passes', 'Host Staff Verification', 'Vehicle Entry Logging', 'Campus Roll-Call Protocol'],
+    image: '/src/assets/images/visitor_security_preview_1796660772346.jpg',
+    highlightStat: { label: 'Gate Security', value: 'Verified Campus Entry' },
+  },
+  {
+    id: 'health_clinic',
+    categoryNumber: '08',
+    categoryTitle: 'Health Clinic & Sick Bay',
+    title: 'Sick Bay Incident Log, Student Allergy Profiles & Medical Stock',
+    badge: 'Student Well-Being',
+    description:
+      'Track sick bay admissions, record nurse diagnosis and treatment, maintain allergy badges, and send immediate health notifications to parents.',
+    features: ['Student Medical Profiles', 'Daily Sick Bay Admission Log', 'First-Aid Dispensary Stock', 'Instant Guardian SMS Alerts'],
+    image: '/src/assets/images/health_clinic_preview_1796660773400.jpg',
+    highlightStat: { label: 'Student Care', value: 'Emergency Parent Alerts' },
+  },
+  {
+    id: 'canteen_meals',
+    categoryNumber: '09',
+    categoryTitle: 'Canteen & Meal Subscriptions',
+    title: 'Cafeteria Meal Plans, Tap-and-Go Canteen QR & Cashless Wallet',
+    badge: 'Nutrition & Dining',
+    description:
+      'Manage term meal subscriptions, allow cashless student canteen purchases via QR badges, track dietary preferences, and balance cafeteria accounts.',
+    features: ['Term Meal Subscriptions', 'Tap-and-Go QR Dining Card', 'Dietary Restrictions Tracker', 'Cashless Student Wallet'],
+    image: '/src/assets/images/canteen_meals_preview_1796660774286.jpg',
+    highlightStat: { label: 'Dining Speed', value: 'Instant Tap-and-Go' },
+  },
+  {
+    id: 'community_board',
+    categoryNumber: '10',
+    categoryTitle: 'Community & Student Voice',
+    title: 'Campus Bulletin Board, Lost & Found Registry & Suggestion Box',
+    badge: 'School Community',
+    description:
+      'Publish headteacher notices and event calendars, manage lost property with photographic proof, and review anonymous student suggestions.',
+    features: ['Verified Event Notices', 'Photo Lost & Found Registry', 'Student Suggestion Box', 'Inter-House Sports Board'],
+    image: '/src/assets/images/community_board_preview_1796660788446.jpg',
+    highlightStat: { label: 'Campus Voice', value: 'Moderated Community Board' },
+  },
+];
+
 const SHOWCASE_SLIDES: ShowcaseSlide[] = [
   {
     id: 'command',
@@ -213,7 +359,7 @@ const SHOWCASE_SLIDES: ShowcaseSlide[] = [
     summary:
       'See active students, today’s roll-call rate, top performers, and a live 5-event campus activity feed—ready to print for morning briefings.',
     highlights: ['Live 5-Event Activity Feed', 'Weekly & Monthly Attendance Charts', '1-Click Executive Summary PDF'],
-    badgeText: 'Every School Keeps Private Data',
+    badgeText: '100% Dedicated School Database & Sovereign Data Protection',
     metricLabel: 'Today Roll-Call',
     metricValue: '98.4% Present',
     cards: [
@@ -409,6 +555,54 @@ export function PublicLanding({
     }, 5200);
     return () => clearInterval(timer);
   }, [slideshowPlaying]);
+
+  // 10-Module Cinematic Video-Style Slideshow State
+  const [gallerySlideIdx, setGallerySlideIdx] = useState(0);
+  const [galleryPlaying, setGalleryPlaying] = useState(true);
+  const [galleryProgress, setGalleryProgress] = useState(0);
+  const [gallerySpeed, setGallerySpeed] = useState<number>(5000); // 3000 (Fast), 5000 (Normal), 8000 (Relaxed)
+  const [fullZoomSlide, setFullZoomSlide] = useState<CampusGallerySlide | null>(null);
+  const [zoomScale, setZoomScale] = useState<number>(1);
+
+  useEffect(() => {
+    if (!galleryPlaying) return;
+    const intervalTime = 50;
+    const step = (intervalTime / gallerySpeed) * 100;
+
+    const timer = setInterval(() => {
+      setGalleryProgress((prev) => {
+        if (prev >= 100) {
+          setGallerySlideIdx((curr) => (curr + 1) % CAMPUS_GALLERY_SLIDES.length);
+          return 0;
+        }
+        return prev + step;
+      });
+    }, intervalTime);
+
+    return () => clearInterval(timer);
+  }, [galleryPlaying, gallerySpeed]);
+
+  function handleSelectGallerySlide(idx: number) {
+    setGallerySlideIdx(idx);
+    setGalleryProgress(0);
+  }
+
+  function handlePrevGallerySlide() {
+    setGallerySlideIdx((prev) => (prev - 1 + CAMPUS_GALLERY_SLIDES.length) % CAMPUS_GALLERY_SLIDES.length);
+    setGalleryProgress(0);
+  }
+
+  function handleNextGallerySlide() {
+    setGallerySlideIdx((prev) => (prev + 1) % CAMPUS_GALLERY_SLIDES.length);
+    setGalleryProgress(0);
+  }
+
+  function toggleGallerySpeed() {
+    if (gallerySpeed === 5000) setGallerySpeed(3000);
+    else if (gallerySpeed === 3000) setGallerySpeed(8000);
+    else setGallerySpeed(5000);
+    setGalleryProgress(0);
+  }
 
   // Cookie, Cache & License Agreement Pop-up state
   const [consentOpen, setConsentOpen] = useState(false);
@@ -692,7 +886,7 @@ export function PublicLanding({
                 Sirbus Campus OS
               </span>
               <span className="hidden sm:inline ml-2 text-xs text-slate-500">
-                Ghana Multi-School Management Platform
+                Ghana School Management &amp; Campus OS
               </span>
             </div>
           </div>
@@ -1601,6 +1795,860 @@ export function PublicLanding({
         </div>
       </section>
 
+      {/* DETAILED MODULE & CATEGORY SHOWCASE SECTIONS */}
+      <section id="module-showcases" className="max-w-7xl mx-auto px-6 lg:px-8 py-16 space-y-16">
+        <div className="text-center max-w-3xl mx-auto">
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#047857]">
+            Complete Campus Suite Tour
+          </p>
+          <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-slate-900">
+            Explore Every Feature Group &amp; Module In Detail
+          </h2>
+          <p className="mt-3 text-sm text-slate-600 leading-relaxed">
+            Deep dive into our dedicated interactive sections for Students &amp; Admissions, Fees &amp; Accounts, Examinations &amp; Reports, and Campus Operations.
+          </p>
+        </div>
+
+        {/* CINEMATIC VIDEO-STYLE 10-MODULE SHOWCASE PLAYER (Cream & White Theme) */}
+        <div className="bg-[#faf8f3] border border-slate-200 rounded-3xl p-5 sm:p-7 shadow-xs space-y-6 text-slate-900">
+          {/* Top Video HUD Controls */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-5">
+            <div className="flex items-center gap-3">
+              <span className="relative flex h-3 w-3">
+                {galleryPlaying && (
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#047857] opacity-75" />
+                )}
+                <span className={`relative inline-flex rounded-full h-3 w-3 ${galleryPlaying ? 'bg-[#047857]' : 'bg-amber-500'}`} />
+              </span>
+              <div className="flex items-center gap-2">
+                <Film className="w-4 h-4 text-[#047857]" />
+                <span className="text-xs font-bold tracking-wider uppercase text-[#047857] font-mono">
+                  Live System Screen Tour · 10 School Modules
+                </span>
+              </div>
+              <span className="hidden sm:inline-block text-xs bg-white text-slate-700 border border-slate-200 px-2.5 py-0.5 rounded-md font-mono font-semibold">
+                Slide {String(gallerySlideIdx + 1).padStart(2, '0')} / {String(CAMPUS_GALLERY_SLIDES.length).padStart(2, '0')}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Play / Pause Toggle */}
+              <button
+                type="button"
+                onClick={() => setGalleryPlaying((p) => !p)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors bg-white border border-slate-200 shadow-2xs ${
+                  galleryPlaying
+                    ? 'text-[#047857] hover:bg-emerald-50/50 hover:border-emerald-300'
+                    : 'text-amber-700 hover:bg-amber-50/50 hover:border-amber-300'
+                }`}
+                title={galleryPlaying ? 'Pause automatic slideshow' : 'Play automatic slideshow'}
+              >
+                {galleryPlaying ? <Pause className="w-3.5 h-3.5 text-[#047857]" /> : <Play className="w-3.5 h-3.5 text-amber-600" />}
+                <span>{galleryPlaying ? 'Playing' : 'Paused'}</span>
+              </button>
+
+              {/* Speed Switcher */}
+              <button
+                type="button"
+                onClick={toggleGallerySpeed}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-mono font-medium bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 transition-colors shadow-2xs"
+                title="Change autoplay slide speed"
+              >
+                <Clock className="w-3.5 h-3.5 text-slate-500" />
+                <span>{gallerySpeed === 3000 ? '3s Fast' : gallerySpeed === 8000 ? '8s Chill' : '5s Normal'}</span>
+              </button>
+
+              {/* Prev / Next Buttons */}
+              <div className="flex items-center border border-slate-200 rounded-lg overflow-hidden bg-white shadow-2xs">
+                <button
+                  type="button"
+                  onClick={handlePrevGallerySlide}
+                  className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors"
+                  aria-label="Previous slide"
+                  title="Previous Module"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <span className="w-px h-4 bg-slate-200" />
+                <button
+                  type="button"
+                  onClick={handleNextGallerySlide}
+                  className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors"
+                  aria-label="Next slide"
+                  title="Next Module"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Fullscreen Zoom Inspector */}
+              <button
+                type="button"
+                onClick={() => {
+                  setFullZoomSlide(CAMPUS_GALLERY_SLIDES[gallerySlideIdx]);
+                  setZoomScale(1);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#047857] hover:bg-[#065f46] text-white shadow-xs transition-colors"
+                title="Inspect high resolution screen in full detail"
+              >
+                <Maximize2 className="w-3.5 h-3.5 text-emerald-200" />
+                <span className="hidden sm:inline">Inspect Full-Res</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Video Player Display Screen - Simulated Authentic School App */}
+          <div
+            onClick={() => {
+              setFullZoomSlide(CAMPUS_GALLERY_SLIDES[gallerySlideIdx]);
+              setZoomScale(1);
+            }}
+            className="group relative rounded-2xl overflow-hidden border border-slate-200 bg-white shadow-sm cursor-pointer"
+          >
+            {/* The Authentic Screen Simulation */}
+            <div className="relative w-full overflow-hidden bg-white">
+              <CampusScreenSimulator slideId={CAMPUS_GALLERY_SLIDES[gallerySlideIdx].id} />
+            </div>
+
+            {/* Hover Full-Resolution Prompt */}
+            <div className="absolute inset-0 bg-slate-900/10 opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center justify-center pointer-events-none backdrop-blur-[1px]">
+              <div className="bg-white text-slate-900 px-5 py-2.5 rounded-xl border border-slate-200 shadow-xl flex items-center gap-2.5">
+                <ZoomIn className="w-4 h-4 text-[#047857]" />
+                <span className="text-xs font-bold">Click Screen to Inspect in High-Resolution Lightbox</span>
+              </div>
+            </div>
+
+            {/* Bottom Information Overlay */}
+            <div className="border-t border-slate-100 bg-[#faf8f3] p-4 sm:p-5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-bold text-[#047857] bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-md">
+                    {CAMPUS_GALLERY_SLIDES[gallerySlideIdx].badge}
+                  </span>
+                  <h3 className="text-base sm:text-lg font-display font-bold text-slate-900">
+                    {CAMPUS_GALLERY_SLIDES[gallerySlideIdx].title}
+                  </h3>
+                </div>
+                <span className="text-xs font-mono font-semibold text-slate-600 bg-white border border-slate-200 px-2.5 py-1 rounded-md">
+                  {CAMPUS_GALLERY_SLIDES[gallerySlideIdx].highlightStat.label}: <strong className="text-[#047857]">{CAMPUS_GALLERY_SLIDES[gallerySlideIdx].highlightStat.value}</strong>
+                </span>
+              </div>
+              <p className="text-xs sm:text-sm text-slate-600 max-w-4xl line-clamp-2">
+                {CAMPUS_GALLERY_SLIDES[gallerySlideIdx].description}
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {CAMPUS_GALLERY_SLIDES[gallerySlideIdx].features.map((feat) => (
+                  <span
+                    key={feat}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-medium bg-white border border-slate-200 text-slate-700 px-2.5 py-1 rounded-md shadow-2xs"
+                  >
+                    <CheckCircle2 className="w-3 h-3 text-[#047857] shrink-0" />
+                    <span>{feat}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* Ticking Progress Timeline Bar */}
+            <div className="h-1.5 bg-slate-200/90 w-full overflow-hidden">
+              <div
+                className="h-full bg-[#047857] transition-[width] duration-75 ease-linear"
+                style={{ width: `${galleryProgress}%` }}
+              />
+            </div>
+          </div>
+
+          {/* 10-Thumbnail Interactive Filmstrip Reel */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs text-slate-500 px-1">
+              <span className="font-semibold uppercase tracking-wider font-mono text-[11px]">
+                Interactive 10-Module Filmstrip (Click any module to jump)
+              </span>
+              <span className="font-mono text-[11px] text-slate-700 font-semibold">
+                {gallerySlideIdx + 1} of 10 Selected
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2">
+              {CAMPUS_GALLERY_SLIDES.map((slide, idx) => {
+                const isActive = idx === gallerySlideIdx;
+                return (
+                  <button
+                    key={slide.id}
+                    type="button"
+                    onClick={() => handleSelectGallerySlide(idx)}
+                    className={`group/thumb text-left rounded-xl p-2 transition-all duration-200 relative overflow-hidden flex flex-col justify-between gap-1.5 ${
+                      isActive
+                        ? 'bg-white border-2 border-[#047857] ring-2 ring-[#047857]/20 shadow-xs'
+                        : 'bg-white/80 border border-slate-200 hover:border-emerald-300 hover:bg-white opacity-85 hover:opacity-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${
+                        isActive ? 'bg-[#047857] text-white' : 'bg-slate-100 text-slate-600'
+                      }`}>
+                        {slide.categoryNumber}
+                      </span>
+                      {isActive && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#047857] animate-pulse" />
+                      )}
+                    </div>
+                    <div>
+                      <p className={`text-[11px] font-bold truncate leading-snug ${
+                        isActive ? 'text-[#047857]' : 'text-slate-800'
+                      }`}>
+                        {slide.categoryTitle}
+                      </p>
+                      <p className="text-[9.5px] text-slate-500 truncate mt-0.5 font-medium">
+                        {slide.badge}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Category 1: Students & Admissions */}
+        <div className="bg-[#faf8f3] border border-slate-200 rounded-2xl p-6 lg:p-10 shadow-xs space-y-8">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 border-b border-slate-200 pb-6">
+            <div className="space-y-1.5 max-w-xl">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#047857] bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200">
+                <Users className="w-3.5 h-3.5" />
+                <span>Category 01</span>
+              </span>
+              <h3 className="font-display text-2xl font-bold text-slate-900">Students &amp; Admissions Management</h3>
+              <p className="text-sm text-slate-600">
+                Register new pupils with auto-generated ADM codes, link sibling households under one Parent Portal login, print QR photo ID badges, and track graduation or transfer records.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-500 font-mono">Features:</span>
+              <span className="text-xs font-bold text-slate-900 bg-white border border-slate-200 px-3 py-1.5 rounded-lg">4 Active Modules</span>
+            </div>
+          </div>
+
+          <div
+            onClick={() => {
+              setFullZoomSlide(CAMPUS_GALLERY_SLIDES[0]);
+              setZoomScale(1);
+            }}
+            className="rounded-2xl overflow-hidden border border-slate-200 bg-white shadow-xs group cursor-pointer relative"
+          >
+            <CampusScreenSimulator slideId="students_admissions" />
+            <div className="absolute inset-0 bg-slate-900/10 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none backdrop-blur-[1px]">
+              <span className="px-4 py-2 rounded-xl bg-white text-slate-900 text-xs font-bold shadow-md border border-slate-200 flex items-center gap-2">
+                <ZoomIn className="w-4 h-4 text-[#047857]" /> Click to Inspect Full-Resolution Screen
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-emerald-50 text-[#047857] flex items-center justify-center font-bold">1</div>
+              <h4 className="text-sm font-bold text-slate-900">New Student Admission</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Admit learners with automatic code assignment, date of birth tracking, optional sibling linking, and instant printable admission letters.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-emerald-50 text-[#047857] flex items-center justify-center font-bold">2</div>
+              <h4 className="text-sm font-bold text-slate-900">Student Dossiers &amp; Siblings</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Inspect complete student profiles, attendance histories, fee ledgers, and linked siblings under the same parent guardian household.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-emerald-50 text-[#047857] flex items-center justify-center font-bold">3</div>
+              <h4 className="text-sm font-bold text-slate-900">QR ID Card Designer</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Design and print secure photo ID badges with scannable QR codes for morning roll-call and library book check-out.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-emerald-50 text-[#047857] flex items-center justify-center font-bold">4</div>
+              <h4 className="text-sm font-bold text-slate-900">Parents &amp; Guardians Directory</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Manage parent contacts, unified family logins, and multi-child statement summaries from one central directory.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Category 2: Fees & Accounts */}
+        <div className="bg-[#faf8f3] border border-slate-200 rounded-2xl p-6 lg:p-10 shadow-xs space-y-8">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 border-b border-slate-200 pb-6">
+            <div className="space-y-1.5 max-w-xl">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-md border border-amber-200">
+                <Receipt className="w-3.5 h-3.5" />
+                <span>Category 02</span>
+              </span>
+              <h3 className="font-display text-2xl font-bold text-slate-900">Fees, Billing &amp; Financial Accounts</h3>
+              <p className="text-sm text-slate-600">
+                Collect term tuition fees via Cash, Bank, or Mobile Money with instant signed receipts, WhatsApp payment reminders, expense vouchers, and protected audit logs.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-500 font-mono">Features:</span>
+              <span className="text-xs font-bold text-slate-900 bg-white border border-slate-200 px-3 py-1.5 rounded-lg">5 Active Modules</span>
+            </div>
+          </div>
+
+          <div
+            onClick={() => {
+              setFullZoomSlide(CAMPUS_GALLERY_SLIDES[1]);
+              setZoomScale(1);
+            }}
+            className="rounded-2xl overflow-hidden border border-slate-200 bg-white shadow-xs group cursor-pointer relative"
+          >
+            <CampusScreenSimulator slideId="fees_accounts" />
+            <div className="absolute inset-0 bg-slate-900/10 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none backdrop-blur-[1px]">
+              <span className="px-4 py-2 rounded-xl bg-white text-slate-900 text-xs font-bold shadow-md border border-slate-200 flex items-center gap-2">
+                <ZoomIn className="w-4 h-4 text-[#047857]" /> Click to Inspect Full-Resolution Screen
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center font-bold">1</div>
+              <h4 className="text-sm font-bold text-slate-900">Fee Structure &amp; Invoicing</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Define term tuition, admission, library, and boarding levies per class with automatic student invoice generation.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center font-bold">2</div>
+              <h4 className="text-sm font-bold text-slate-900">Quick Fee Cashier Counter</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Accept partial or full payments instantly, update outstanding balances, and print Accountant-signed A4 receipts.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center font-bold">3</div>
+              <h4 className="text-sm font-bold text-slate-900">WhatsApp &amp; SMS Reminders</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Send professional fee balance reminders directly to parent phones with 1-click message templates.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center font-bold">4</div>
+              <h4 className="text-sm font-bold text-slate-900">Operating Expenses &amp; Audits</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Log campus expenditures, voucher approvals, and tamper-evident deletion audit logs for financial transparency.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Category 3: Exams & Terminal Reports */}
+        <div className="bg-[#faf8f3] border border-slate-200 rounded-2xl p-6 lg:p-10 shadow-xs space-y-8">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 border-b border-slate-200 pb-6">
+            <div className="space-y-1.5 max-w-xl">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-700 bg-sky-50 px-2.5 py-1 rounded-md border border-sky-200">
+                <FileText className="w-3.5 h-3.5" />
+                <span>Category 03</span>
+              </span>
+              <h3 className="font-display text-2xl font-bold text-slate-900">Examinations, 30/70 Marks &amp; Reports</h3>
+              <p className="text-sm text-slate-600">
+                Enter class assessments (30%) and end-of-term exams (70%) with automatic grade weighting, competition ranking, exam hall seating arrangements, and terminal reports.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-500 font-mono">Features:</span>
+              <span className="text-xs font-bold text-slate-900 bg-white border border-slate-200 px-3 py-1.5 rounded-lg">4 Active Modules</span>
+            </div>
+          </div>
+
+          <div
+            onClick={() => {
+              setFullZoomSlide(CAMPUS_GALLERY_SLIDES[2]);
+              setZoomScale(1);
+            }}
+            className="rounded-2xl overflow-hidden border border-slate-200 bg-white shadow-xs group cursor-pointer relative"
+          >
+            <CampusScreenSimulator slideId="exams_reports" />
+            <div className="absolute inset-0 bg-slate-900/10 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none backdrop-blur-[1px]">
+              <span className="px-4 py-2 rounded-xl bg-white text-slate-900 text-xs font-bold shadow-md border border-slate-200 flex items-center gap-2">
+                <ZoomIn className="w-4 h-4 text-[#047857]" /> Click to Inspect Full-Resolution Screen
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-sky-50 text-sky-700 flex items-center justify-center font-bold">1</div>
+              <h4 className="text-sm font-bold text-slate-900">30/70 Marks Entry &amp; Broadsheet</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Record class work and exam scores with instant weighted totals, letter grades, and class rank computations.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-sky-50 text-sky-700 flex items-center justify-center font-bold">2</div>
+              <h4 className="text-sm font-bold text-slate-900">Terminal Report Card Generator</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Generate professional A4 terminal reports featuring attendance counts, teacher remarks, and school crests.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-sky-50 text-sky-700 flex items-center justify-center font-bold">3</div>
+              <h4 className="text-sm font-bold text-slate-900">Exam Timetable &amp; Hall Seating</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Schedule exams and assign conflict-free desk seating layouts across assembly halls and classrooms.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-sky-50 text-sky-700 flex items-center justify-center font-bold">4</div>
+              <h4 className="text-sm font-bold text-slate-900">Term Grade Lock &amp; Unlock</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Securely lock term grades once reviewed by the headteacher to prevent unauthorized edits while allowing administrative overrides.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="module-showcases-extended" className="max-w-7xl mx-auto px-6 lg:px-8 py-16 space-y-16">
+        {/* Category 4: Attendance & Timetable */}
+        <div className="bg-[#faf8f3] border border-slate-200 rounded-2xl p-6 lg:p-10 shadow-xs space-y-8">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 border-b border-slate-200 pb-6">
+            <div className="space-y-1.5 max-w-xl">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200">
+                <CalendarCheck className="w-3.5 h-3.5" />
+                <span>Category 04</span>
+              </span>
+              <h3 className="font-display text-2xl font-bold text-slate-900">Attendance Roll-Call &amp; Interactive Timetables</h3>
+              <p className="text-sm text-slate-600">
+                Track daily morning roll-call with present/late/absent statuses, monitor 30-day attendance summaries, and arrange weekly classroom timetables across subjects.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-500 font-mono">Features:</span>
+              <span className="text-xs font-bold text-slate-900 bg-white border border-slate-200 px-3 py-1.5 rounded-lg">3 Active Modules</span>
+            </div>
+          </div>
+
+          <div
+            onClick={() => {
+              setFullZoomSlide(CAMPUS_GALLERY_SLIDES[3]);
+              setZoomScale(1);
+            }}
+            className="rounded-2xl overflow-hidden border border-slate-200 bg-white shadow-xs group cursor-pointer relative"
+          >
+            <CampusScreenSimulator slideId="attendance_timetable" />
+            <div className="absolute inset-0 bg-slate-900/10 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none backdrop-blur-[1px]">
+              <span className="px-4 py-2 rounded-xl bg-white text-slate-900 text-xs font-bold shadow-md border border-slate-200 flex items-center gap-2">
+                <ZoomIn className="w-4 h-4 text-[#047857]" /> Click to Inspect Full-Resolution Screen
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-800 flex items-center justify-center font-bold">1</div>
+              <h4 className="text-sm font-bold text-slate-900">Daily Morning Roll-Call</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Mark student attendance quickly with QR scan integration or manual status toggles for every class.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-800 flex items-center justify-center font-bold">2</div>
+              <h4 className="text-sm font-bold text-slate-900">30-Day Attendance Reports</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Compute total present days, lateness counts, and excused absences automatically for terminal reporting.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-800 flex items-center justify-center font-bold">3</div>
+              <h4 className="text-sm font-bold text-slate-900">Classroom Timetable Grid</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Organize weekly periods, subject allocations, and room assignments cleanly for teachers and learners.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Category 5: Library & Transport */}
+        <div className="bg-[#faf8f3] border border-slate-200 rounded-2xl p-6 lg:p-10 shadow-xs space-y-8">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 border-b border-slate-200 pb-6">
+            <div className="space-y-1.5 max-w-xl">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-md border border-indigo-200">
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>Category 05</span>
+              </span>
+              <h3 className="font-display text-2xl font-bold text-slate-900">Library Book Catalog &amp; Transport Fleet</h3>
+              <p className="text-sm text-slate-600">
+                Manage textbook borrowing and returns with barcode tracking, and monitor campus bus routes with GPS mapping and passenger manifests.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-500 font-mono">Features:</span>
+              <span className="text-xs font-bold text-slate-900 bg-white border border-slate-200 px-3 py-1.5 rounded-lg">3 Active Modules</span>
+            </div>
+          </div>
+
+          <div
+            onClick={() => {
+              setFullZoomSlide(CAMPUS_GALLERY_SLIDES[4]);
+              setZoomScale(1);
+            }}
+            className="rounded-2xl overflow-hidden border border-slate-200 bg-white shadow-xs group cursor-pointer relative"
+          >
+            <CampusScreenSimulator slideId="library_transport" />
+            <div className="absolute inset-0 bg-slate-900/10 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none backdrop-blur-[1px]">
+              <span className="px-4 py-2 rounded-xl bg-white text-slate-900 text-xs font-bold shadow-md border border-slate-200 flex items-center gap-2">
+                <ZoomIn className="w-4 h-4 text-[#047857]" /> Click to Inspect Full-Resolution Screen
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-700 flex items-center justify-center font-bold">1</div>
+              <h4 className="text-sm font-bold text-slate-900">Library Book Catalog &amp; Loans</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Catalog textbooks by ISBN, track available copies, manage student loans, and calculate overdue return fines.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-700 flex items-center justify-center font-bold">2</div>
+              <h4 className="text-sm font-bold text-slate-900">Transport Bus Route Tracking</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Assign students to school bus routes, monitor vehicle manifests, and track transit schedules safely.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Category 6: Staff Management & Payroll */}
+        <div className="bg-[#faf8f3] border border-slate-200 rounded-2xl p-6 lg:p-10 shadow-xs space-y-8">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 border-b border-slate-200 pb-6">
+            <div className="space-y-1.5 max-w-xl">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-800 bg-teal-50 px-2.5 py-1 rounded-md border border-teal-200">
+                <Users className="w-3.5 h-3.5" />
+                <span>Category 06</span>
+              </span>
+              <h3 className="font-display text-2xl font-bold text-slate-900">Staff Profiles &amp; Monthly Payroll</h3>
+              <p className="text-sm text-slate-600">
+                Maintain teaching and non-teaching personnel records, compute monthly salaries with overtime and tax deductions, and export payslip registers.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-500 font-mono">Features:</span>
+              <span className="text-xs font-bold text-slate-900 bg-white border border-slate-200 px-3 py-1.5 rounded-lg">3 Active Modules</span>
+            </div>
+          </div>
+
+          <div
+            onClick={() => {
+              setFullZoomSlide(CAMPUS_GALLERY_SLIDES[5]);
+              setZoomScale(1);
+            }}
+            className="rounded-2xl overflow-hidden border border-slate-200 bg-white shadow-xs group cursor-pointer relative"
+          >
+            <CampusScreenSimulator slideId="staff_payroll" />
+            <div className="absolute inset-0 bg-slate-900/10 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none backdrop-blur-[1px]">
+              <span className="px-4 py-2 rounded-xl bg-white text-slate-900 text-xs font-bold shadow-md border border-slate-200 flex items-center gap-2">
+                <ZoomIn className="w-4 h-4 text-[#047857]" /> Click to Inspect Full-Resolution Screen
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-teal-50 text-teal-800 flex items-center justify-center font-bold">1</div>
+              <h4 className="text-sm font-bold text-slate-900">Teaching &amp; Support Staff Directory</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Manage employee qualifications, contact info, departments, and active employment statuses.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-teal-50 text-teal-800 flex items-center justify-center font-bold">2</div>
+              <h4 className="text-sm font-bold text-slate-900">Monthly Payroll Calculation Sheet</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Compute gross salaries, overtime hours, transport allowances, and statutory tax deductions automatically.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-teal-50 text-teal-800 flex items-center justify-center font-bold">3</div>
+              <h4 className="text-sm font-bold text-slate-900">Payslip Export &amp; Distribution</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Print or download itemized payslips for teaching and non-teaching personnel securely.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Category 7: Visitor Gateway & Campus Security */}
+        <div className="bg-[#faf8f3] border border-slate-200 rounded-2xl p-6 lg:p-10 shadow-xs space-y-8">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 border-b border-slate-200 pb-6">
+            <div className="space-y-1.5 max-w-xl">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-800 bg-amber-50 px-2.5 py-1 rounded-md border border-amber-200">
+                <ShieldAlert className="w-3.5 h-3.5" />
+                <span>Category 07</span>
+              </span>
+              <h3 className="font-display text-2xl font-bold text-slate-900">Campus Visitor Gateway &amp; Front Gate Security</h3>
+              <p className="text-sm text-slate-600">
+                Sign visitors in with photo verification, issue electronic gate passes, track vehicle license plates, and initiate instant emergency roll-call protocols across the school.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-500 font-mono">Features:</span>
+              <span className="text-xs font-bold text-slate-900 bg-white border border-slate-200 px-3 py-1.5 rounded-lg">4 Active Modules</span>
+            </div>
+          </div>
+
+          <div
+            onClick={() => {
+              const slide = CAMPUS_GALLERY_SLIDES.find((s) => s.id === 'visitor_security') || CAMPUS_GALLERY_SLIDES[6];
+              setFullZoomSlide(slide);
+              setZoomScale(1);
+            }}
+            className="rounded-2xl overflow-hidden border border-slate-200 bg-white shadow-xs group cursor-pointer relative"
+          >
+            <CampusScreenSimulator slideId="visitor_security" />
+            <div className="absolute inset-0 bg-slate-900/10 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none backdrop-blur-[1px]">
+              <span className="px-4 py-2 rounded-xl bg-white text-slate-900 text-xs font-bold shadow-md border border-slate-200 flex items-center gap-2">
+                <ZoomIn className="w-4 h-4 text-[#047857]" /> Click to Inspect Full-Resolution Screen
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-800 flex items-center justify-center font-bold">1</div>
+              <h4 className="text-sm font-bold text-slate-900">Digital Visitor Sign-In &amp; Photo Badge</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Capture visitor photo, national ID number, and host staff details with instant visitor badge printing.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-800 flex items-center justify-center font-bold">2</div>
+              <h4 className="text-sm font-bold text-slate-900">Host Staff Verification &amp; Passcodes</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Verify parent or vendor arrival with the teacher or administrator before granting gate admission.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-800 flex items-center justify-center font-bold">3</div>
+              <h4 className="text-sm font-bold text-slate-900">Vehicle Entry &amp; Gate Pass Log</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Record vehicle license numbers, delivery details, and time-stamped departure clearances accurately.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-800 flex items-center justify-center font-bold">4</div>
+              <h4 className="text-sm font-bold text-slate-900">Emergency Lockdown Roll-Call</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Trigger emergency assembly roll-call and verify on-campus headcount instantly from any tablet or phone.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Category 8: Health Clinic & Sick Bay */}
+        <div className="bg-[#faf8f3] border border-slate-200 rounded-2xl p-6 lg:p-10 shadow-xs space-y-8">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 border-b border-slate-200 pb-6">
+            <div className="space-y-1.5 max-w-xl">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-800 bg-rose-50 px-2.5 py-1 rounded-md border border-rose-200">
+                <HeartPulse className="w-3.5 h-3.5" />
+                <span>Category 08</span>
+              </span>
+              <h3 className="font-display text-2xl font-bold text-slate-900">Health Clinic, Sick Bay &amp; Medical Dispensary</h3>
+              <p className="text-sm text-slate-600">
+                Track sick bay admissions, record nurse diagnosis and treatment, maintain allergy badges, and send immediate health notifications to parents.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-500 font-mono">Features:</span>
+              <span className="text-xs font-bold text-slate-900 bg-white border border-slate-200 px-3 py-1.5 rounded-lg">4 Active Modules</span>
+            </div>
+          </div>
+
+          <div
+            onClick={() => {
+              const slide = CAMPUS_GALLERY_SLIDES.find((s) => s.id === 'health_clinic') || CAMPUS_GALLERY_SLIDES[7];
+              setFullZoomSlide(slide);
+              setZoomScale(1);
+            }}
+            className="rounded-2xl overflow-hidden border border-slate-200 bg-white shadow-xs group cursor-pointer relative"
+          >
+            <CampusScreenSimulator slideId="health_clinic" />
+            <div className="absolute inset-0 bg-slate-900/10 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none backdrop-blur-[1px]">
+              <span className="px-4 py-2 rounded-xl bg-white text-slate-900 text-xs font-bold shadow-md border border-slate-200 flex items-center gap-2">
+                <ZoomIn className="w-4 h-4 text-[#047857]" /> Click to Inspect Full-Resolution Screen
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-rose-50 text-rose-800 flex items-center justify-center font-bold">1</div>
+              <h4 className="text-sm font-bold text-slate-900">Student Medical &amp; Allergy Profiles</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Maintain critical health notes, blood group, asthmatic conditions, and food allergies visible during roll-call.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-rose-50 text-rose-800 flex items-center justify-center font-bold">2</div>
+              <h4 className="text-sm font-bold text-slate-900">Daily Sick Bay Admission &amp; Log</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Log arrival time, symptoms, triage category, nurse diagnosis, and rest bay discharge timestamps.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-rose-50 text-rose-800 flex items-center justify-center font-bold">3</div>
+              <h4 className="text-sm font-bold text-slate-900">First-Aid Dispensary Stock Tracker</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Monitor clinic medication inventory, track bandage and antiseptic batches, and get expired stock alerts.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-rose-50 text-rose-800 flex items-center justify-center font-bold">4</div>
+              <h4 className="text-sm font-bold text-slate-900">Immediate Guardian Health Alerts</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Send automatic SMS or WhatsApp notices to parents when a child is admitted to the sick bay or needs pickup.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Category 9: Canteen & Cashless Meal Subscriptions */}
+        <div className="bg-[#faf8f3] border border-slate-200 rounded-2xl p-6 lg:p-10 shadow-xs space-y-8">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 border-b border-slate-200 pb-6">
+            <div className="space-y-1.5 max-w-xl">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-orange-800 bg-orange-50 px-2.5 py-1 rounded-md border border-orange-200">
+                <Utensils className="w-3.5 h-3.5" />
+                <span>Category 09</span>
+              </span>
+              <h3 className="font-display text-2xl font-bold text-slate-900">Cafeteria Canteen &amp; Cashless Meal Subscriptions</h3>
+              <p className="text-sm text-slate-600">
+                Manage term meal subscriptions, allow cashless student canteen purchases via QR badges, track dietary preferences, and balance cafeteria accounts.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-500 font-mono">Features:</span>
+              <span className="text-xs font-bold text-slate-900 bg-white border border-slate-200 px-3 py-1.5 rounded-lg">4 Active Modules</span>
+            </div>
+          </div>
+
+          <div
+            onClick={() => {
+              const slide = CAMPUS_GALLERY_SLIDES.find((s) => s.id === 'canteen_meals') || CAMPUS_GALLERY_SLIDES[8];
+              setFullZoomSlide(slide);
+              setZoomScale(1);
+            }}
+            className="rounded-2xl overflow-hidden border border-slate-200 bg-white shadow-xs group cursor-pointer relative"
+          >
+            <CampusScreenSimulator slideId="canteen_meals" />
+            <div className="absolute inset-0 bg-slate-900/10 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none backdrop-blur-[1px]">
+              <span className="px-4 py-2 rounded-xl bg-white text-slate-900 text-xs font-bold shadow-md border border-slate-200 flex items-center gap-2">
+                <ZoomIn className="w-4 h-4 text-[#047857]" /> Click to Inspect Full-Resolution Screen
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-orange-50 text-orange-800 flex items-center justify-center font-bold">1</div>
+              <h4 className="text-sm font-bold text-slate-900">Term Meal Plan Subscriptions</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Enroll students in daily lunch or full-day dining packages bundled with term fee billing automatically.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-orange-50 text-orange-800 flex items-center justify-center font-bold">2</div>
+              <h4 className="text-sm font-bold text-slate-900">Tap-and-Go Student QR Cards</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Fast cafeteria line checkout using student barcode ID badges with instant meal entitlement redemption.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-orange-50 text-orange-800 flex items-center justify-center font-bold">3</div>
+              <h4 className="text-sm font-bold text-slate-900">Dietary Preferences &amp; Allergies</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Kitchen display flags vegetarian, gluten-free, or specific food restrictions before serving each pupil.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-orange-50 text-orange-800 flex items-center justify-center font-bold">4</div>
+              <h4 className="text-sm font-bold text-slate-900">Cashless Wallet &amp; MoMo Top-Up</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Parents top up their child’s digital canteen balance securely via Mobile Money without cash theft risks.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Category 10: Community Board & Student Voice */}
+        <div className="bg-[#faf8f3] border border-slate-200 rounded-2xl p-6 lg:p-10 shadow-xs space-y-8">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 border-b border-slate-200 pb-6">
+            <div className="space-y-1.5 max-w-xl">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-purple-800 bg-purple-50 px-2.5 py-1 rounded-md border border-purple-200">
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>Category 10</span>
+              </span>
+              <h3 className="font-display text-2xl font-bold text-slate-900">Campus Community Board, Lost &amp; Found &amp; Student Voice</h3>
+              <p className="text-sm text-slate-600">
+                Publish headteacher notices and event calendars, manage lost property with photographic proof, and review anonymous student suggestions cleanly.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-500 font-mono">Features:</span>
+              <span className="text-xs font-bold text-slate-900 bg-white border border-slate-200 px-3 py-1.5 rounded-lg">4 Active Modules</span>
+            </div>
+          </div>
+
+          <div
+            onClick={() => {
+              const slide = CAMPUS_GALLERY_SLIDES.find((s) => s.id === 'community_board') || CAMPUS_GALLERY_SLIDES[9];
+              setFullZoomSlide(slide);
+              setZoomScale(1);
+            }}
+            className="rounded-2xl overflow-hidden border border-slate-200 bg-white shadow-xs group cursor-pointer relative"
+          >
+            <CampusScreenSimulator slideId="community_board" />
+            <div className="absolute inset-0 bg-slate-900/10 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none backdrop-blur-[1px]">
+              <span className="px-4 py-2 rounded-xl bg-white text-slate-900 text-xs font-bold shadow-md border border-slate-200 flex items-center gap-2">
+                <ZoomIn className="w-4 h-4 text-[#047857]" /> Click to Inspect Full-Resolution Screen
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-purple-50 text-purple-800 flex items-center justify-center font-bold">1</div>
+              <h4 className="text-sm font-bold text-slate-900">Verified Campus Notices &amp; Circulars</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Broadcast official circulars, PTA meeting notices, and holiday schedules directly to student &amp; parent portals.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-purple-50 text-purple-800 flex items-center justify-center font-bold">2</div>
+              <h4 className="text-sm font-bold text-slate-900">Photo Lost &amp; Found Registry</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Upload photos of found items (calculators, uniforms, keys) with claim verification before handing over.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-purple-50 text-purple-800 flex items-center justify-center font-bold">3</div>
+              <h4 className="text-sm font-bold text-slate-900">Student Voice &amp; Suggestion Box</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Safe channel for students to submit ideas, feedback, and concern reports reviewed directly by school leadership.
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2.5 shadow-2xs">
+              <div className="w-8 h-8 rounded-lg bg-purple-50 text-purple-800 flex items-center justify-center font-bold">4</div>
+              <h4 className="text-sm font-bold text-slate-900">Inter-House Sports &amp; Clubs</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Track inter-house points, debate tournaments, football fixtures, and campus club memberships seamlessly.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* About & Capabilities (Numbered 01-04 Editorial Grid) */}
       <section id="about" className="max-w-7xl mx-auto px-6 lg:px-8 py-16">
         <div className="max-w-2xl mb-12">
@@ -1887,7 +2935,7 @@ export function PublicLanding({
 
       <footer className="border-t border-slate-200 bg-white py-8">
         <div className="max-w-7xl mx-auto px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
-          <span>Sirbus Campus OS · Ghana Multi-School Management System</span>
+          <span>Sirbus Campus OS · Dedicated School Management &amp; Campus System</span>
           <div className="flex flex-wrap items-center gap-4">
             <span>Creche · Daycare · Nursery · KG 1–2 · Basic 1–6 · JHS 1–3</span>
             <button
@@ -2125,6 +3173,127 @@ export function PublicLanding({
               >
                 Accept All &amp; Continue
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* FULLSCREEN HIGH-RESOLUTION SCREENSHOT ZOOM MODAL */}
+      {fullZoomSlide && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-md flex flex-col p-2 sm:p-6 overflow-hidden animate-in fade-in duration-200">
+          <div className="flex-1 flex flex-col bg-[#faf8f3] border border-slate-300 rounded-2xl shadow-2xl overflow-hidden max-w-6xl w-full mx-auto">
+            {/* Modal Header */}
+            <div className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3 text-slate-900">
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-bold font-mono text-[#047857] bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md">
+                  MODULE {fullZoomSlide.categoryNumber}
+                </span>
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900 leading-tight">
+                    {fullZoomSlide.title}
+                  </h3>
+                  <p className="text-xs text-slate-500 hidden sm:block">
+                    {fullZoomSlide.categoryTitle} · Sirbus Northbridge Academy (Ghana School System)
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {/* Zoom In/Out Controls */}
+                <div className="flex items-center border border-slate-200 bg-slate-50 rounded-lg p-0.5 shadow-2xs">
+                  <button
+                    type="button"
+                    onClick={() => setZoomScale((z) => Math.max(0.75, +(z - 0.25).toFixed(2)))}
+                    className="px-2 py-1 text-xs text-slate-600 hover:text-slate-900 hover:bg-white rounded font-bold"
+                    title="Zoom Out"
+                  >
+                    -
+                  </button>
+                  <span className="text-[11px] font-mono px-2 text-slate-700 font-semibold">{Math.round(zoomScale * 100)}%</span>
+                  <button
+                    type="button"
+                    onClick={() => setZoomScale((z) => Math.min(2.0, +(z + 0.25).toFixed(2)))}
+                    className="px-2 py-1 text-xs text-slate-600 hover:text-slate-900 hover:bg-white rounded font-bold"
+                    title="Zoom In"
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setZoomScale(1)}
+                    className="px-2 py-1 text-[11px] text-slate-600 hover:text-slate-900 hover:bg-white rounded font-medium ml-1 border-l border-slate-200"
+                    title="Reset Zoom"
+                  >
+                    Reset
+                  </button>
+                </div>
+
+                {/* Prev / Next within modal */}
+                <div className="flex items-center border border-slate-200 bg-white rounded-lg overflow-hidden shadow-2xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const currentIdx = CAMPUS_GALLERY_SLIDES.findIndex((s) => s.id === fullZoomSlide.id);
+                      const prevIdx = (currentIdx - 1 + CAMPUS_GALLERY_SLIDES.length) % CAMPUS_GALLERY_SLIDES.length;
+                      setFullZoomSlide(CAMPUS_GALLERY_SLIDES[prevIdx]);
+                      setGallerySlideIdx(prevIdx);
+                      setGalleryProgress(0);
+                    }}
+                    className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-50"
+                    title="Previous Module"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="w-px h-4 bg-slate-200" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const currentIdx = CAMPUS_GALLERY_SLIDES.findIndex((s) => s.id === fullZoomSlide.id);
+                      const nextIdx = (currentIdx + 1) % CAMPUS_GALLERY_SLIDES.length;
+                      setFullZoomSlide(CAMPUS_GALLERY_SLIDES[nextIdx]);
+                      setGallerySlideIdx(nextIdx);
+                      setGalleryProgress(0);
+                    }}
+                    className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-50"
+                    title="Next Module"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Close Button */}
+                <button
+                  type="button"
+                  onClick={() => setFullZoomSlide(null)}
+                  className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors ml-1"
+                  title="Close Lightbox (Esc)"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Modal Screen Viewport */}
+            <div className="flex-1 overflow-auto p-4 sm:p-6 flex items-start justify-center bg-[#faf8f3]">
+              <div
+                className="w-full max-w-4xl transition-transform duration-200 ease-out origin-top"
+                style={{ transform: `scale(${zoomScale})` }}
+              >
+                <CampusScreenSimulator slideId={fullZoomSlide.id} zoomMode={true} />
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-slate-900">{fullZoomSlide.badge}</span>
+                <span>·</span>
+                <span>{fullZoomSlide.highlightStat.label}: <strong className="text-[#047857]">{fullZoomSlide.highlightStat.value}</strong></span>
+              </div>
+              <div className="flex items-center gap-1.5 text-slate-500 font-mono text-[11px]">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#047857]" />
+                <span>100% Dedicated Private School Software · Zero External Sharing</span>
+              </div>
             </div>
           </div>
         </div>

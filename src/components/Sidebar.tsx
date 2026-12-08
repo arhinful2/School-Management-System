@@ -14,6 +14,7 @@ import {
   Bus,
   CalendarCheck,
   CalendarClock,
+  CalendarDays,
   ClipboardCheck,
   ClipboardList,
   Contact2,
@@ -115,7 +116,10 @@ export type NavSection =
   | 'clubs'
   | 'graduation_certs'
   | 'parents_dir'
-  | 'departments';
+  | 'departments'
+  | 'academic_calendar'
+  | 'community_board'
+  | 'licensing_sync';
 
 interface SidebarProps {
   active: NavSection;
@@ -253,6 +257,7 @@ const ALL_NAV_GROUPS: NavGroup[] = [
         icon: Link2,
       },
       { id: 'timetable', label: 'Timetable', moduleKey: 'timetable', icon: CalendarClock },
+      { id: 'academic_calendar', label: 'Academic & Holidays Calendar', icon: CalendarDays },
       { id: 'homework', label: 'Homework', moduleKey: 'homework_assignments', icon: ClipboardCheck },
       { id: 'departments', label: 'Departments & Faculties', moduleKey: 'class_department', staffOnly: true, icon: Building },
     ],
@@ -303,6 +308,7 @@ const ALL_NAV_GROUPS: NavGroup[] = [
     group: 'COMMUNICATION & DOCS',
     items: [
       { id: 'announcements', label: 'Notices', moduleKey: 'communication_announcements', icon: Megaphone },
+      { id: 'community_board', label: 'Community & Lost/Found', icon: MessageSquare },
       { id: 'notifications_log', label: 'SMS & Email Log', moduleKey: 'sms_email_notifications', staffOnly: true, icon: MessageSquareText },
       { id: 'documents', label: 'Documents', moduleKey: 'document_management', icon: FolderLock },
     ],
@@ -319,6 +325,7 @@ const ALL_NAV_GROUPS: NavGroup[] = [
         icon: CreditCard,
       },
       { id: 'governance', label: 'Admin Settings & RBAC', moduleKey: 'school_settings', icon: ShieldCheck },
+      { id: 'licensing_sync', label: 'Licensing, Sync & Apps', moduleKey: 'school_settings', staffOnly: true, icon: Layers },
       { id: 'settings', label: 'School Settings', moduleKey: 'school_settings', icon: Settings },
       { id: 'user_profile', label: 'My Profile & Password', icon: UserCheck },
     ],

@@ -1377,10 +1377,10 @@ const ALL_MODULE_EXPLORES: ModuleExploreItem[] = [
     name: 'Security Audit & RLS Logs',
     category: 'System',
     icon: 'FolderLock',
-    description: 'PostgreSQL Row-Level Security (RLS) tenant isolation verification, session logs, and security audit trail.',
+    description: 'Dedicated institutional database encryption, verified private school records, session logs, and security audit trail.',
     kpis: [
-      { label: 'Postgres RLS', value: 'Enforced', change: 'Active', positive: true },
-      { label: 'Multi-Tenant Isolation', value: 'Active', change: 'school_id scoped', positive: true },
+      { label: 'Database Security', value: 'Enforced', change: 'Active', positive: true },
+      { label: 'School Data Ownership', value: '100% Private', change: 'Dedicated to School', positive: true },
       { label: 'Unauthorized Blocks', value: 0, change: 'Zero Breaches', positive: true },
       { label: 'Audit Events', value: '14,820', change: 'Logged', positive: true },
     ],

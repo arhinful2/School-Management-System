@@ -1,8 +1,32 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { BookOpen, Pencil, Plus, Trash2, UserMinus, UserPlus, Users } from 'lucide-react';
+import { BookOpen, Download, FileSpreadsheet, Pencil, Plus, Trash2, Upload, UserMinus, UserPlus, Users } from 'lucide-react';
 import { api } from '../api';
 import type { Course, Student, Teacher } from '../types';
 import { Modal } from './Modal';
+import { downloadCsv } from '../utils/format';
+
+const sampleCoursesCsv = `course_code,title,grade_level,department,teacher_name,room,schedule,capacity
+MTH-B4,Mathematics,Basic 4,STEM,Kwabena Asare,Room 4A,Mon/Wed 08:30,40
+ENG-B4,English Language,Basic 4,Languages,Grace Amponsah,Room 4A,Tue/Thu 10:00,40
+SCI-B5,Integrated Science,Basic 5,STEM,,Science Lab,Mon/Fri 11:30,35`;
+
+function parseCsvText(raw: string): Array<Record<string, string>> {
+  const cleaned = raw.replace(/^\uFEFF/, '').trim();
+  if (!cleaned) return [];
+  const lines = cleaned.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length < 2) return [];
+  const headers = lines[0].split(',').map((h) => h.trim());
+  const rows: Array<Record<string, string>> = [];
+  for (let i = 1; i < lines.length; i++) {
+    const cells = lines[i].split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
+    const obj: Record<string, string> = {};
+    headers.forEach((h, idx) => {
+      obj[h] = cells[idx] || '';
+    });
+    rows.push(obj);
+  }
+  return rows;
+}
 
 const emptyCourseForm = {
   course_code: '',
@@ -174,28 +198,77 @@ export function CoursesView({
     await loadData();
   }
 
+  const [csvUploadOpen, setCsvUploadOpen] = useState(false);
+  const [csvText, setCsvText] = useState(sampleCoursesCsv);
+  const [importingCsv, setImportingCsv] = useState(false);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+
+  async function handleBulkImportCsv(e: React.FormEvent) {
+    e.preventDefault();
+    setImportingCsv(true);
+    setImportNotice(null);
+    try {
+      const rows = parseCsvText(csvText);
+      if (rows.length === 0) {
+        throw new Error('No valid rows found in CSV text.');
+      }
+      const res = await api.importCleanData({
+        category: 'courses',
+        rows,
+      });
+      setImportNotice(res.summary);
+      await loadData();
+      setCsvUploadOpen(false);
+    } catch (err: unknown) {
+      setImportNotice(err instanceof Error ? err.message : 'Failed to import CSV');
+    } finally {
+      setImportingCsv(false);
+    }
+  }
+
   const enrolledIds = new Set(enrolledStudents.map((s) => s.id));
   const availableStudents = allStudents.filter((s) => !enrolledIds.has(s.id));
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <p className="text-sm text-slate-600">
           {readOnly
             ? 'Assigned curriculum subjects, classroom schedules, and teachers.'
             : 'Manage curriculum subjects, room allocations, instructor assignments, and class rosters.'}
         </p>
         {!readOnly && canCreate && (
-          <button
-            type="button"
-            onClick={openCreate}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Add Subject</span>
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                setCsvText(sampleCoursesCsv);
+                setImportNotice(null);
+                setCsvUploadOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#047857] bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Upload className="w-4 h-4" />
+              <span>Bulk Upload CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={openCreate}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Subject</span>
+            </button>
+          </div>
         )}
       </div>
+
+      {importNotice && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs px-4 py-3 rounded-lg flex items-center justify-between">
+          <span>{importNotice}</span>
+          <button type="button" onClick={() => setImportNotice(null)} className="font-semibold underline">Dismiss</button>
+        </div>
+      )}
 
       {error && (
         <div className="bg-red-50 border border-red-200 text-red-800 text-sm px-4 py-3 rounded-lg">
@@ -477,6 +550,72 @@ export function CoursesView({
             )}
           </div>
         </div>
+      </Modal>
+
+      {/* CSV Bulk Upload Modal */}
+      <Modal
+        open={csvUploadOpen}
+        onClose={() => setCsvUploadOpen(false)}
+        title="Bulk Upload Subjects & Class Mappings (CSV)"
+        subtitle="Paste or upload structured CSV data to create subjects and assign teachers in bulk"
+      >
+        <form onSubmit={handleBulkImportCsv} className="space-y-4">
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">Required CSV Columns</span>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadCsv(
+                    'subjects_template.csv',
+                    ['course_code', 'title', 'grade_level', 'department', 'teacher_name', 'room', 'schedule', 'capacity'],
+                    [
+                      ['MTH-B4', 'Mathematics', 'Basic 4', 'STEM', 'Kwabena Asare', 'Room 4A', 'Mon/Wed 08:30', 40],
+                      ['ENG-B4', 'English Language', 'Basic 4', 'Languages', 'Grace Amponsah', 'Room 4A', 'Tue/Thu 10:00', 40],
+                      ['SCI-B5', 'Integrated Science', 'Basic 5', 'STEM', '', 'Science Lab', 'Mon/Fri 11:30', 35],
+                    ]
+                  )
+                }
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#047857] hover:underline"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download Sample CSV Template</span>
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-600 font-mono">
+              course_code, title, grade_level, department, teacher_name, room, schedule, capacity
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">CSV Data (Comma-Separated)</label>
+            <textarea
+              required
+              rows={8}
+              value={csvText}
+              onChange={(e) => setCsvText(e.target.value)}
+              className="w-full p-3 font-mono text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#047857]"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
+            <button
+              type="button"
+              onClick={() => setCsvUploadOpen(false)}
+              className="px-4 py-2 text-xs text-slate-700 hover:bg-slate-100 rounded-lg"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={importingCsv}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg disabled:opacity-50"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>{importingCsv ? 'Processing...' : 'Import & Map Subjects'}</span>
+            </button>
+          </div>
+        </form>
       </Modal>
     </div>
   );

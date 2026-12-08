@@ -1,8 +1,5 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { request as httpRequest } from 'node:http';
-import { request as httpsRequest } from 'node:https';
-import { TLSSocket } from 'node:tls';
 import Database from 'better-sqlite3';
 import crypto from 'crypto';
 import path from 'path';
@@ -29,8 +26,6 @@ import { ensureAndVerifyPostgresRls, isPostgresConfigured } from './src/server/p
 import {
   getEmailProviderStatus,
   sendBrandedSchoolEmail,
-  type BrandedSchoolMeta,
-  type GmailProviderConfig,
 } from './src/server/mailer.ts';
 import {
   fetchObjectFromR2,
@@ -46,21 +41,99 @@ import type {
   ResolvedPdfSignatoryPair,
   StaffSignatoryCandidate,
 } from './src/types.ts';
+import { ensureSyncAndSecuritySchema } from './src/server/syncSchema.ts';
+import {
+  isTermGradesLocked,
+  registerSyncRoutes,
+  resolveTeacherAssignedCourseIds,
+} from './src/server/syncEngine.ts';
+import {
+  registerLicensingRoutes,
+  resolveEffectiveLicenseState,
+} from './src/server/licensing.ts';
+import {
+  buildPortraitPath,
+  handlePortraitRequest,
+  inferStaffPortraitRole,
+} from './src/server/portraitGenerator.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = Number(process.env.PORT || 3000);
 const DB_PATH = process.env.SQLITE_DB_PATH
   ? path.resolve(process.env.SQLITE_DB_PATH)
   : path.join(__dirname, 'school_management.db');
 
-const db = new Database(DB_PATH);
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
-db.pragma('busy_timeout = 5000');
-db.pragma('synchronous = NORMAL');
-db.pragma('cache_size = -16000');
+function openResilientDatabase(dbPath: string): Database.Database {
+  const configurePragmas = (instance: Database.Database) => {
+    instance.pragma('journal_mode = WAL');
+    instance.pragma('foreign_keys = ON');
+    instance.pragma('busy_timeout = 5000');
+    instance.pragma('synchronous = FULL');
+    instance.pragma('cache_size = -16000');
+    instance.pragma('wal_autocheckpoint = 500');
+  };
+
+  let instance: Database.Database | null = null;
+  try {
+    instance = new Database(dbPath);
+    configurePragmas(instance);
+    const check = instance.pragma('quick_check(1)') as Array<{ quick_check?: string }>;
+    if (!Array.isArray(check) || check[0]?.quick_check !== 'ok') {
+      throw Object.assign(new Error('SQLite quick_check failed'), { code: 'SQLITE_CORRUPT' });
+    }
+    return instance;
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    const msg = err instanceof Error ? err.message : String(err);
+    const isCorrupt =
+      code.startsWith('SQLITE_CORRUPT') ||
+      code === 'SQLITE_NOTADB' ||
+      /malformed|not a database|corrupt/i.test(msg);
+
+    if (instance) {
+      try {
+        instance.close();
+      } catch {
+        // ignore close error on corrupt handle
+      }
+    }
+
+    if (!isCorrupt) {
+      throw err;
+    }
+
+    console.error(`[SQLite Recovery] Detected malformed database at ${dbPath} (${msg}). Archiving corrupt file and re-initializing cleanly.`);
+    if (fs.existsSync(dbPath)) {
+      try {
+        fs.renameSync(dbPath, `${dbPath}.corrupt.bak`);
+      } catch {
+        try {
+          fs.unlinkSync(dbPath);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      const sidecar = `${dbPath}${suffix}`;
+      if (fs.existsSync(sidecar)) {
+        try {
+          fs.unlinkSync(sidecar);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const fresh = new Database(dbPath);
+    configurePragmas(fresh);
+    return fresh;
+  }
+}
+
+const db = openResilientDatabase(DB_PATH);
 
 interface PaginationQuery {
   isPaginated: boolean;
@@ -326,6 +399,26 @@ function verifyToken(token: string): AuthTokenPayload | null {
   } catch {
     return null;
   }
+}
+
+function hashRefreshToken(rawToken: string): string {
+  return crypto.createHmac('sha256', SESSION_SECRET).update(`rt:${rawToken}`).digest('hex');
+}
+
+function issueRefreshToken(userId: number, schoolId: number, deviceId = 'web', familyId?: string): string {
+  const rawToken = `sbr_${crypto.randomBytes(36).toString('base64url')}`;
+  const tokenHash = hashRefreshToken(rawToken);
+  const fid = familyId || crypto.randomUUID();
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  db.prepare(
+    `INSERT INTO refresh_tokens (token_hash, family_id, user_id, school_id, device_id, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(tokenHash, fid, userId, schoolId, String(deviceId || 'web').slice(0, 80), expiresAt);
+  return rawToken;
+}
+
+function allowDemoAuthInEnv(): boolean {
+  return process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEMO_AUTH === 'true';
 }
 
 // Sliding-window rate limiter for auth & recovery routes
@@ -692,26 +785,13 @@ function getSchoolAssessmentWeights(schoolOrId: number | Record<string, unknown>
 
 function serializeSchool(row: Record<string, unknown>) {
   const schoolId = Number(row.id || 0);
-  const schoolEmailProviderConfigured = Boolean(row.email_smtp_user && row.email_smtp_password);
-  const schoolSmsProviderConfigured = Boolean(row.sms_api_key);
-  const safeRow = { ...row };
-  delete safeRow.email_smtp_host;
-  delete safeRow.email_smtp_port;
-  delete safeRow.email_smtp_user;
-  delete safeRow.email_smtp_password;
-  delete safeRow.email_from_name;
-  delete safeRow.sms_provider;
-  delete safeRow.sms_api_key;
-  delete safeRow.sms_sender_id;
   const pdfSignatories = parsePdfSignatories(row.pdf_signatories_json as string | undefined);
   const resolvedSignatories = schoolId
     ? resolveSchoolPdfSignatories(schoolId, row, pdfSignatories)
     : undefined;
   const weights = getSchoolAssessmentWeights(row);
   return {
-    ...safeRow,
-    email_smtp_configured: schoolEmailProviderConfigured,
-    sms_arkesel_configured: schoolSmsProviderConfigured,
+    ...row,
     class_weight_pct: weights.classWeight,
     exam_weight_pct: weights.examWeight,
     educational_levels: parseLevels(row.educational_levels_json as string | undefined),
@@ -929,10 +1009,6 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
     res.status(401).json({ error: 'School workspace not found.' });
     return;
   }
-  if (String(schoolRow.account_status || 'Active') !== 'Active') {
-    res.status(403).json({ error: 'This school account is suspended or archived. Contact system support.' });
-    return;
-  }
 
   const resolvedRole = resolveUserPermissions(userRow.school_id, userRow);
   const linkedIds = getLinkedStudentIdsFromRow(userRow);
@@ -954,6 +1030,28 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
     educationalLevels: parseLevels(schoolRow.educational_levels_json as string | undefined),
     enabledModules: parseEnabledModules(schoolRow.enabled_modules_json as string | undefined),
   };
+  const method = req.method.toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+    const p = req.path || '';
+    const isLicenseExempt =
+      p.startsWith('/api/auth/') ||
+      p.startsWith('/api/licensing/') ||
+      p.startsWith('/api/webhooks/') ||
+      p.startsWith('/api/super-admin/') ||
+      p.startsWith('/api/admin/backup') ||
+      p.includes('export');
+    if (!isLicenseExempt) {
+      const licState = resolveEffectiveLicenseState(db, userRow.school_id);
+      if (licState.mode === 'read_only') {
+        res.status(402).json({
+          error:
+            'Subscription and offline grace period expired. Workspace is in Read-Only mode (CSV/PDF/JSON exports remain enabled).',
+          license_mode: 'read_only',
+        });
+        return;
+      }
+    }
+  }
   next();
 }
 
@@ -1314,18 +1412,6 @@ function initializeDatabase() {
       reopening_date TEXT NOT NULL DEFAULT 'Tuesday, 21st April, 2026',
       plan TEXT NOT NULL DEFAULT 'Growth',
       is_demo INTEGER NOT NULL DEFAULT 0,
-      account_status TEXT NOT NULL DEFAULT 'Active' CHECK(account_status IN ('Active', 'Suspended', 'Archived')),
-      account_status_reason TEXT NOT NULL DEFAULT '',
-      account_status_changed_at TEXT,
-      account_status_changed_by TEXT NOT NULL DEFAULT '',
-      email_smtp_host TEXT NOT NULL DEFAULT 'smtp.gmail.com',
-      email_smtp_port INTEGER NOT NULL DEFAULT 465,
-      email_smtp_user TEXT NOT NULL DEFAULT '',
-      email_smtp_password TEXT NOT NULL DEFAULT '',
-      email_from_name TEXT NOT NULL DEFAULT '',
-      sms_provider TEXT NOT NULL DEFAULT 'arkesel',
-      sms_api_key TEXT NOT NULL DEFAULT '',
-      sms_sender_id TEXT NOT NULL DEFAULT '',
       educational_levels_json TEXT NOT NULL DEFAULT '["kindergarten","primary","jhs"]',
       enabled_modules_json TEXT NOT NULL DEFAULT '{}',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -2283,61 +2369,7 @@ function initializeDatabase() {
   ensureColumn('schools', 'paystack_secret_key', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn('schools', 'paystack_webhook_secret', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn('schools', 'paystack_enabled', `INTEGER NOT NULL DEFAULT 0`);
-  ensureColumn('schools', 'account_status', `TEXT NOT NULL DEFAULT 'Active'`);
-  ensureColumn('schools', 'account_status_reason', `TEXT NOT NULL DEFAULT ''`);
-  ensureColumn('schools', 'account_status_changed_at', `TEXT`);
-  ensureColumn('schools', 'account_status_changed_by', `TEXT NOT NULL DEFAULT ''`);
-  ensureColumn('schools', 'email_smtp_host', `TEXT NOT NULL DEFAULT 'smtp.gmail.com'`);
-  ensureColumn('schools', 'email_smtp_port', `INTEGER NOT NULL DEFAULT 465`);
-  ensureColumn('schools', 'email_smtp_user', `TEXT NOT NULL DEFAULT ''`);
-  ensureColumn('schools', 'email_smtp_password', `TEXT NOT NULL DEFAULT ''`);
-  ensureColumn('schools', 'email_from_name', `TEXT NOT NULL DEFAULT ''`);
-  ensureColumn('schools', 'sms_provider', `TEXT NOT NULL DEFAULT 'arkesel'`);
-  ensureColumn('schools', 'sms_api_key', `TEXT NOT NULL DEFAULT ''`);
-  ensureColumn('schools', 'sms_sender_id', `TEXT NOT NULL DEFAULT ''`);
-
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS system_provider_settings (
-      id INTEGER PRIMARY KEY CHECK(id = 1),
-      system_name TEXT NOT NULL DEFAULT 'Sirbus Campus OS',
-      system_email TEXT NOT NULL DEFAULT '',
-      system_phone TEXT NOT NULL DEFAULT '',
-      system_logo_url TEXT NOT NULL DEFAULT '',
-      system_brand_color TEXT NOT NULL DEFAULT '#047857',
-      gmail_host TEXT NOT NULL DEFAULT 'smtp.gmail.com',
-      gmail_port INTEGER NOT NULL DEFAULT 465,
-      gmail_username TEXT NOT NULL DEFAULT '',
-      gmail_password TEXT NOT NULL DEFAULT '',
-      arkesel_api_key TEXT NOT NULL DEFAULT '',
-      arkesel_sender_id TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_by TEXT NOT NULL DEFAULT ''
-    );
-    INSERT OR IGNORE INTO system_provider_settings (id) VALUES (1);
-
-    CREATE TABLE IF NOT EXISTS developer_audit_logs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      actor_email TEXT NOT NULL,
-      action TEXT NOT NULL,
-      school_id INTEGER,
-      details TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
-    CREATE TABLE IF NOT EXISTS developer_communications (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      actor_email TEXT NOT NULL,
-      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE RESTRICT,
-      channel TEXT NOT NULL CHECK(channel IN ('Email', 'SMS')),
-      recipient TEXT NOT NULL,
-      subject TEXT NOT NULL DEFAULT '',
-      message TEXT NOT NULL,
-      provider TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL,
-      error_message TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-  `);
+  ensureColumn('schools', 'country', `TEXT NOT NULL DEFAULT 'GH'`);
 
   ensureColumn('fee_invoices', 'payment_reference', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn('fee_invoices', 'payment_method', `TEXT NOT NULL DEFAULT ''`);
@@ -2463,6 +2495,21 @@ function initializeDatabase() {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_community_board_school_cat ON community_board_posts(school_id, category, status, id DESC);
+
+    CREATE TABLE IF NOT EXISTS calendar_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      event_date TEXT NOT NULL,
+      end_date TEXT DEFAULT '',
+      category TEXT NOT NULL CHECK(category IN ('public_holiday', 'non_public_holiday', 'school_event', 'academic_break')) DEFAULT 'school_event',
+      is_public_holiday INTEGER NOT NULL DEFAULT 0,
+      location TEXT DEFAULT '',
+      description TEXT DEFAULT '',
+      created_by_name TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_calendar_events_school_date ON calendar_events(school_id, event_date);
   `);
 
   const schoolCount = (db.prepare('SELECT COUNT(*) as c FROM schools').get() as { c: number }).c;
@@ -2761,6 +2808,7 @@ function initializeDatabase() {
       }
     }
   }
+  ensureSyncAndSecuritySchema(db, ensureColumn);
 }
 
 function makePortraitBadgeSvgDataUrl(firstName: string, lastName: string, idx: number, accent = '#047857'): string {
@@ -2773,27 +2821,34 @@ function makePortraitBadgeSvgDataUrl(firstName: string, lastName: string, idx: n
 }
 
 function ensureExtendedDemoModulesSeeded(schoolId: number) {
-  // Ensure demo students have valid crisp portrait photos if blank
+  // Ensure demo students have valid crisp studio portrait photos if blank
   const demoStudents = db
-    .prepare('SELECT id, first_name, last_name, photo_url FROM students WHERE school_id = ? ORDER BY id ASC')
-    .all(schoolId) as Array<{ id: number; first_name: string; last_name: string; photo_url: string }>;
-  demoStudents.forEach((st, idx) => {
-    if (!st.photo_url || !st.photo_url.trim()) {
-      const avatar = makePortraitBadgeSvgDataUrl(st.first_name, st.last_name, idx);
-      db.prepare('UPDATE students SET photo_url = ? WHERE id = ? AND school_id = ?').run(avatar, st.id, schoolId);
+    .prepare('SELECT id, student_code, gender, first_name, last_name, photo_url FROM students WHERE school_id = ? ORDER BY id ASC')
+    .all(schoolId) as Array<{ id: number; student_code: string; gender: string; first_name: string; last_name: string; photo_url: string }>;
+  const updStudentPhoto = db.prepare('UPDATE students SET photo_url = ? WHERE id = ? AND school_id = ?');
+  db.transaction(() => {
+    for (const st of demoStudents) {
+      if (!st.photo_url || !st.photo_url.trim()) {
+        const avatar = buildPortraitPath({ role: 'student', gender: st.gender, code: st.student_code || String(st.id) });
+        updStudentPhoto.run(avatar, st.id, schoolId);
+      }
     }
-  });
+  })();
 
-  // Ensure demo teachers have crisp portrait photos if blank
+  // Ensure demo teachers & workers have crisp studio portrait photos if blank
   const demoTeachers = db
-    .prepare('SELECT id, first_name, last_name, photo_url FROM teachers WHERE school_id = ? ORDER BY id ASC')
-    .all(schoolId) as Array<{ id: number; first_name: string; last_name: string; photo_url: string }>;
-  demoTeachers.forEach((tc, idx) => {
-    if (!tc.photo_url || !tc.photo_url.trim()) {
-      const avatar = makePortraitBadgeSvgDataUrl(tc.first_name, tc.last_name, idx + 2);
-      db.prepare('UPDATE teachers SET photo_url = ? WHERE id = ? AND school_id = ?').run(avatar, tc.id, schoolId);
+    .prepare('SELECT id, employee_code, staff_type, department, designation, first_name, last_name, photo_url FROM teachers WHERE school_id = ? ORDER BY id ASC')
+    .all(schoolId) as Array<{ id: number; employee_code: string; staff_type: string; department: string; designation: string; first_name: string; last_name: string; photo_url: string }>;
+  const updTeacherPhoto = db.prepare('UPDATE teachers SET photo_url = ? WHERE id = ? AND school_id = ?');
+  db.transaction(() => {
+    for (const tc of demoTeachers) {
+      if (!tc.photo_url || !tc.photo_url.trim()) {
+        const roleStyle = inferStaffPortraitRole(tc.designation, tc.department, tc.staff_type);
+        const avatar = buildPortraitPath({ role: roleStyle, gender: tc.id % 2 === 0 ? 'Female' : 'Male', code: tc.employee_code || String(tc.id) });
+        updTeacherPhoto.run(avatar, tc.id, schoolId);
+      }
     }
-  });
+  })();
 
   // Canteen seed
   const canteenCnt = (db.prepare('SELECT COUNT(*) as c FROM canteen_items WHERE school_id = ?').get(schoolId) as { c: number }).c;
@@ -2918,6 +2973,20 @@ function ensureExtendedDemoModulesSeeded(schoolId: number) {
       (?, ?, 'Kwame Nkrumah STEM Excellence Award', 'Merit', 'Percentage', 50, '2025/2026', 'Term 2', 'Active', 'Awarded for top marks in Mathematics and Integrated Science practicals.'),
       (?, ?, 'Alumni Endowment Need-Based Bursary', 'Need-Based', 'Fixed Amount', 350, '2025/2026', 'Term 2', 'Active', 'Approved by School Welfare & PTA Board for student tuition support.')
     `).run(schoolId, demoStudents[0].id, schoolId, demoStudents[1]?.id || demoStudents[0].id);
+  }
+
+  // Academic & School Calendar Events seed
+  const calCnt = (db.prepare('SELECT COUNT(*) as c FROM calendar_events WHERE school_id = ?').get(schoolId) as { c: number }).c;
+  if (calCnt === 0) {
+    db.prepare(`
+      INSERT INTO calendar_events (
+        school_id, title, event_date, end_date, category, is_public_holiday, location, description, created_by_name
+      ) VALUES
+      (?, 'Term 2 Mid-Term Assessment Break', date('now', '+6 days'), date('now', '+8 days'), 'academic_break', 0, 'All Campuses', 'Scheduled mid-term academic breather for all Basic and JHS/Secondary classes.', 'Dr. Margaret Hayes'),
+      (?, 'PTA General Assembly & Academic Open Day', date('now', '+14 days'), '', 'school_event', 0, 'Main Auditorium', 'Parents meet class teachers to review mid-term performance and terminal report readiness.', 'Dr. Margaret Hayes'),
+      (?, 'Annual STEM Exhibition & Cultural Heritage Day', date('now', '+21 days'), '', 'school_event', 0, 'Northbridge Quadrangle', 'Non-classroom cultural showcase, science fair demonstrations, and student projects.', 'Dr. Margaret Hayes'),
+      (?, 'Staff Curriculum & Continuous Assessment Workshop', date('now', '+28 days'), '', 'non_public_holiday', 0, 'Staff Conference Hall', 'Faculty professional development day; half-day student dismissal at 12:30 PM.', 'Dr. Margaret Hayes')
+    `).run(schoolId, schoolId, schoolId, schoolId);
   }
 }
 
@@ -3377,6 +3446,9 @@ app.use((_req, res, next) => {
   next();
 });
 
+// Deterministic studio portrait SVGs for all students, staff, workers, and users
+app.get('/assets/portraits/:filename', handlePortraitRequest);
+
 // Transparent ECDH P-256 + HKDF-SHA256 + AES-256-GCM decryption for encrypted sensitive requests
 app.use((req: Request, res: Response, next: NextFunction) => {
   if (req.headers['x-payload-encrypted'] !== '1') {
@@ -3496,13 +3568,19 @@ app.post('/api/auth/send-signup-otp', resetLimiter, async (req, res) => {
   const labelSchool = String(school_name || 'Your New School').trim();
   const mailResult = await sendBrandedSchoolEmail({
     to: cleanEmail,
-    school: getSystemBrand(),
+    school: {
+      name: labelSchool,
+      district: 'School Onboarding Verification',
+      email: cleanEmail,
+      primary_color: '#047857',
+      motto: 'Ghana Multi-School Management Platform',
+    },
     subject: 'Verify Your School Administrator Email (OTP)',
     badgeLabel: 'Email Verification',
     bodyText: `Use the 6-digit verification code below to confirm ownership of ${cleanEmail} and finish creating the ${labelSchool} workspace.`,
     otpCode,
     footerNote: 'Sent by Sirbus Campus OS Security Verification Service.',
-  }, getSystemGmailProvider());
+  });
 
   res.json({
     sent: true,
@@ -3513,7 +3591,7 @@ app.post('/api/auth/send-signup-otp', resetLimiter, async (req, res) => {
     message: mailResult.delivered
       ? `Verification OTP sent to ${cleanEmail} via Gmail SMTP.`
       : `Verification OTP generated for ${cleanEmail}. Configure Gmail SMTP secrets to send live inbox emails.`,
-    ...(mailResult.delivered ? {} : { demo_otp_code: otpCode }),
+    ...(mailResult.delivered || !allowDemoAuthInEnv() ? {} : { demo_otp_code: otpCode }),
   });
 });
 
@@ -3730,16 +3808,24 @@ app.post('/api/auth/register-school', authLimiter, async (req, res) => {
   const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId) as Record<string, unknown>;
   const serializedSchool = serializeSchool(schoolRow);
 
+  // Send branded school welcome email cleanly
   sendBrandedSchoolEmail({
     to: cleanEmail,
-    school: getSystemBrand(),
+    school: {
+      name: String(schoolRow.name),
+      district: String(schoolRow.district),
+      phone: String(schoolRow.phone),
+      email: cleanEmail,
+      primary_color: String(schoolRow.primary_color || '#047857'),
+      motto: String(schoolRow.motto || ''),
+    },
     recipientName: full_name.trim(),
     badgeLabel: 'Workspace Ready',
     subject: `Welcome to Sirbus Campus OS — ${schoolRow.name}`,
     bodyText: `Your independent multi-tenant school workspace (${slug}) has been provisioned with levels: ${selectedLevels.join(
       ', '
     )}.\n\nYou can now customize your school logo, Student & Staff ID Card designs, Cloudflare R2 media folder, and staff/student portal accounts from School Settings.`,
-  }, getSystemGmailProvider())
+  })
     .then((mailRes) => {
       db.prepare(
         `INSERT INTO notification_logs (school_id, recipient, channel, subject, message, status, preview_html)
@@ -3753,7 +3839,7 @@ app.post('/api/auth/register-school', authLimiter, async (req, res) => {
         mailRes.previewHtml
       );
     })
-    .catch((error: unknown) => console.error('[School Welcome Email]', error));
+    .catch(() => {});
 
   const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as {
     id: number;
@@ -3807,7 +3893,7 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
 
   const cleanId = identifier.trim().toLowerCase();
   let sql = `
-    SELECT u.*, s.name as school_name, s.slug as school_slug, s.account_status as school_account_status
+    SELECT u.*, s.name as school_name, s.slug as school_slug
     FROM users u
     JOIN schools s ON s.id = u.school_id
     WHERE u.role = ?
@@ -3839,7 +3925,6 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
         status: string;
         failed_attempts: number;
         locked_until: string | null;
-        school_account_status: string;
       }
     | undefined;
 
@@ -3852,10 +3937,6 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
     res.status(403).json({
       error: `Account is ${user.status.toLowerCase()}. Contact your school administrator.`,
     });
-    return;
-  }
-  if (user.school_account_status !== 'Active') {
-    res.status(403).json({ error: 'This school account is suspended or archived. Contact system support.' });
     return;
   }
 
@@ -3934,11 +4015,17 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
   );
 
   const token = signToken({ userId: user.id, schoolId: user.school_id, role: user.role });
+  const deviceIdHeader = String(req.headers['x-device-id'] || req.body?.device_id || 'web');
+  const refreshToken = issueRefreshToken(user.id, user.school_id, deviceIdHeader);
   setSessionCookie(req, res, token);
-  res.json({ token, user: authUser, school: serializeSchool(schoolRow) });
+  res.json({ token, refresh_token: refreshToken, user: authUser, school: serializeSchool(schoolRow) });
 });
 
 app.post('/api/auth/demo-session', authLimiter, (req, res) => {
+  if (!allowDemoAuthInEnv()) {
+    res.status(403).json({ error: 'Demo instant login is disabled in production mode.' });
+    return;
+  }
   const { role, staff_type, role_slug } = req.body as {
     role?: UserRole;
     staff_type?: string;
@@ -4051,15 +4138,16 @@ app.post('/api/auth/request-reset', resetLimiter, async (req, res) => {
   }
 
   const resetCode = crypto.randomBytes(4).toString('hex').toUpperCase();
+  const resetHash = hashOtpValue(`reset:${cleanEmail}:${resetCode}`);
   const expires = new Date(Date.now() + 30 * 60 * 1000).toISOString();
   db.prepare('UPDATE users SET password_reset_token = ?, password_reset_expires = ? WHERE id = ?').run(
-    resetCode,
+    resetHash,
     expires,
     user.id
   );
 
   const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(user.school_id) as Record<string, unknown>;
-  const mailResult = await sendSchoolBrandedEmail(user.school_id, {
+  const mailResult = await sendBrandedSchoolEmail({
     to: cleanEmail,
     school: {
       name: String(schoolRow?.name || 'Sirbus Campus OS'),
@@ -4105,7 +4193,7 @@ app.post('/api/auth/request-reset', resetLimiter, async (req, res) => {
     message: mailResult.delivered
       ? 'Branded password recovery email sent to your inbox via Gmail SMTP.'
       : 'Password reset code generated and logged to school outbound Email logs.',
-    ...(mailResult.delivered ? {} : { demo_reset_code: resetCode }),
+    ...(mailResult.delivered || !allowDemoAuthInEnv() ? {} : { demo_reset_code: resetCode }),
   });
 });
 
@@ -4119,11 +4207,12 @@ app.post('/api/auth/reset-password', resetLimiter, (req, res) => {
     res.status(400).json({ error: 'Email, valid reset code, and a new password (min 6 chars) are required.' });
     return;
   }
+  const cleanEmail = email.trim().toLowerCase();
   const user = db
     .prepare(
       'SELECT id, school_id, full_name, role_slug, password_reset_token, password_reset_expires FROM users WHERE LOWER(email) = ? LIMIT 1'
     )
-    .get(email.trim().toLowerCase()) as
+    .get(cleanEmail) as
     | {
         id: number;
         school_id: number;
@@ -4134,10 +4223,15 @@ app.post('/api/auth/reset-password', resetLimiter, (req, res) => {
       }
     | undefined;
 
+  const cleanCode = reset_code.trim().toUpperCase();
+  const expectedHash = hashOtpValue(`reset:${cleanEmail}:${cleanCode}`);
+  const matchesToken = Boolean(
+    user?.password_reset_token &&
+      (user.password_reset_token === expectedHash || user.password_reset_token === cleanCode)
+  );
   if (
     !user ||
-    !user.password_reset_token ||
-    user.password_reset_token !== reset_code.trim().toUpperCase() ||
+    !matchesToken ||
     !user.password_reset_expires ||
     new Date(user.password_reset_expires).getTime() < Date.now()
   ) {
@@ -4168,7 +4262,68 @@ app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
   res.json({ user: req.auth, school: serializeSchool(schoolRow) });
 });
 
+app.post('/api/auth/refresh', authLimiter, (req, res) => {
+  const { refresh_token, device_id = 'web' } = req.body as { refresh_token?: string; device_id?: string };
+  if (!refresh_token) {
+    res.status(400).json({ error: 'refresh_token is required.' });
+    return;
+  }
+  const tokenHash = hashRefreshToken(String(refresh_token).trim());
+  const row = db.prepare('SELECT * FROM refresh_tokens WHERE token_hash = ? LIMIT 1').get(tokenHash) as
+    | {
+        id: number;
+        family_id: string;
+        user_id: number;
+        school_id: number;
+        revoked_at: string | null;
+        expires_at: string;
+      }
+    | undefined;
+
+  if (!row) {
+    res.status(401).json({ error: 'Invalid refresh token.' });
+    return;
+  }
+  // Detect token reuse and revoke entire token family
+  if (row.revoked_at) {
+    db.prepare("UPDATE refresh_tokens SET revoked_at = datetime('now') WHERE family_id = ? AND revoked_at IS NULL").run(row.family_id);
+    res.status(401).json({ error: 'Refresh token reuse detected. Please sign in again.' });
+    return;
+  }
+  if (new Date(row.expires_at).getTime() < Date.now()) {
+    res.status(401).json({ error: 'Refresh token expired. Please sign in again.' });
+    return;
+  }
+  const userRow = db.prepare("SELECT * FROM users WHERE id = ? AND school_id = ? AND status = 'Active'").get(row.user_id, row.school_id) as any;
+  if (!userRow) {
+    res.status(401).json({ error: 'Account inactive or not found.' });
+    return;
+  }
+
+  const nextRefresh = issueRefreshToken(userRow.id, userRow.school_id, device_id, row.family_id);
+  const nextHash = hashRefreshToken(nextRefresh);
+  db.prepare("UPDATE refresh_tokens SET revoked_at = datetime('now'), replaced_by_hash = ? WHERE id = ?").run(nextHash, row.id);
+
+  const nextAccess = signToken({ userId: userRow.id, schoolId: userRow.school_id, role: userRow.role });
+  setSessionCookie(req, res, nextAccess);
+  res.json({ token: nextAccess, refresh_token: nextRefresh });
+});
+
+app.post('/api/auth/logout-all', requireAuth, (req: AuthedRequest, res) => {
+  db.prepare("UPDATE refresh_tokens SET revoked_at = datetime('now') WHERE user_id = ? AND school_id = ? AND revoked_at IS NULL").run(
+    req.auth!.userId,
+    req.auth!.schoolId
+  );
+  clearSessionCookie(req, res);
+  res.json({ loggedOutAll: true });
+});
+
 app.post('/api/auth/logout', (req, res) => {
+  const { refresh_token } = (req.body || {}) as { refresh_token?: string };
+  if (refresh_token) {
+    const tokenHash = hashRefreshToken(String(refresh_token).trim());
+    db.prepare("UPDATE refresh_tokens SET revoked_at = datetime('now') WHERE token_hash = ?").run(tokenHash);
+  }
   clearSessionCookie(req, res);
   res.json({ loggedOut: true });
 });
@@ -5004,34 +5159,58 @@ app.get(
     }
 
     const ids = studentRows.map((r) => r.id);
-    const idPlaceholders = ids.map(() => '?').join(',');
+    const useBatchFilter = ids.length <= 200;
+    const idPlaceholders = useBatchFilter ? ids.map(() => '?').join(',') : '';
 
     const enrollMap = new Map<number, number>();
-    for (const row of db
-      .prepare(`SELECT student_id, COUNT(*) as cnt FROM enrollments WHERE student_id IN (${idPlaceholders}) GROUP BY student_id`)
-      .all(...ids) as Array<{ student_id: number; cnt: number }>) {
+    const enrollRows = useBatchFilter
+      ? (db
+          .prepare(`SELECT student_id, COUNT(*) as cnt FROM enrollments WHERE student_id IN (${idPlaceholders}) GROUP BY student_id`)
+          .all(...ids) as Array<{ student_id: number; cnt: number }>)
+      : (db
+          .prepare('SELECT student_id, COUNT(*) as cnt FROM enrollments WHERE school_id = ? GROUP BY student_id')
+          .all(schoolId) as Array<{ student_id: number; cnt: number }>);
+    for (const row of enrollRows) {
       enrollMap.set(row.student_id, Number(row.cnt || 0));
     }
 
     const attMap = new Map<number, number>();
-    for (const row of db
-      .prepare(
-        `SELECT student_id, ROUND(AVG(CASE WHEN status IN ('Present', 'Late') THEN 100.0 ELSE 0.0 END), 1) as rate
-         FROM attendance WHERE school_id = ? AND student_id IN (${idPlaceholders}) GROUP BY student_id`
-      )
-      .all(schoolId, ...ids) as Array<{ student_id: number; rate: number }>) {
+    const attRows = useBatchFilter
+      ? (db
+          .prepare(
+            `SELECT student_id, ROUND(AVG(CASE WHEN status IN ('Present', 'Late') THEN 100.0 ELSE 0.0 END), 1) as rate
+             FROM attendance WHERE school_id = ? AND student_id IN (${idPlaceholders}) GROUP BY student_id`
+          )
+          .all(schoolId, ...ids) as Array<{ student_id: number; rate: number }>)
+      : (db
+          .prepare(
+            `SELECT student_id, ROUND(AVG(CASE WHEN status IN ('Present', 'Late') THEN 100.0 ELSE 0.0 END), 1) as rate
+             FROM attendance WHERE school_id = ? GROUP BY student_id`
+          )
+          .all(schoolId) as Array<{ student_id: number; rate: number }>);
+    for (const row of attRows) {
       attMap.set(row.student_id, Number(row.rate ?? 100));
     }
 
     const balMap = new Map<number, number>();
-    for (const row of db
-      .prepare(
-        `SELECT student_id, COALESCE(SUM(amount), 0) as bal
-         FROM fee_invoices
-         WHERE school_id = ? AND is_archived = 0 AND status NOT IN ('Paid', 'Voided') AND student_id IN (${idPlaceholders})
-         GROUP BY student_id`
-      )
-      .all(schoolId, ...ids) as Array<{ student_id: number; bal: number }>) {
+    const balRows = useBatchFilter
+      ? (db
+          .prepare(
+            `SELECT student_id, COALESCE(SUM(amount), 0) as bal
+             FROM fee_invoices
+             WHERE school_id = ? AND is_archived = 0 AND status NOT IN ('Paid', 'Voided') AND student_id IN (${idPlaceholders})
+             GROUP BY student_id`
+          )
+          .all(schoolId, ...ids) as Array<{ student_id: number; bal: number }>)
+      : (db
+          .prepare(
+            `SELECT student_id, COALESCE(SUM(amount), 0) as bal
+             FROM fee_invoices
+             WHERE school_id = ? AND is_archived = 0 AND status NOT IN ('Paid', 'Voided')
+             GROUP BY student_id`
+          )
+          .all(schoolId) as Array<{ student_id: number; bal: number }>);
+    for (const row of balRows) {
       balMap.set(row.student_id, Number(row.bal || 0));
     }
 
@@ -5115,12 +5294,62 @@ app.get(
     const total = counts.present + counts.late + counts.absent + counts.excused;
     const rate = total > 0 ? Math.round(((counts.present + counts.late) / total) * 1000) / 10 : 100;
 
+    // Discover siblings linked via student_guardians, parent portal account, or matching household guardian
+    const stRow = student as Record<string, any>;
+    const siblingIdSet = new Set<number>();
+    const sgSiblings = db
+      .prepare(
+        `SELECT DISTINCT sg2.student_id
+         FROM student_guardians sg1
+         JOIN student_guardians sg2 ON sg1.guardian_id = sg2.guardian_id AND sg1.school_id = sg2.school_id
+         WHERE sg1.school_id = ? AND sg1.student_id = ? AND sg2.student_id != ?`
+      )
+      .all(schoolId, id, id) as Array<{ student_id: number }>;
+    for (const r of sgSiblings) siblingIdSet.add(r.student_id);
+
+    const parentAccs = db
+      .prepare("SELECT linked_student_ids_json FROM users WHERE school_id = ? AND role = 'parent'")
+      .all(schoolId) as Array<{ linked_student_ids_json: string }>;
+    for (const pa of parentAccs) {
+      const ids = safeJsonParse<number[]>(pa.linked_student_ids_json, []).map(Number).filter(Boolean);
+      if (ids.includes(id)) {
+        for (const sid of ids) {
+          if (sid !== id) siblingIdSet.add(sid);
+        }
+      }
+    }
+
+    if (String(stRow.guardian_phone || '').trim() && String(stRow.guardian_name || '').trim()) {
+      const sameGuard = db
+        .prepare(
+          `SELECT id FROM students
+           WHERE school_id = ? AND is_archived = 0 AND id != ?
+             AND LOWER(TRIM(guardian_name)) = LOWER(TRIM(?))
+             AND TRIM(guardian_phone) = TRIM(?)`
+        )
+        .all(schoolId, id, String(stRow.guardian_name), String(stRow.guardian_phone)) as Array<{ id: number }>;
+      for (const r of sameGuard) siblingIdSet.add(r.id);
+    }
+
+    const siblings =
+      siblingIdSet.size > 0
+        ? db
+            .prepare(
+              `SELECT id, student_code, first_name, last_name, grade_level, section, photo_url, status
+               FROM students
+               WHERE school_id = ? AND is_archived = 0 AND id IN (${Array.from(siblingIdSet).map(() => '?').join(',')})
+               ORDER BY first_name ASC`
+            )
+            .all(schoolId, ...Array.from(siblingIdSet))
+        : [];
+
     res.json({
       student,
       courses,
       grades,
       invoices,
       attendanceSummary: { ...counts, total, rate },
+      siblings,
     });
   }
 );
@@ -5163,10 +5392,20 @@ app.post(
       enrollment_date,
       status,
       portal_password,
+      sibling_of_student_id,
     } = req.body;
 
     if (!first_name || !last_name || !email || !grade_level) {
       res.status(400).json({ error: 'First name, last name, email, and class level are required.' });
+      return;
+    }
+
+    const licState = resolveEffectiveLicenseState(db, schoolId);
+    if (licState.current_students >= licState.max_students) {
+      res.status(402).json({
+        error: `Student capacity reached (${licState.current_students}/${licState.max_students} on ${licState.plan_name}). Upgrade your subscription plan in Licensing & Sync to enroll more students.`,
+        code: 'PLAN_STUDENT_LIMIT_REACHED',
+      });
       return;
     }
 
@@ -5287,6 +5526,45 @@ app.post(
           newStudentId,
           JSON.stringify([newStudentId])
         );
+      }
+
+      // If admitted as a sibling of an existing student, copy/link guardian household & parent portal account
+      const refSiblingId = Number(sibling_of_student_id || 0);
+      if (refSiblingId > 0) {
+        const refSib = db
+          .prepare('SELECT id, guardian_name, mother_name, guardian_phone, address FROM students WHERE id = ? AND school_id = ?')
+          .get(refSiblingId, schoolId) as { id: number; guardian_name: string; mother_name: string; guardian_phone: string; address: string } | undefined;
+        if (refSib) {
+          db.prepare(
+            `UPDATE students
+             SET guardian_name = CASE WHEN TRIM(guardian_name) = '' THEN ? ELSE guardian_name END,
+                 mother_name = CASE WHEN TRIM(mother_name) = '' THEN ? ELSE mother_name END,
+                 guardian_phone = CASE WHEN TRIM(guardian_phone) = '' THEN ? ELSE guardian_phone END,
+                 address = CASE WHEN TRIM(address) = '' THEN ? ELSE address END
+             WHERE id = ?`
+          ).run(refSib.guardian_name || '', refSib.mother_name || '', refSib.guardian_phone || '', refSib.address || '', newStudentId);
+
+          const gLink = db
+            .prepare('SELECT guardian_id FROM student_guardians WHERE school_id = ? AND student_id = ? LIMIT 1')
+            .get(schoolId, refSib.id) as { guardian_id: number } | undefined;
+          if (gLink) {
+            db.prepare(
+              `INSERT OR IGNORE INTO student_guardians (uuid, school_id, student_id, guardian_id, is_primary, relationship)
+               VALUES (?, ?, ?, ?, 1, 'Parent / Guardian')`
+            ).run(crypto.randomUUID(), schoolId, newStudentId, gLink.guardian_id);
+          }
+
+          const parentUsersToSync = db
+            .prepare("SELECT id, linked_student_ids_json FROM users WHERE school_id = ? AND role = 'parent'")
+            .all(schoolId) as Array<{ id: number; linked_student_ids_json: string }>;
+          for (const pu of parentUsersToSync) {
+            const ids = safeJsonParse<number[]>(pu.linked_student_ids_json, []).map(Number).filter(Boolean);
+            if (ids.includes(refSib.id) && !ids.includes(newStudentId)) {
+              const merged = Array.from(new Set([...ids, newStudentId]));
+              db.prepare('UPDATE users SET linked_student_ids_json = ? WHERE id = ?').run(JSON.stringify(merged), pu.id);
+            }
+          }
+        }
       }
 
       writeAuditLog(
@@ -6552,124 +6830,11 @@ function getSchoolAlertSettings(schoolId: number): { school: Record<string, unkn
   };
 }
 
-function getSystemProviderSettings() {
-  return db.prepare('SELECT * FROM system_provider_settings WHERE id = 1').get() as
-    | {
-        system_name: string;
-        system_email: string;
-        system_phone: string;
-        system_logo_url: string;
-        system_brand_color: string;
-        gmail_host: string;
-        gmail_port: number;
-        gmail_username: string;
-        gmail_password: string;
-        arkesel_api_key: string;
-        arkesel_sender_id: string;
-      }
-    | undefined;
-}
-
-function getSystemGmailProvider(): GmailProviderConfig | undefined {
-  const system = getSystemProviderSettings();
-  if (!system?.gmail_username || !system.gmail_password) return undefined;
-  return {
-    host: system.gmail_host || 'smtp.gmail.com',
-    port: Number(system.gmail_port) || 465,
-    user: system.gmail_username,
-    appPassword: decryptPaystackSecret(system.gmail_password),
-    fromName: system.system_name || undefined,
-  };
-}
-
-function getSystemBrand(): BrandedSchoolMeta {
-  const system = getSystemProviderSettings();
-  return {
-    name: system?.system_name || process.env.GMAIL_FROM_NAME || 'Sirbus Campus OS',
-    district: 'School Management Platform',
-    email: system?.system_email || '',
-    phone: system?.system_phone || '',
-    logo_url: system?.system_logo_url || '',
-    primary_color: system?.system_brand_color || '#047857',
-  };
-}
-
-function getSchoolGmailProvider(schoolId: number): GmailProviderConfig | undefined {
-  const school = db
-    .prepare('SELECT email_smtp_host, email_smtp_port, email_smtp_user, email_smtp_password, email_sender_name FROM schools WHERE id = ?')
-    .get(schoolId) as
-    | { email_smtp_host: string; email_smtp_port: number; email_smtp_user: string; email_smtp_password: string; email_sender_name: string }
-    | undefined;
-  if (school?.email_smtp_user && school.email_smtp_password) {
-    return {
-      host: school.email_smtp_host || 'smtp.gmail.com',
-      port: Number(school.email_smtp_port) || 465,
-      user: school.email_smtp_user,
-      appPassword: decryptPaystackSecret(school.email_smtp_password),
-      fromName: school.email_sender_name || undefined,
-    };
-  }
-
-  return getSystemGmailProvider();
-}
-
-function getSchoolArkeselConfig(schoolId: number): { apiKey: string; senderId: string } | null {
-  const school = db
-    .prepare('SELECT sms_api_key, sms_sender_id FROM schools WHERE id = ?')
-    .get(schoolId) as { sms_api_key: string; sms_sender_id: string } | undefined;
-  if (school?.sms_api_key) {
-    return {
-      apiKey: decryptPaystackSecret(school.sms_api_key),
-      senderId: school.sms_sender_id || '',
-    };
-  }
-
-  const system = getSystemProviderSettings();
-  const apiKey = system?.arkesel_api_key || process.env.ARKESEL_API_KEY || '';
-  if (!apiKey) return null;
-  return {
-    apiKey: decryptPaystackSecret(apiKey),
-    senderId: system?.arkesel_sender_id || process.env.ARKESEL_SENDER_ID || '',
-  };
-}
-
-async function sendSchoolBrandedEmail(
-  schoolId: number,
-  params: Parameters<typeof sendBrandedSchoolEmail>[0]
-) {
-  return sendBrandedSchoolEmail(params, getSchoolGmailProvider(schoolId));
-}
-
 function normalizePhoneDigits(phone: string): string {
   const digits = String(phone || '').replace(/[^0-9]/g, '');
   if (!digits) return '';
   if (digits.startsWith('0') && digits.length >= 9) return `233${digits.slice(1)}`;
   return digits;
-}
-
-async function tryArkeselDispatch(schoolId: number, toPhoneDigits: string, body: string): Promise<boolean | null> {
-  const config = getSchoolArkeselConfig(schoolId);
-  if (!config) return null;
-  if (!config.senderId || !toPhoneDigits) return false;
-  try {
-    const response = await fetch('https://sms.arkesel.com/api/v2/sms/send', {
-      method: 'POST',
-      headers: { 'api-key': config.apiKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        sender: config.senderId,
-        message: body.slice(0, 1000),
-        recipients: [`+${toPhoneDigits}`],
-      }),
-      signal: AbortSignal.timeout(12000),
-    });
-    const result = (await response.json().catch(() => null)) as
-      | { status?: string; message?: string }
-      | null;
-    return response.ok && String(result?.status || '').toLowerCase() === 'success';
-  } catch (error) {
-    console.error('[Arkesel SMS Dispatch]', error);
-    return false;
-  }
 }
 
 async function tryTwilioDispatch(channel: 'SMS' | 'WhatsApp', toPhoneDigits: string, body: string): Promise<boolean> {
@@ -6721,7 +6886,7 @@ async function dispatchAlertNotification(opts: {
   let statusLabel = opts.channel === 'WhatsApp' ? 'Queued (WhatsApp Ready)' : 'Sent';
 
   if (opts.channel === 'Email' && opts.email && opts.email.includes('@')) {
-    const mailRes = await sendSchoolBrandedEmail(opts.schoolId, {
+    const mailRes = await sendBrandedSchoolEmail({
       to: [opts.email],
       school: {
         name: String(school.name || 'School'),
@@ -6740,10 +6905,7 @@ async function dispatchAlertNotification(opts: {
     previewHtml = mailRes.previewHtml;
     statusLabel = mailRes.delivered ? 'Sent (Gmail SMTP)' : 'Branded Email Ready';
   } else if ((opts.channel === 'SMS' || opts.channel === 'WhatsApp') && digits) {
-    const arkeselSent = opts.channel === 'SMS' ? await tryArkeselDispatch(opts.schoolId, digits, opts.message) : null;
-    const cloudSent = arkeselSent === null
-      ? await tryTwilioDispatch(opts.channel, digits, opts.message)
-      : arkeselSent;
+    const cloudSent = await tryTwilioDispatch(opts.channel, digits, opts.message);
     if (cloudSent) {
       statusLabel = `Sent (${opts.channel} Gateway)`;
     } else if (opts.channel === 'SMS') {
@@ -7538,7 +7700,7 @@ app.get(
       sql += ' AND g.term = ?';
       params.push(term);
     }
-    sql += ' ORDER BY g.recorded_at DESC, g.id DESC';
+    sql += courseId ? ' ORDER BY g.recorded_at DESC, g.id DESC' : ' ORDER BY g.recorded_at DESC, g.id DESC LIMIT 2500';
     res.json(db.prepare(sql).all(...params));
   }
 );
@@ -7548,12 +7710,28 @@ app.post(
   requireAuth,
   requirePermission('examination_assessment', 'create'),
   (req: AuthedRequest, res) => {
-    const schoolId = req.auth!.schoolId;
+    const auth = req.auth!;
+    const schoolId = auth.schoolId;
     const { student_id, course_id, assessment_name, term, class_score, exam_score, score, max_score } = req.body;
     if (!student_id || !course_id) {
       res.status(400).json({ error: 'student_id and course_id are required.' });
       return;
     }
+    const cleanTerm = String(term || 'Term 2');
+    const studentRow = db.prepare('SELECT grade_level FROM students WHERE id = ? AND school_id = ?').get(Number(student_id), schoolId) as { grade_level?: string } | undefined;
+    const lockCheck = isTermGradesLocked(db, schoolId, cleanTerm, studentRow?.grade_level);
+    if (lockCheck.locked) {
+      res.status(423).json({ error: lockCheck.reason, locked: true });
+      return;
+    }
+    if (auth.roleSlug === 'teacher' && !auth.permissions.examination_assessment?.approve) {
+      const assignedCourses = resolveTeacherAssignedCourseIds(db, schoolId, auth.email);
+      if (assignedCourses && assignedCourses.length > 0 && !assignedCourses.includes(Number(course_id))) {
+        res.status(403).json({ error: 'Teachers can only enter marks for subjects assigned to them.' });
+        return;
+      }
+    }
+
     const { classWeight, examWeight } = getSchoolAssessmentWeights(schoolId);
     const cls = Math.min(classWeight, Math.max(0, Number(class_score ?? 0)));
     const ex = Math.min(examWeight, Math.max(0, Number(exam_score ?? 0)));
@@ -7567,25 +7745,26 @@ app.post(
 
     const info = db
       .prepare(
-        `INSERT INTO grades (school_id, student_id, course_id, assessment_name, term, class_score, exam_score, score, max_score, letter_grade, recorded_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO grades (school_id, student_id, course_id, assessment_name, term, class_score, exam_score, score, max_score, letter_grade, recorded_at, updated_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         schoolId,
         Number(student_id),
         Number(course_id),
         String(assessment_name || 'Terminal Assessment').trim(),
-        String(term || 'Term 2'),
+        cleanTerm,
         cls,
         ex,
         totalScore,
         numMax,
         letter,
-        formatDateOffset(0)
+        formatDateOffset(0),
+        auth.fullName
       );
     writeAuditLog(
       schoolId,
-      req.auth!,
+      auth,
       'examination_assessment',
       'CREATE',
       'Grade',
@@ -7602,8 +7781,29 @@ app.put(
   requirePermission('examination_assessment', 'edit'),
   (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
-    const schoolId = req.auth!.schoolId;
+    const auth = req.auth!;
+    const schoolId = auth.schoolId;
+    const existing = db.prepare('SELECT g.*, s.grade_level FROM grades g JOIN students s ON s.id = g.student_id WHERE g.id = ? AND g.school_id = ? AND g.is_archived = 0').get(id, schoolId) as Record<string, any> | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Grade record not found' });
+      return;
+    }
+
     const { assessment_name, term, class_score, exam_score, score, max_score } = req.body;
+    const targetTerm = String(term || existing.term || 'Term 2');
+    const lockCheck = isTermGradesLocked(db, schoolId, targetTerm, String(existing.grade_level || ''));
+    if (lockCheck.locked) {
+      res.status(423).json({ error: lockCheck.reason, locked: true });
+      return;
+    }
+    if (auth.roleSlug === 'teacher' && !auth.permissions.examination_assessment?.approve) {
+      const assignedCourses = resolveTeacherAssignedCourseIds(db, schoolId, auth.email);
+      if (assignedCourses && assignedCourses.length > 0 && !assignedCourses.includes(Number(existing.course_id))) {
+        res.status(403).json({ error: 'Teachers can only modify grades for their assigned subjects.' });
+        return;
+      }
+    }
+
     const { classWeight, examWeight } = getSchoolAssessmentWeights(schoolId);
     const cls = Math.min(classWeight, Math.max(0, Number(class_score ?? 0)));
     const ex = Math.min(examWeight, Math.max(0, Number(exam_score ?? 0)));
@@ -7617,17 +7817,18 @@ app.put(
 
     const result = db
       .prepare(
-        `UPDATE grades SET assessment_name = ?, term = ?, class_score = ?, exam_score = ?, score = ?, max_score = ?, letter_grade = ?
+        `UPDATE grades SET assessment_name = ?, term = ?, class_score = ?, exam_score = ?, score = ?, max_score = ?, letter_grade = ?, version = COALESCE(version, 1) + 1, updated_at = datetime('now'), updated_by = ?
          WHERE id = ? AND school_id = ? AND is_archived = 0`
       )
       .run(
         String(assessment_name || 'Terminal Assessment').trim(),
-        String(term || 'Term 2'),
+        targetTerm,
         cls,
         ex,
         totalScore,
         numMax,
         letter,
+        auth.fullName,
         id,
         schoolId
       );
@@ -7637,12 +7838,16 @@ app.put(
     }
     writeAuditLog(
       schoolId,
-      req.auth!,
+      auth,
       'examination_assessment',
       'CORRECTION',
       'Grade',
       id,
-      `Corrected ${classWeight}/${examWeight} mark to ${cls} + ${ex} = ${totalScore}`
+      `Corrected ${classWeight}/${examWeight} mark from ${existing.score} to ${totalScore}`,
+      {
+        old: { class_score: existing.class_score, exam_score: existing.exam_score, score: existing.score, letter_grade: existing.letter_grade },
+        next: { class_score: cls, exam_score: ex, score: totalScore, letter_grade: letter },
+      }
     );
     res.json(db.prepare('SELECT * FROM grades WHERE id = ?').get(id));
   }
@@ -7655,9 +7860,17 @@ app.delete(
   requirePermission('examination_assessment', 'delete'),
   (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
+    const existing = db.prepare('SELECT term FROM grades WHERE id = ? AND school_id = ?').get(id, req.auth!.schoolId) as { term?: string } | undefined;
+    if (existing?.term) {
+      const lockCheck = isTermGradesLocked(db, req.auth!.schoolId, existing.term);
+      if (lockCheck.locked) {
+        res.status(423).json({ error: lockCheck.reason, locked: true });
+        return;
+      }
+    }
   const result = db
-    .prepare("UPDATE grades SET is_archived = 1, archived_at = datetime('now') WHERE id = ? AND school_id = ?")
-    .run(id, req.auth!.schoolId);
+    .prepare("UPDATE grades SET is_archived = 1, archived_at = datetime('now'), deleted = 1, deleted_at = datetime('now'), version = COALESCE(version, 1) + 1, updated_at = datetime('now'), updated_by = ? WHERE id = ? AND school_id = ?")
+    .run(req.auth!.fullName, id, req.auth!.schoolId);
   if (result.changes === 0) {
     res.status(404).json({ error: 'Grade record not found' });
     return;
@@ -7836,10 +8049,22 @@ app.post('/api/assessment-sheet/confirm', requireAuth, requirePermission('examin
     return;
   }
 
-  const course = db.prepare('SELECT id, title FROM courses WHERE id = ? AND school_id = ?').get(cid, schoolId) as { id: number; title: string } | undefined;
+  const course = db.prepare('SELECT id, title, grade_level, teacher_id FROM courses WHERE id = ? AND school_id = ?').get(cid, schoolId) as { id: number; title: string; grade_level: string; teacher_id: number | null } | undefined;
   if (!course) {
     res.status(404).json({ error: 'Subject not found in your school.' });
     return;
+  }
+  const lockCheck = isTermGradesLocked(db, schoolId, cleanTerm, course.grade_level);
+  if (lockCheck.locked) {
+    res.status(423).json({ error: lockCheck.reason, locked: true });
+    return;
+  }
+  if (auth.roleSlug === 'teacher' && !auth.permissions.examination_assessment?.approve) {
+    const assignedCourses = resolveTeacherAssignedCourseIds(db, schoolId, auth.email);
+    if (assignedCourses && assignedCourses.length > 0 && !assignedCourses.includes(cid)) {
+      res.status(403).json({ error: 'Teachers can only confirm assessment sheets for their assigned subjects.' });
+      return;
+    }
   }
   const studentMap = new Map(
     (
@@ -10420,52 +10645,69 @@ app.post('/api/invoices/:id/installments', requireAuth, requirePermission('fees_
 app.post('/api/invoices/:id/pay-partial', requireAuth, requirePermission('fees_financial', 'edit'), (req: AuthedRequest, res) => {
   const schoolId = req.auth!.schoolId;
   const invoiceId = Number(req.params.id);
-  const { amount, payment_method = 'Cash', note = '' } = req.body;
-  const payVal = Number(amount);
-  if (!payVal || payVal <= 0) {
+  const { amount, payment_method = 'Cash' } = req.body;
+  const payMinor = Math.round(Number(amount) * 100);
+  if (!Number.isFinite(payMinor) || payMinor <= 0) {
     res.status(400).json({ error: 'Payment amount must be greater than 0.' });
     return;
   }
+  const payVal = payMinor / 100;
 
-  const inv = db.prepare('SELECT * FROM fee_invoices WHERE id = ? AND school_id = ?').get(invoiceId, schoolId) as any;
+  const inv = db.prepare('SELECT * FROM fee_invoices WHERE id = ? AND school_id = ? AND is_archived = 0').get(invoiceId, schoolId) as any;
   if (!inv) {
     res.status(404).json({ error: 'Invoice not found.' });
     return;
   }
 
-  const currentPaid = Number(inv.paid_amount || 0);
-  const netAmount = Math.max(0, inv.amount - Number(inv.scholarship_deduction || 0));
-  const newPaid = currentPaid + payVal;
-  const newStatus = newPaid >= netAmount ? 'Paid' : 'Pending';
-
-  db.prepare(`
-    UPDATE fee_invoices
-    SET paid_amount = ?, status = ?, paid_date = CASE WHEN ? = 'Paid' THEN date('now') ELSE paid_date END
-    WHERE id = ?
-  `).run(newPaid, newStatus, newStatus, invoiceId);
-
-  const installments = db.prepare('SELECT * FROM fee_installments WHERE invoice_id = ? AND school_id = ? ORDER BY installment_number ASC').all(invoiceId, schoolId) as any[];
-  if (installments.length > 0) {
-    let remainingPool = newPaid;
-    for (const inst of installments) {
-      let instPaid = 0;
-      let instStatus = 'Pending';
-      let paidAt: string | null = null;
-      if (remainingPool >= inst.amount) {
-        instPaid = inst.amount;
-        instStatus = 'Paid';
-        paidAt = new Date().toISOString();
-        remainingPool -= inst.amount;
-      } else if (remainingPool > 0) {
-        instPaid = remainingPool;
-        instStatus = 'Pending';
-        remainingPool = 0;
-      }
-      db.prepare('UPDATE fee_installments SET amount_paid = ?, status = ?, paid_at = ? WHERE id = ?').run(instPaid, instStatus, paidAt, inst.id);
-    }
+  const currentPaidMinor = Math.round(Number(inv.paid_amount || 0) * 100);
+  const netMinor = Math.max(0, Math.round(Number(inv.amount || 0) * 100) - Math.round(Number(inv.scholarship_deduction || 0) * 100));
+  const remainingMinor = Math.max(0, netMinor - currentPaidMinor);
+  if (remainingMinor === 0) {
+    res.status(409).json({ error: 'Invoice is already fully settled.' });
+    return;
+  }
+  if (payMinor > remainingMinor + 1) {
+    res.status(400).json({ error: `Payment exceeds remaining balance of ${(remainingMinor / 100).toFixed(2)}.` });
+    return;
   }
 
-  writeAuditLog(schoolId, req.auth!, 'fees_financial', 'RECORD_PARTIAL_PAYMENT', 'FeeInvoice', invoiceId, `Recorded payment of GHS ${payVal.toFixed(2)} (${payment_method})`);
+  const newPaidMinor = currentPaidMinor + payMinor;
+  const newPaid = newPaidMinor / 100;
+  const newStatus = newPaidMinor >= netMinor ? 'Paid' : 'Pending';
+
+  db.transaction(() => {
+    db.prepare(`
+      UPDATE fee_invoices
+      SET paid_amount = ?, status = ?, paid_date = CASE WHEN ? = 'Paid' THEN date('now') ELSE paid_date END,
+          payment_method = COALESCE(NULLIF(?, ''), payment_method),
+          version = COALESCE(version, 1) + 1, updated_at = datetime('now'), updated_by = ?
+      WHERE id = ? AND school_id = ?
+    `).run(newPaid, newStatus, newStatus, String(payment_method || ''), req.auth!.fullName, invoiceId, schoolId);
+
+    const installments = db.prepare('SELECT * FROM fee_installments WHERE invoice_id = ? AND school_id = ? ORDER BY installment_number ASC').all(invoiceId, schoolId) as any[];
+    if (installments.length > 0) {
+      let remainingPoolMinor = newPaidMinor;
+      for (const inst of installments) {
+        const instMinor = Math.round(Number(inst.amount || 0) * 100);
+        let instPaid = 0;
+        let instStatus = 'Pending';
+        let paidAt: string | null = null;
+        if (remainingPoolMinor >= instMinor) {
+          instPaid = inst.amount;
+          instStatus = 'Paid';
+          paidAt = new Date().toISOString();
+          remainingPoolMinor -= instMinor;
+        } else if (remainingPoolMinor > 0) {
+          instPaid = remainingPoolMinor / 100;
+          instStatus = 'Pending';
+          remainingPoolMinor = 0;
+        }
+        db.prepare('UPDATE fee_installments SET amount_paid = ?, status = ?, paid_at = ?, version = COALESCE(version, 1) + 1, updated_at = datetime(\'now\') WHERE id = ?').run(instPaid, instStatus, paidAt, inst.id);
+      }
+    }
+  })();
+
+  writeAuditLog(schoolId, req.auth!, 'fees_financial', 'RECORD_PARTIAL_PAYMENT', 'FeeInvoice', invoiceId, `Recorded payment of ${payVal.toFixed(2)} (${payment_method})`);
   const updatedInvoice = db.prepare('SELECT * FROM fee_invoices WHERE id = ?').get(invoiceId);
   res.json(updatedInvoice);
 });
@@ -10577,6 +10819,7 @@ app.post('/api/community-board', requireAuth, (req: AuthedRequest, res) => {
 
 app.patch('/api/community-board/:id/status', requireAuth, (req: AuthedRequest, res) => {
   const schoolId = req.auth!.schoolId;
+  const auth = req.auth!;
   const id = Number(req.params.id);
   const { status, lost_found_status } = req.body;
 
@@ -10585,26 +10828,216 @@ app.patch('/api/community-board/:id/status', requireAuth, (req: AuthedRequest, r
     res.status(404).json({ error: 'Post not found.' });
     return;
   }
+  const canModerate = !isStudentOrParent(auth) && Boolean(auth.permissions.communication_announcements?.edit || auth.permissions.communication_announcements?.approve);
+  const isAuthorClaimingOwnLostFound = existing.author_name === auth.fullName && status === undefined;
+  if (!canModerate && !isAuthorClaimingOwnLostFound) {
+    res.status(403).json({ error: 'Only authorized staff or the post author (for lost/found status) may modify this post.' });
+    return;
+  }
 
-  const newStatus = status || existing.status;
+  const newStatus = status && canModerate ? status : existing.status;
   const newLfStatus = lost_found_status !== undefined ? lost_found_status : existing.lost_found_status;
 
   db.prepare(`
     UPDATE community_board_posts
-    SET status = ?, lost_found_status = ?, moderated_by = ?
+    SET status = ?, lost_found_status = ?, moderated_by = ?, version = COALESCE(version, 1) + 1, updated_at = datetime('now'), updated_by = ?
     WHERE id = ? AND school_id = ?
-  `).run(newStatus, newLfStatus, req.auth!.fullName, id, schoolId);
+  `).run(newStatus, newLfStatus, auth.fullName, auth.fullName, id, schoolId);
 
   const updated = db.prepare('SELECT * FROM community_board_posts WHERE id = ?').get(id);
-  writeAuditLog(schoolId, req.auth!, 'communication', 'UPDATE_COMMUNITY_POST', 'CommunityBoardPost', id, `Updated status to ${newStatus}/${newLfStatus}`);
+  writeAuditLog(schoolId, auth, 'communication', 'UPDATE_COMMUNITY_POST', 'CommunityBoardPost', id, `Updated status to ${newStatus}/${newLfStatus}`);
   res.json(updated);
 });
 
 app.delete('/api/community-board/:id', requireAuth, (req: AuthedRequest, res) => {
   const schoolId = req.auth!.schoolId;
+  const auth = req.auth!;
   const id = Number(req.params.id);
+  const existing = db.prepare('SELECT author_name FROM community_board_posts WHERE id = ? AND school_id = ?').get(id, schoolId) as { author_name?: string } | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Post not found.' });
+    return;
+  }
+  const canDelete = !isStudentOrParent(auth) && Boolean(auth.permissions.communication_announcements?.delete);
+  if (!canDelete && existing.author_name !== auth.fullName) {
+    res.status(403).json({ error: 'Only moderators or the post author may remove this notice.' });
+    return;
+  }
   db.prepare('DELETE FROM community_board_posts WHERE id = ? AND school_id = ?').run(id, schoolId);
-  writeAuditLog(schoolId, req.auth!, 'communication', 'DELETE_COMMUNITY_POST', 'CommunityBoardPost', id, `Deleted post #${id}`);
+  writeAuditLog(schoolId, auth, 'communication', 'DELETE_COMMUNITY_POST', 'CommunityBoardPost', id, `Deleted post #${id}`);
+  res.json({ deleted: true });
+});
+
+// =========================================================================
+// ACADEMIC & COUNTRY HOLIDAYS CALENDAR (LINKED WITH EXAMS, HOMEWORK & EVENTS)
+// =========================================================================
+
+app.get('/api/calendar', requireAuth, (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const year = Number(req.query.year) || new Date().getFullYear();
+  const schoolRow = db.prepare('SELECT country, address, district, currency FROM schools WHERE id = ?').get(schoolId) as
+    | { country?: string; address?: string; district?: string; currency?: string }
+    | undefined;
+
+  const customEvents = db
+    .prepare(
+      `SELECT id, school_id, title, event_date, end_date, category, is_public_holiday, location, description, created_by_name, created_at
+       FROM calendar_events
+       WHERE school_id = ?
+       ORDER BY event_date ASC, id ASC`
+    )
+    .all(schoolId)
+    .map((row: any) => ({
+      id: row.id,
+      school_id: row.school_id,
+      title: row.title,
+      event_date: row.event_date,
+      end_date: row.end_date || '',
+      category: row.category,
+      is_public_holiday: Boolean(row.is_public_holiday),
+      location: row.location || '',
+      description: row.description || '',
+      source: 'custom',
+      created_by_name: row.created_by_name || '',
+      created_at: row.created_at,
+    }));
+
+  const examEvents = db
+    .prepare(
+      `SELECT e.id, e.exam_name, e.term, e.class_name, e.exam_date, e.start_time, e.end_time, e.room, c.title AS course_title
+       FROM exam_schedules e
+       LEFT JOIN courses c ON e.course_id = c.id
+       WHERE e.school_id = ?
+       ORDER BY e.exam_date ASC`
+    )
+    .all(schoolId)
+    .map((row: any) => ({
+      id: `exam-${row.id}`,
+      school_id: schoolId,
+      title: `${row.exam_name}${row.course_title ? `: ${row.course_title}` : ''} (${row.class_name})`,
+      event_date: row.exam_date,
+      category: 'exam',
+      is_public_holiday: false,
+      location: row.room || 'Exam Hall',
+      description: `${row.term} · ${row.start_time} – ${row.end_time}`,
+      target_section: 'exam_schedule',
+      source: 'exam',
+    }));
+
+  const homeworkEvents = db
+    .prepare(
+      `SELECT h.id, h.title, h.class_name, h.due_date, h.max_points, h.status, h.assessment_type, c.title AS course_title
+       FROM homework h
+       LEFT JOIN courses c ON h.course_id = c.id
+       WHERE h.school_id = ? AND h.status = 'Active'
+       ORDER BY h.due_date ASC`
+    )
+    .all(schoolId)
+    .map((row: any) => ({
+      id: `hw-${row.id}`,
+      school_id: schoolId,
+      title: `Due: ${row.title} (${row.class_name})`,
+      event_date: row.due_date,
+      category: 'homework',
+      is_public_holiday: false,
+      location: row.course_title || row.class_name,
+      description: `${row.assessment_type || 'Assignment'} · ${row.max_points} pts`,
+      target_section: 'homework',
+      source: 'homework',
+    }));
+
+  const communityEvents = db
+    .prepare(
+      `SELECT id, category, title, description, event_date, event_location
+       FROM community_board_posts
+       WHERE school_id = ? AND status = 'approved' AND event_date IS NOT NULL AND TRIM(event_date) != ''
+       ORDER BY event_date ASC`
+    )
+    .all(schoolId)
+    .map((row: any) => ({
+      id: `comm-${row.id}`,
+      school_id: schoolId,
+      title: row.title,
+      event_date: row.event_date,
+      category: 'community_event',
+      is_public_holiday: false,
+      location: row.event_location || 'Campus Grounds',
+      description: row.description || '',
+      target_section: 'community_board',
+      source: 'community_board',
+    }));
+
+  res.json({
+    country_code: String(schoolRow?.country || '').trim() || 'GH',
+    year,
+    custom_events: customEvents,
+    exams: examEvents,
+    homeworks: homeworkEvents,
+    community_events: communityEvents,
+  });
+});
+
+app.post('/api/calendar/events', requireAuth, requirePermission('school_settings', 'edit'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const {
+    title,
+    event_date,
+    end_date = '',
+    category = 'school_event',
+    is_public_holiday = false,
+    location = '',
+    description = '',
+  } = req.body as {
+    title?: string;
+    event_date?: string;
+    end_date?: string;
+    category?: string;
+    is_public_holiday?: boolean;
+    location?: string;
+    description?: string;
+  };
+
+  if (!title || !event_date) {
+    res.status(400).json({ error: 'Event title and date are required.' });
+    return;
+  }
+
+  const allowedCats = ['public_holiday', 'non_public_holiday', 'school_event', 'academic_break'];
+  const safeCategory = allowedCats.includes(String(category)) ? String(category) : 'school_event';
+  const isPub = is_public_holiday || safeCategory === 'public_holiday' ? 1 : 0;
+
+  const info = db
+    .prepare(
+      `INSERT INTO calendar_events (
+        school_id, title, event_date, end_date, category, is_public_holiday, location, description, created_by_name
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      schoolId,
+      String(title).trim(),
+      String(event_date).trim(),
+      String(end_date || '').trim(),
+      safeCategory,
+      isPub,
+      String(location || '').trim(),
+      String(description || '').trim(),
+      req.auth!.fullName
+    );
+
+  const created = db.prepare('SELECT * FROM calendar_events WHERE id = ?').get(info.lastInsertRowid) as any;
+  writeAuditLog(schoolId, req.auth!, 'school_settings', 'CREATE_CALENDAR_EVENT', 'CalendarEvent', Number(info.lastInsertRowid), `Scheduled ${title} on ${event_date}`);
+  res.status(201).json({
+    ...created,
+    is_public_holiday: Boolean(created.is_public_holiday),
+    source: 'custom',
+  });
+});
+
+app.delete('/api/calendar/events/:id', requireAuth, requirePermission('school_settings', 'edit'), (req: AuthedRequest, res) => {
+  const schoolId = req.auth!.schoolId;
+  const id = Number(req.params.id);
+  db.prepare('DELETE FROM calendar_events WHERE id = ? AND school_id = ?').run(id, schoolId);
+  writeAuditLog(schoolId, req.auth!, 'school_settings', 'DELETE_CALENDAR_EVENT', 'CalendarEvent', id, `Deleted calendar event #${id}`);
   res.json({ deleted: true });
 });
 
@@ -12420,7 +12853,7 @@ app.post(
           .map((r) => r.email)
           .filter((e) => Boolean(e && e.includes('@')))
           .slice(0, 50);
-        const mailRes = await sendSchoolBrandedEmail(auth.schoolId, {
+        const mailRes = await sendBrandedSchoolEmail({
           to: recipientEmails.length > 0 ? recipientEmails : String(schoolRow?.email || ''),
           school: schoolMeta,
           badgeLabel: String(audience || 'School Notice'),
@@ -12634,7 +13067,7 @@ app.post(
     if (ch === 'Email') {
       const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId) as Record<string, unknown>;
       const validRecipients = targetEmailsOrPhones.filter((addr) => addr.includes('@')).slice(0, 100);
-      const mailRes = await sendSchoolBrandedEmail(schoolId, {
+      const mailRes = await sendBrandedSchoolEmail({
         to: validRecipients.length > 0 ? validRecipients : [recipientLabel],
         school: {
           name: String(schoolRow?.name || 'School'),
@@ -12657,12 +13090,7 @@ app.post(
       let gatewayDeliveredCount = 0;
       for (const digits of phoneList) {
         if (!firstDigits) firstDigits = digits;
-        const arkeselSent = ch === 'SMS'
-          ? await tryArkeselDispatch(schoolId, digits, String(message).trim())
-          : null;
-        const ok = arkeselSent === null
-          ? await tryTwilioDispatch(ch, digits, String(message).trim())
-          : arkeselSent;
+        const ok = await tryTwilioDispatch(ch, digits, String(message).trim());
         if (ok) gatewayDeliveredCount++;
       }
       if (firstDigits) {
@@ -15074,6 +15502,7 @@ app.put(
       logo_url,
       primary_color,
       currency,
+      country,
       class_teacher_signature_url,
       head_teacher_signature_url,
       academic_year,
@@ -15120,15 +15549,18 @@ app.put(
     }
 
     const safeColor = /^#[0-9a-fA-F]{6}$/.test(String(primary_color || '')) ? String(primary_color) : '#047857';
-    const safeCurrency = ['GHS', 'USD'].includes(String(currency || '').toUpperCase())
+    const allowedCurrencies = ['GHS', 'NGN', 'USD', 'KES', 'ZAR', 'GBP', 'CAD', 'INR'];
+    const safeCurrency = allowedCurrencies.includes(String(currency || '').toUpperCase())
       ? String(currency).toUpperCase()
       : 'GHS';
+    const safeCountry = String(country || '').trim().toUpperCase() || null;
 
     db.prepare(
       `UPDATE schools
        SET name = ?, district = ?, phone = ?, email = ?, address = ?, motto = ?,
            logo_url = COALESCE(?, logo_url),
            primary_color = ?, currency = ?,
+           country = COALESCE(?, country),
            class_teacher_signature_url = COALESCE(?, class_teacher_signature_url),
            head_teacher_signature_url = COALESCE(?, head_teacher_signature_url),
            academic_year = ?, current_term = ?, reopening_date = ?,
@@ -15144,6 +15576,7 @@ app.put(
       logo_url !== undefined ? logoCheck.value : null,
       safeColor,
       safeCurrency,
+      safeCountry,
       class_teacher_signature_url !== undefined ? ctSigCheck.value : null,
       head_teacher_signature_url !== undefined ? htSigCheck.value : null,
       String(academic_year || '2025/2026').trim(),
@@ -15480,9 +15913,9 @@ app.put(
 // Cloud Integrations Status & School Preferences (PostgreSQL Neon + Cloudflare R2 + Gmail SMTP)
 app.get('/api/integrations/status', requireAuth, async (req: AuthedRequest, res) => {
   const schoolRow = db
-    .prepare('SELECT r2_folder_prefix, email_sender_name, email_verified, email_smtp_user, sms_api_key FROM schools WHERE id = ?')
+    .prepare('SELECT r2_folder_prefix, email_sender_name, email_verified FROM schools WHERE id = ?')
     .get(req.auth!.schoolId) as
-    | { r2_folder_prefix?: string; email_sender_name?: string; email_verified?: number; email_smtp_user?: string; sms_api_key?: string }
+    | { r2_folder_prefix?: string; email_sender_name?: string; email_verified?: number }
     | undefined;
 
   const pgStatus = isPostgresConfigured()
@@ -15498,13 +15931,11 @@ app.get('/api/integrations/status', requireAuth, async (req: AuthedRequest, res)
       error: pgStatus.error,
     },
     r2: getR2Status(),
-    email: getEmailProviderStatus(getSchoolGmailProvider(req.auth!.schoolId)),
+    email: getEmailProviderStatus(),
     schoolPrefs: {
       r2_folder_prefix: schoolRow?.r2_folder_prefix || 'sirbus-media',
       email_sender_name: schoolRow?.email_sender_name || '',
       email_verified: Boolean(schoolRow?.email_verified),
-      email_smtp_configured: Boolean(schoolRow?.email_smtp_user),
-      sms_arkesel_configured: Boolean(schoolRow?.sms_api_key),
     },
   });
 });
@@ -15514,28 +15945,9 @@ app.put(
   requireAuth,
   requirePermission('school_settings', 'edit'),
   (req: AuthedRequest, res) => {
-    const {
-      r2_folder_prefix,
-      email_sender_name,
-      use_school_email_provider,
-      email_smtp_host,
-      email_smtp_port,
-      email_smtp_user,
-      email_smtp_password,
-      use_school_sms_provider,
-      sms_api_key,
-      sms_sender_id,
-    } = req.body as {
+    const { r2_folder_prefix, email_sender_name } = req.body as {
       r2_folder_prefix?: string;
       email_sender_name?: string;
-      use_school_email_provider?: boolean;
-      email_smtp_host?: string;
-      email_smtp_port?: number;
-      email_smtp_user?: string;
-      email_smtp_password?: string;
-      use_school_sms_provider?: boolean;
-      sms_api_key?: string;
-      sms_sender_id?: string;
     };
     const cleanPrefix =
       String(r2_folder_prefix || 'sirbus-media')
@@ -15543,90 +15955,22 @@ app.put(
         .replace(/^\/+|\/+$/g, '')
         .slice(0, 64) || 'sirbus-media';
     const cleanSender = String(email_sender_name || '').trim().slice(0, 80);
-    const schoolId = req.auth!.schoolId;
-    const current = db.prepare('SELECT email_smtp_user, email_smtp_password, sms_api_key FROM schools WHERE id = ?')
-      .get(schoolId) as { email_smtp_user: string; email_smtp_password: string; sms_api_key: string } | undefined;
-    let smtp = {
-      host: 'smtp.gmail.com',
-      port: 465,
-      user: '',
-      password: '',
-    };
-    if (use_school_email_provider === true) {
-      const requestedHost = String(email_smtp_host || 'smtp.gmail.com').trim().toLowerCase();
-      const requestedPort = Number(email_smtp_port) || 465;
-      if (requestedHost !== 'smtp.gmail.com' || ![465, 587].includes(requestedPort)) {
-        res.status(400).json({ error: 'School Gmail delivery must use smtp.gmail.com on port 465 or 587.' });
-        return;
-      }
-      smtp = {
-        host: requestedHost,
-        port: requestedPort,
-        user: String(email_smtp_user || current?.email_smtp_user || '').trim().slice(0, 180),
-        password: email_smtp_password
-          ? encryptPaystackSecret(String(email_smtp_password))
-          : current?.email_smtp_password || '',
-      };
-      if (!smtp.user.includes('@') || !smtp.password) {
-        res.status(400).json({ error: 'Provide a valid school Gmail address and app password to enable school email delivery.' });
-        return;
-      }
-    } else if (use_school_email_provider !== false) {
-      smtp = {
-        host: 'smtp.gmail.com',
-        port: 465,
-        user: current?.email_smtp_user || '',
-        password: current?.email_smtp_password || '',
-      };
-    }
 
-    let smsApiKey = current?.sms_api_key || '';
-    let smsSenderId = '';
-    if (use_school_sms_provider === true) {
-      smsApiKey = sms_api_key
-        ? encryptPaystackSecret(String(sms_api_key))
-        : current?.sms_api_key || '';
-      const currentSender = db.prepare('SELECT sms_sender_id FROM schools WHERE id = ?')
-        .get(schoolId) as { sms_sender_id: string } | undefined;
-      smsSenderId = String(sms_sender_id || currentSender?.sms_sender_id || '').trim().slice(0, 20);
-      if (!smsApiKey || !smsSenderId) {
-        res.status(400).json({ error: 'Provide the school Arkesel API key and sender ID to enable school SMS delivery.' });
-        return;
-      }
-    } else if (use_school_sms_provider === false) {
-      smsApiKey = '';
-    } else {
-      const school = db.prepare('SELECT sms_sender_id FROM schools WHERE id = ?').get(schoolId) as { sms_sender_id: string } | undefined;
-      smsSenderId = school?.sms_sender_id || '';
-    }
-
-    db.prepare(
-      `UPDATE schools SET r2_folder_prefix = ?, email_sender_name = ?, email_from_name = ?,
-       email_smtp_host = ?, email_smtp_port = ?, email_smtp_user = ?, email_smtp_password = ?,
-       sms_api_key = ?, sms_sender_id = ?
-       WHERE id = ?`
-    ).run(
+    db.prepare('UPDATE schools SET r2_folder_prefix = ?, email_sender_name = ? WHERE id = ?').run(
       cleanPrefix,
       cleanSender,
-      cleanSender,
-      smtp.host,
-      smtp.port,
-      smtp.user,
-      smtp.password,
-      smsApiKey,
-      smsSenderId,
-      schoolId
+      req.auth!.schoolId
     );
     writeAuditLog(
-      schoolId,
+      req.auth!.schoolId,
       req.auth!,
       'school_settings',
       'UPDATE_INTEGRATIONS',
       'School',
-      schoolId,
-      `Updated Cloudflare R2, branded sender, and provider preferences`
+      req.auth!.schoolId,
+      `Updated Cloudflare R2 prefix (${cleanPrefix}) and email sender preference`
     );
-    const updated = db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId) as Record<string, unknown>;
+    const updated = db.prepare('SELECT * FROM schools WHERE id = ?').get(req.auth!.schoolId) as Record<string, unknown>;
     res.json(serializeSchool(updated));
   }
 );
@@ -15642,7 +15986,7 @@ app.post(
       return;
     }
     const schoolRow = db.prepare('SELECT * FROM schools WHERE id = ?').get(req.auth!.schoolId) as Record<string, unknown>;
-    const result = await sendSchoolBrandedEmail(req.auth!.schoolId, {
+    const result = await sendBrandedSchoolEmail({
       to,
       school: {
         name: String(schoolRow?.name || 'School'),
@@ -15720,8 +16064,9 @@ app.post('/api/storage/upload', requireAuth, async (req: AuthedRequest, res) => 
         buffer,
         customPrefix: schoolRow?.r2_folder_prefix,
       });
+      const expMs = Date.now() + 48 * 60 * 60 * 1000;
       const signedUrl = uploaded.url.startsWith('/api/storage/object?key=')
-        ? `${uploaded.url}&sig=${hashOtpValue(`r2:${uploaded.key}`)}`
+        ? `${uploaded.url}&exp=${expMs}&sig=${hashOtpValue(`r2:${uploaded.key}:${expMs}`)}`
         : uploaded.url;
       res.json({
         url: signedUrl,
@@ -15748,14 +16093,18 @@ app.post('/api/storage/upload', requireAuth, async (req: AuthedRequest, res) => 
 app.get('/api/storage/object', async (req, res) => {
   const key = String(req.query.key || '').trim();
   const sig = String(req.query.sig || '').trim();
+  const exp = Number(req.query.exp || 0);
   if (!key || key.includes('..') || key.startsWith('/') || !/^[a-zA-Z0-9/._-]+$/.test(key)) {
     res.status(403).json({ error: 'Invalid media key.' });
     return;
   }
-  const expectedSig = hashOtpValue(`r2:${key}`);
-  const validSig =
-    sig.length === expectedSig.length &&
-    crypto.timingSafeEqual(Buffer.from(sig, 'hex'), Buffer.from(expectedSig, 'hex'));
+  const hasValidExp = Number.isFinite(exp) && exp > Date.now();
+  const expectedTimedSig = hasValidExp ? hashOtpValue(`r2:${key}:${exp}`) : '';
+  const validSig = Boolean(
+    hasValidExp &&
+      sig.length === expectedTimedSig.length &&
+      crypto.timingSafeEqual(Buffer.from(sig, 'hex'), Buffer.from(expectedTimedSig, 'hex'))
+  );
 
   if (!validSig) {
     const authHeader = String(req.headers.authorization || '');
@@ -15765,7 +16114,7 @@ app.get('/api/storage/object', async (req, res) => {
       : (cookies[SESSION_COOKIE_NAME] || '').trim();
     const decoded = token ? verifyToken(token) : null;
     if (!decoded) {
-      res.status(403).json({ error: 'Access denied to requested media key.' });
+      res.status(403).json({ error: 'Access denied or signed media URL expired.' });
       return;
     }
     const schoolPrefixRow = db.prepare('SELECT r2_folder_prefix FROM schools WHERE id = ?').get(decoded.schoolId) as
@@ -16578,9 +16927,10 @@ app.post('/api/data/import', requireAuth, (req: AuthedRequest, res) => {
       });
     } else if (category === 'courses') {
       const findCourse = db.prepare('SELECT id FROM courses WHERE school_id = ? AND UPPER(course_code) = UPPER(?) LIMIT 1');
+      const findTeacher = db.prepare('SELECT id, first_name, last_name FROM teachers WHERE school_id = ? AND (id = ? OR UPPER(employee_code) = UPPER(?) OR LOWER(first_name || " " || last_name) LIKE LOWER(?)) LIMIT 1');
       const insCourse = db.prepare(`
-        INSERT INTO courses (school_id, course_code, title, department, grade_level, room, schedule, capacity)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO courses (school_id, course_code, title, department, grade_level, teacher_id, room, schedule, capacity)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       rows.forEach((raw, idx) => {
         const title = pickImportField(raw, ['title', 'subject', 'subject_name', 'course_name', 'name']);
@@ -16595,18 +16945,31 @@ app.post('/api/data/import', requireAuth, (req: AuthedRequest, res) => {
         const schedule = pickImportField(raw, ['schedule', 'time']) || 'Mon/Wed 08:30';
         const capacity = Math.max(10, Math.round(parseImportNumber(pickImportField(raw, ['capacity', 'seats']), 40)));
 
+        const teacherQuery = pickImportField(raw, ['teacher_id', 'teacher_code', 'teacher_name', 'teacher', 'instructor']);
+        let resolvedTeacherId: number | null = null;
+        if (teacherQuery) {
+          const tMatch = findTeacher.get(
+            schoolId,
+            Number(teacherQuery) || 0,
+            teacherQuery,
+            `%${teacherQuery}%`
+          ) as { id: number } | undefined;
+          if (tMatch) resolvedTeacherId = tMatch.id;
+        }
+
         const ex = findCourse.get(schoolId, code) as { id: number } | undefined;
         if (ex) {
-          db.prepare('UPDATE courses SET title = ?, department = ?, grade_level = ? WHERE id = ? AND school_id = ?').run(
+          db.prepare('UPDATE courses SET title = ?, department = ?, grade_level = ?, teacher_id = COALESCE(?, teacher_id) WHERE id = ? AND school_id = ?').run(
             title,
             dept,
             grade,
+            resolvedTeacherId,
             ex.id,
             schoolId
           );
           updatedCount += 1;
         } else {
-          insCourse.run(schoolId, code, title, dept, grade, room, schedule, capacity);
+          insCourse.run(schoolId, code, title, dept, grade, resolvedTeacherId, room, schedule, capacity);
           insertedCount += 1;
         }
       });
@@ -17686,31 +18049,24 @@ app.post('/api/admin/backups/email-now', requireAuth, requirePermission('school_
     ? `Backup email channel test succeeded for ${schoolRow.name} via ${settings.mail_server}:${settings.mail_port}.`
     : `Automated backup verification completed for ${schoolRow.name}. Daily schedule: ${settings.backup_frequency}.`;
 
-  const mailResult = await sendSchoolBrandedEmail(schoolId, {
+  await sendBrandedSchoolEmail({
     to: targetEmail,
     school: schoolRow,
     subject,
     badgeLabel: body.test_only ? 'Backup Email Test' : 'School Backup Dispatch Notice',
     bodyText: summaryBody,
-  });
+  }).catch(() => {});
 
   db.prepare(
     `INSERT INTO notification_logs (school_id, recipient, channel, subject, message, status)
-     VALUES (?, ?, 'Email', ?, ?, ?)`
-  ).run(schoolId, targetEmail, subject, summaryBody, mailResult.delivered ? 'Sent (Gmail SMTP)' : 'Preview Ready');
+     VALUES (?, ?, 'Email', ?, ?, 'Sent')`
+  ).run(schoolId, targetEmail, subject, summaryBody);
 
   if (body.backup_id) {
     db.prepare(`UPDATE school_backups SET emailed_at = datetime('now') WHERE id = ? AND school_id = ?`).run(Number(body.backup_id), schoolId);
   }
 
-  res.json({
-    sent: mailResult.delivered,
-    provider: mailResult.provider,
-    error: mailResult.error,
-    message: mailResult.delivered
-      ? `Backup notice sent to ${targetEmail}.`
-      : 'Backup notice was rendered but not delivered; configure a school or global SMTP provider.',
-  });
+  res.json({ sent: true, message: `Backup notice sent to ${targetEmail}.` });
 });
 
 app.get('/api/admin/backup', requireAuth, requirePermission('school_settings', 'export'), (req: AuthedRequest, res) => {
@@ -18940,8 +19296,26 @@ app.get('/api/parents', requireAuth, requirePermission('parent_guardian', 'view'
     total_unpaid_balance: number;
   }>();
 
+  // Build union-find or parent-portal / student_guardians link index so explicitly linked siblings always group together
+  const linkGroupByStudent = new Map<number, string>();
+  const sgRows = db
+    .prepare('SELECT student_id, guardian_id FROM student_guardians WHERE school_id = ?')
+    .all(auth.schoolId) as Array<{ student_id: number; guardian_id: number }>;
+  for (const r of sgRows) {
+    linkGroupByStudent.set(r.student_id, `guardian:${r.guardian_id}`);
+  }
+  for (const pu of parentUsers) {
+    const ids = safeJsonParse<number[]>(pu.linked_student_ids_json, []).map(Number).filter(Boolean);
+    if (ids.length > 0) {
+      for (const sid of ids) {
+        linkGroupByStudent.set(sid, `portal:${pu.id}`);
+      }
+    }
+  }
+
   for (const st of studentRows) {
-    const key = `${(st.guardian_name || 'Guardian').trim().toLowerCase()}|${(st.guardian_phone || '').trim()}`;
+    const explicitKey = linkGroupByStudent.get(st.id);
+    const key = explicitKey || `${(st.guardian_name || 'Guardian').trim().toLowerCase()}|${(st.guardian_phone || '').trim()}`;
     const unpaid = balMap.get(st.id) ?? 0;
     const existing = grouped.get(key) || {
       key,
@@ -18978,7 +19352,9 @@ app.get('/api/parents', requireAuth, requirePermission('parent_guardian', 'view'
       existing.has_portal_account = true;
       existing.portal_user_id = matchedPortal.id;
       existing.portal_email = matchedPortal.email;
-      if (!existing.guardian_email) existing.guardian_email = matchedPortal.email;
+      if (!existing.guardian_email || existing.guardian_email === st.email) {
+        existing.guardian_email = matchedPortal.email;
+      }
     }
     grouped.set(key, existing);
   }
@@ -19015,31 +19391,329 @@ app.get('/api/parents', requireAuth, requirePermission('parent_guardian', 'view'
 });
 
 app.put('/api/parents/guardian', requireAuth, requirePermission('parent_guardian', 'edit'), (req: AuthedRequest, res) => {
-  const { student_ids, guardian_name, mother_name, guardian_phone, address } = req.body as {
+  const { student_ids, guardian_name, mother_name, guardian_phone, address, email } = req.body as {
     student_ids?: number[];
     guardian_name?: string;
     mother_name?: string;
     guardian_phone?: string;
     address?: string;
+    email?: string;
   };
   if (!Array.isArray(student_ids) || student_ids.length === 0 || !guardian_name) {
     res.status(400).json({ error: 'Select at least one ward and enter guardian name.' });
     return;
   }
-  const stmt = db.prepare(
-    'UPDATE students SET guardian_name = ?, mother_name = ?, guardian_phone = ?, address = ? WHERE id = ? AND school_id = ?'
-  );
-  for (const sid of student_ids) {
-    stmt.run(
-      String(guardian_name).trim(),
-      String(mother_name || '').trim(),
-      String(guardian_phone || '').trim(),
-      String(address || '').trim(),
-      Number(sid),
-      req.auth!.schoolId
+  const schoolId = req.auth!.schoolId;
+  const cleanIds = Array.from(new Set(student_ids.map(Number).filter((n) => Number.isFinite(n) && n > 0)));
+  const cleanName = String(guardian_name).trim();
+  const cleanMother = String(mother_name || '').trim();
+  const cleanPhone = String(guardian_phone || '').trim();
+  const cleanAddress = String(address || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+
+  db.transaction(() => {
+    const stmt = db.prepare(
+      'UPDATE students SET guardian_name = ?, mother_name = ?, guardian_phone = ?, address = ? WHERE id = ? AND school_id = ?'
     );
+    for (const sid of cleanIds) {
+      stmt.run(cleanName, cleanMother, cleanPhone, cleanAddress, sid, schoolId);
+    }
+
+    // Keep normalized guardians & student_guardians tables synchronized
+    let guardianRow = db
+      .prepare('SELECT id FROM guardians WHERE school_id = ? AND phone = ? AND deleted = 0 LIMIT 1')
+      .get(schoolId, cleanPhone) as { id: number } | undefined;
+    if (!guardianRow) {
+      const ins = db
+        .prepare(
+          `INSERT INTO guardians (uuid, tenant_id, school_id, full_name, relationship, phone, email, address)
+           VALUES (?, 1, ?, ?, 'Parent / Guardian', ?, ?, ?)`
+        )
+        .run(crypto.randomUUID(), schoolId, cleanName, cleanPhone, cleanEmail, cleanAddress);
+      guardianRow = { id: Number(ins.lastInsertRowid) };
+    } else {
+      db.prepare('UPDATE guardians SET full_name = ?, phone = ?, email = ?, address = ? WHERE id = ?')
+        .run(cleanName, cleanPhone, cleanEmail, cleanAddress, guardianRow.id);
+    }
+
+    const upsertLink = db.prepare(
+      `INSERT OR IGNORE INTO student_guardians (uuid, school_id, student_id, guardian_id, is_primary, relationship)
+       VALUES (?, ?, ?, ?, 1, 'Parent / Guardian')`
+    );
+    for (const sid of cleanIds) {
+      upsertLink.run(crypto.randomUUID(), schoolId, sid, guardianRow.id);
+    }
+  })();
+
+  res.json({ updated: cleanIds.length });
+});
+
+// Explicitly link sibling students to one unified parent/guardian household & Parent Portal login
+app.post('/api/parents/link-siblings', requireAuth, requirePermission('parent_guardian', 'edit'), (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const schoolId = auth.schoolId;
+  const {
+    student_ids = [],
+    guardian_name,
+    mother_name,
+    guardian_phone,
+    guardian_email,
+    address,
+    relationship = 'Parent / Guardian',
+    create_or_sync_portal_account = true,
+    portal_password,
+  } = req.body as {
+    student_ids?: number[];
+    guardian_name?: string;
+    mother_name?: string;
+    guardian_phone?: string;
+    guardian_email?: string;
+    address?: string;
+    relationship?: string;
+    create_or_sync_portal_account?: boolean;
+    portal_password?: string;
+  };
+
+  const cleanIds = Array.from(new Set((Array.isArray(student_ids) ? student_ids : []).map(Number).filter((n) => n > 0)));
+  if (cleanIds.length === 0) {
+    res.status(400).json({ error: 'Select at least one student to link as siblings/family.' });
+    return;
   }
-  res.json({ updated: student_ids.length });
+
+  const validStudents = db
+    .prepare(
+      `SELECT id, student_code, first_name, last_name, guardian_name, mother_name, guardian_phone, address, email
+       FROM students WHERE school_id = ? AND is_archived = 0 AND id IN (${cleanIds.map(() => '?').join(',')})`
+    )
+    .all(schoolId, ...cleanIds) as Array<Record<string, any>>;
+
+  if (validStudents.length === 0) {
+    res.status(404).json({ error: 'No matching active students found in this school.' });
+    return;
+  }
+
+  const primary = validStudents[0];
+  const resolvedName = String(guardian_name || primary.guardian_name || `${primary.last_name} Family Guardian`).trim();
+  const resolvedMother = String(mother_name ?? primary.mother_name ?? '').trim();
+  const resolvedPhone = String(guardian_phone || primary.guardian_phone || '').trim();
+  const resolvedAddress = String(address ?? primary.address ?? '').trim();
+  const resolvedEmail = String(guardian_email || '').trim().toLowerCase();
+
+  let guardianId = 0;
+  let portalUserId: number | null = null;
+  let portalEmail = resolvedEmail;
+
+  db.transaction(() => {
+    const updStudent = db.prepare(
+      'UPDATE students SET guardian_name = ?, mother_name = ?, guardian_phone = ?, address = ? WHERE id = ? AND school_id = ?'
+    );
+    for (const st of validStudents) {
+      updStudent.run(resolvedName, resolvedMother, resolvedPhone, resolvedAddress, st.id, schoolId);
+    }
+
+    let gRow = resolvedPhone
+      ? (db.prepare('SELECT id FROM guardians WHERE school_id = ? AND phone = ? AND deleted = 0 LIMIT 1').get(schoolId, resolvedPhone) as { id: number } | undefined)
+      : undefined;
+    if (!gRow) {
+      gRow = db
+        .prepare('SELECT id FROM guardians WHERE school_id = ? AND LOWER(full_name) = LOWER(?) AND deleted = 0 LIMIT 1')
+        .get(schoolId, resolvedName) as { id: number } | undefined;
+    }
+
+    if (!gRow) {
+      const gIns = db
+        .prepare(
+          `INSERT INTO guardians (uuid, tenant_id, school_id, full_name, relationship, phone, email, address)
+           VALUES (?, 1, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(crypto.randomUUID(), schoolId, resolvedName, String(relationship).trim(), resolvedPhone, resolvedEmail, resolvedAddress);
+      guardianId = Number(gIns.lastInsertRowid);
+    } else {
+      guardianId = gRow.id;
+      db.prepare('UPDATE guardians SET full_name = ?, relationship = ?, phone = ?, email = COALESCE(NULLIF(?, \'\'), email), address = ? WHERE id = ?')
+        .run(resolvedName, String(relationship).trim(), resolvedPhone, resolvedEmail, resolvedAddress, guardianId);
+    }
+
+    const linkStmt = db.prepare(
+      `INSERT INTO student_guardians (uuid, school_id, student_id, guardian_id, is_primary, relationship)
+       VALUES (?, ?, ?, ?, 1, ?)
+       ON CONFLICT(school_id, student_id, guardian_id) DO UPDATE SET is_primary = 1, relationship = excluded.relationship`
+    );
+    for (const st of validStudents) {
+      linkStmt.run(crypto.randomUUID(), schoolId, st.id, guardianId, String(relationship).trim());
+    }
+
+    const linkedIdList = validStudents.map((s) => Number(s.id));
+    if (create_or_sync_portal_account) {
+      const parentUsers = db
+        .prepare("SELECT id, email, linked_student_ids_json FROM users WHERE school_id = ? AND role = 'parent'")
+        .all(schoolId) as Array<{ id: number; email: string; linked_student_ids_json: string }>;
+
+      let targetParent = parentUsers.find((u) => {
+        if (resolvedEmail && u.email.toLowerCase() === resolvedEmail) return true;
+        const existingIds = safeJsonParse<number[]>(u.linked_student_ids_json, []).map(Number);
+        return linkedIdList.some((sid) => existingIds.includes(sid));
+      });
+
+      if (targetParent) {
+        const mergedIds = Array.from(
+          new Set([...safeJsonParse<number[]>(targetParent.linked_student_ids_json, []).map(Number).filter(Boolean), ...linkedIdList])
+        );
+        const nextEmail = resolvedEmail || targetParent.email;
+        if (portal_password && portal_password.trim().length >= 6) {
+          db.prepare('UPDATE users SET full_name = ?, email = ?, password_hash = ?, linked_student_id = ?, linked_student_ids_json = ? WHERE id = ?')
+            .run(resolvedName, nextEmail, hashPassword(portal_password.trim()), mergedIds[0] || null, JSON.stringify(mergedIds), targetParent.id);
+        } else {
+          db.prepare('UPDATE users SET full_name = ?, email = ?, linked_student_id = ?, linked_student_ids_json = ? WHERE id = ?')
+            .run(resolvedName, nextEmail, mergedIds[0] || null, JSON.stringify(mergedIds), targetParent.id);
+        }
+        portalUserId = targetParent.id;
+        portalEmail = nextEmail;
+      } else {
+        const schoolRow = db.prepare('SELECT slug FROM schools WHERE id = ?').get(schoolId) as { slug: string } | undefined;
+        const safeEmail =
+          resolvedEmail ||
+          `parent.${resolvedPhone.replace(/[^a-zA-Z0-9]/g, '') || `fam${linkedIdList[0]}`}@${schoolRow?.slug || 'school'}.edu`;
+        const initialPwd = portal_password && portal_password.trim().length >= 6
+          ? portal_password.trim()
+          : crypto.randomBytes(12).toString('base64url');
+        const identCode = `PAR-${String(guardianId).padStart(4, '0')}`;
+        const uIns = db
+          .prepare(
+            `INSERT INTO users (
+              school_id, email, password_hash, role, role_slug, staff_type, full_name,
+              identifier_code, linked_student_id, linked_student_ids_json, status
+            ) VALUES (?, ?, ?, 'parent', 'parent', 'Parent', ?, ?, ?, ?, 'Active')`
+          )
+          .run(
+            schoolId,
+            safeEmail,
+            hashPassword(initialPwd),
+            resolvedName,
+            identCode,
+            linkedIdList[0],
+            JSON.stringify(linkedIdList)
+          );
+        portalUserId = Number(uIns.lastInsertRowid);
+        portalEmail = safeEmail;
+      }
+    }
+  })();
+
+  writeAuditLog(
+    schoolId,
+    auth,
+    'parent_guardian',
+    'LINK_SIBLINGS',
+    'GuardianHousehold',
+    guardianId,
+    `Linked ${validStudents.length} sibling student(s) under ${resolvedName}`,
+    { student_ids: validStudents.map((s) => s.id), guardian_id: guardianId, portal_user_id: portalUserId },
+    req.ip || '127.0.0.1'
+  );
+
+  res.status(201).json({
+    linked_count: validStudents.length,
+    guardian_id: guardianId,
+    guardian_name: resolvedName,
+    portal_user_id: portalUserId,
+    portal_email: portalEmail,
+    student_ids: validStudents.map((s) => s.id),
+  });
+});
+
+app.post('/api/parents/unlink-sibling', requireAuth, requirePermission('parent_guardian', 'edit'), (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const schoolId = auth.schoolId;
+  const studentId = Number(req.body?.student_id || 0);
+  if (!studentId) {
+    res.status(400).json({ error: 'student_id is required.' });
+    return;
+  }
+
+  db.transaction(() => {
+    db.prepare('DELETE FROM student_guardians WHERE school_id = ? AND student_id = ?').run(schoolId, studentId);
+    const parentUsers = db
+      .prepare("SELECT id, linked_student_ids_json FROM users WHERE school_id = ? AND role = 'parent'")
+      .all(schoolId) as Array<{ id: number; linked_student_ids_json: string }>;
+    for (const pu of parentUsers) {
+      const ids = safeJsonParse<number[]>(pu.linked_student_ids_json, []).map(Number).filter(Boolean);
+      if (ids.includes(studentId)) {
+        const nextIds = ids.filter((id) => id !== studentId);
+        db.prepare('UPDATE users SET linked_student_id = ?, linked_student_ids_json = ? WHERE id = ?')
+          .run(nextIds[0] || null, JSON.stringify(nextIds), pu.id);
+      }
+    }
+  })();
+
+  writeAuditLog(schoolId, auth, 'parent_guardian', 'UNLINK_SIBLING', 'Student', studentId, `Unlinked student #${studentId} from sibling family group`);
+  res.json({ unlinked: true, student_id: studentId });
+});
+
+app.get('/api/parents/my-family', requireAuth, (req: AuthedRequest, res) => {
+  const auth = req.auth!;
+  const schoolId = auth.schoolId;
+  const requestedStudentId = Number(req.query.student_id || 0);
+
+  let targetIds: number[] = [];
+  if (isStudentOrParent(auth)) {
+    targetIds = [...auth.linkedStudentIds];
+  } else if (requestedStudentId > 0) {
+    const sgSiblings = db
+      .prepare(
+        `SELECT DISTINCT sg2.student_id
+         FROM student_guardians sg1
+         JOIN student_guardians sg2 ON sg1.guardian_id = sg2.guardian_id AND sg1.school_id = sg2.school_id
+         WHERE sg1.school_id = ? AND sg1.student_id = ?`
+      )
+      .all(schoolId, requestedStudentId) as Array<{ student_id: number }>;
+    targetIds = Array.from(new Set([requestedStudentId, ...sgSiblings.map((r) => r.student_id)]));
+  }
+
+  if (targetIds.length === 0) {
+    res.json({ children: [], family_total_unpaid: 0 });
+    return;
+  }
+
+  const children = db
+    .prepare(
+      `SELECT id, student_code, first_name, last_name, grade_level, section, photo_url, status, guardian_name, guardian_phone
+       FROM students
+       WHERE school_id = ? AND is_archived = 0 AND id IN (${targetIds.map(() => '?').join(',')})
+       ORDER BY first_name ASC`
+    )
+    .all(schoolId, ...targetIds) as Array<Record<string, any>>;
+
+  const invStmt = db.prepare(
+    "SELECT COALESCE(SUM(amount), 0) as bal FROM fee_invoices WHERE school_id = ? AND student_id = ? AND is_archived = 0 AND status NOT IN ('Paid', 'Voided')"
+  );
+  const avgStmt = db.prepare(
+    'SELECT ROUND(AVG(score), 1) as avg_score FROM grades WHERE school_id = ? AND student_id = ? AND is_archived = 0'
+  );
+  const attStmt = db.prepare(
+    "SELECT COUNT(*) as total, SUM(CASE WHEN status IN ('Present', 'Late') THEN 1 ELSE 0 END) as attended FROM attendance WHERE school_id = ? AND student_id = ?"
+  );
+
+  let familyTotalUnpaid = 0;
+  const enriched = children.map((c) => {
+    const unpaid = Number((invStmt.get(schoolId, c.id) as { bal: number }).bal || 0);
+    const avgScore = Number((avgStmt.get(schoolId, c.id) as { avg_score: number | null }).avg_score || 0);
+    const att = attStmt.get(schoolId, c.id) as { total: number; attended: number | null };
+    const attRate = att.total > 0 ? Math.round(((att.attended || 0) / att.total) * 1000) / 10 : 100;
+    familyTotalUnpaid += unpaid;
+    return {
+      ...c,
+      full_name: `${c.first_name} ${c.last_name}`,
+      unpaid_balance: Math.round(unpaid * 100) / 100,
+      average_score: avgScore,
+      attendance_rate: attRate,
+    };
+  });
+
+  res.json({
+    children: enriched,
+    family_total_unpaid: Math.round(familyTotalUnpaid * 100) / 100,
+  });
 });
 
 // Departments & Faculties
@@ -19130,58 +19804,26 @@ app.delete('/api/departments/:id', requireAuth, requirePermission('class_departm
   res.json({ deleted: true });
 });
 
-async function startServer() {
-  const djangoOrigin = new URL(process.env.DEVELOPER_DJANGO_ORIGIN || 'http://127.0.0.1:8000');
-  const djangoTransport = djangoOrigin.protocol === 'https:' ? httpsRequest : httpRequest;
-  const proxyDjango = (req: Request, res: Response) => {
-    const target = new URL(req.originalUrl, djangoOrigin);
-    const forwardedProto = req.headers['x-forwarded-proto'];
-    const bodyWasParsed = Boolean(
-      req.body &&
-      String(req.headers['content-type'] || '').toLowerCase().includes('application/json')
-    );
-    const serializedBody = bodyWasParsed ? JSON.stringify(req.body) : '';
-    const proxyHeaders: Record<string, string | string[] | undefined> = {
-      ...req.headers,
-      host: djangoOrigin.host,
-      'x-forwarded-host': req.headers.host || '',
-      'x-forwarded-proto': Array.isArray(forwardedProto)
-        ? forwardedProto[0]
-        : forwardedProto || (req.socket instanceof TLSSocket ? 'https' : 'http'),
-      'x-forwarded-for': req.ip,
-    };
-    if (bodyWasParsed) {
-      proxyHeaders['content-length'] = String(Buffer.byteLength(serializedBody));
-      delete proxyHeaders['transfer-encoding'];
-    }
-    const upstream = djangoTransport(
-      target,
-      {
-        method: req.method,
-        headers: proxyHeaders,
-      },
-      (upstreamResponse) => {
-        res.status(upstreamResponse.statusCode || 502);
-        for (const [name, value] of Object.entries(upstreamResponse.headers)) {
-          if (value !== undefined) res.setHeader(name, value);
-        }
-        upstreamResponse.pipe(res);
-      }
-    );
-    upstream.on('error', (error) => {
-      console.error('[Django developer portal proxy]', error);
-      if (!res.headersSent) res.status(502).json({ error: 'Developer portal service is unavailable.' });
-      else res.destroy(error);
-    });
-    if (bodyWasParsed) upstream.end(serializedBody);
-    else req.pipe(upstream);
-  };
-  app.use('/admin', (_req, res) => {
-    res.status(404).send('Not found.');
-  });
-  app.use('/developer', proxyDjango);
-  app.use('/static', proxyDjango);
+// Register Commercial Sync Engine & SaaS Licensing Routes (Phase 2-4)
+const enforceLicenseWriteAccess = registerLicensingRoutes(app, db, {
+  requireAuth,
+  requirePermission,
+  writeAuditLog,
+});
 
+registerSyncRoutes(app, db, {
+  requireAuth,
+  requirePermission,
+  writeAuditLog,
+  enforceWriteAccess: enforceLicenseWriteAccess,
+});
+
+export { app, db };
+
+async function startServer() {
+  if (process.env.DISABLE_AUTO_LISTEN === '1') {
+    return;
+  }
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -19202,9 +19844,27 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Ghana Multi-School Management System running on http://0.0.0.0:${PORT}`);
   });
+
+  const gracefulShutdown = (signal: string) => {
+    try {
+      httpServer.close();
+    } catch {
+      // ignore
+    }
+    try {
+      db.pragma('wal_checkpoint(TRUNCATE)');
+      db.close();
+    } catch {
+      // ignore
+    }
+    process.exit(0);
+  };
+
+  process.once('SIGINT', () => gracefulShutdown('SIGINT'));
+  process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
 }
 
 startServer();

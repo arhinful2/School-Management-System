@@ -69,6 +69,15 @@ export function NewAdmissionView({ school, activeClassNames, prefillEnquiry, onS
   const [lookingUp, setLookingUp] = useState(false);
   const [lookupStatus, setLookupStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
+  const [existingStudents, setExistingStudents] = useState<Student[]>([]);
+  const [siblingOfStudentId, setSiblingOfStudentId] = useState<number>(0);
+
+  useEffect(() => {
+    api
+      .getStudents()
+      .then((list) => setExistingStudents(Array.isArray(list) ? list.filter((s) => s.is_archived !== 1) : []))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (activeClassNames.length > 0 && !activeClassNames.includes(form.grade_level)) {
@@ -185,6 +194,7 @@ export function NewAdmissionView({ school, activeClassNames, prefillEnquiry, onS
         photo_url: form.photo_url,
         remarks: form.remarks,
         portal_password: form.portal_password || undefined,
+        sibling_of_student_id: siblingOfStudentId || undefined,
       });
       if (prefillEnquiry) {
         await api.updateEnquiryStatus(prefillEnquiry.id, 'Admitted');
@@ -192,6 +202,7 @@ export function NewAdmissionView({ school, activeClassNames, prefillEnquiry, onS
       setCreatedCode(created.student_code);
       setCreatedStudent(created);
       setLookupStatus(null);
+      setSiblingOfStudentId(0);
       setForm({ ...initialForm, grade_level: defaultClass });
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Unable to register student');
@@ -427,6 +438,41 @@ export function NewAdmissionView({ school, activeClassNames, prefillEnquiry, onS
             />
             <p className="mt-1 text-[11px] text-slate-500">
               Each student has a unique PEN number within your school when assigned.
+            </p>
+          </div>
+
+          <div className="lg:col-span-2">
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-600 mb-1">
+              Sibling of Existing Student (Optional Family Link)
+            </label>
+            <select
+              value={siblingOfStudentId}
+              onChange={(e) => {
+                const sid = Number(e.target.value || 0);
+                setSiblingOfStudentId(sid);
+                const ref = existingStudents.find((s) => s.id === sid);
+                if (ref) {
+                  setForm((prev) => ({
+                    ...prev,
+                    guardian_name: prev.guardian_name || ref.guardian_name || '',
+                    mother_name: prev.mother_name || ref.mother_name || '',
+                    phone: prev.phone || ref.guardian_phone || ref.phone || '',
+                    alt_phone: prev.alt_phone || ref.guardian_phone || '',
+                    address: prev.address || ref.address || '',
+                  }));
+                }
+              }}
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#047857]"
+            >
+              <option value={0}>— Not linked to an existing sibling —</option>
+              {existingStudents.slice(0, 150).map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.first_name} {s.last_name} ({s.student_code} · {s.grade_level}) — Guardian: {s.guardian_name || 'N/A'}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Selecting a sibling copies guardian contacts and links this child to the same Parent Portal login automatically.
             </p>
           </div>
         </div>

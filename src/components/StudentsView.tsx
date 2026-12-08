@@ -769,6 +769,38 @@ export function StudentsView({
               </dl>
             </div>
 
+            {dossier.siblings && dossier.siblings.length > 0 && (
+              <div>
+                <h3 className="text-xs font-semibold text-slate-900 uppercase tracking-wider mb-2">
+                  Linked Siblings ({dossier.siblings.length} in Same Family / Household)
+                </h3>
+                <div className="border border-emerald-200 bg-emerald-50/40 rounded-lg divide-y divide-emerald-100">
+                  {dossier.siblings.map((sib) => (
+                    <div key={sib.id} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
+                      <div className="flex items-center gap-2.5">
+                        <Avatar name={`${sib.first_name} ${sib.last_name}`} photoUrl={sib.photo_url} size="xs" />
+                        <div>
+                          <p className="font-semibold text-slate-900">
+                            {sib.first_name} {sib.last_name}
+                          </p>
+                          <p className="text-slate-500 font-mono">
+                            {sib.student_code} · {sib.grade_level} {sib.section}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void openDossierById(sib.id)}
+                        className="px-2.5 py-1 text-[11px] font-semibold text-[#047857] bg-white border border-emerald-200 hover:bg-emerald-50 rounded-md"
+                      >
+                        Open Sibling
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div>
               <h3 className="text-xs font-semibold text-slate-900 uppercase tracking-wider mb-2">
                 Academic Grades (30/70)

@@ -684,7 +684,7 @@ export function AdminGovernanceView({
 
   async function handleDownloadRecoveryKey() {
     setBanner(null);
-    const progId = actionProgressBus.start('Generating Recovery Key...', 'HMAC-SHA256 tenant key');
+    const progId = actionProgressBus.start('Generating Recovery Key...', 'HMAC-SHA256 school key');
     try {
       const res = await api.downloadBackupRecoveryKey();
       const body = [
@@ -1562,7 +1562,7 @@ export function AdminGovernanceView({
                 <div>
                   <h3 className="font-display text-sm font-bold text-slate-900">Download Full Backup</h3>
                   <p className="text-xs text-slate-600 mt-0.5">
-                    Fresh verified tenant backup right now — configuration, classes, modules, roles &amp; subjects. Keep a copy off-site.
+                    Fresh verified school database backup right now — configuration, classes, modules, roles &amp; subjects. Keep a copy off-site.
                   </p>
                 </div>
               </div>
@@ -1615,7 +1615,7 @@ export function AdminGovernanceView({
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 mt-1">
-                    A verified Pre-Restore safety snapshot of your current configuration is created automatically before overwriting anything. Cross-tenant backups are strictly rejected.
+                    A verified Pre-Restore safety snapshot of your current configuration is created automatically before overwriting anything. Encrypted school backups are strictly verified.
                   </p>
                 </div>
               </div>
@@ -1691,7 +1691,7 @@ export function AdminGovernanceView({
               <div>
                 <h3 className="font-display text-sm font-bold text-slate-900">Backup Recovery Key</h3>
                 <p className="text-xs text-slate-600 mt-0.5 max-w-2xl">
-                  All tenant backups are protected with a unique school recovery key ({recoveryKeyHint || 'HMAC-SHA256'}).
+                  All school database backups are encrypted with your private school recovery key ({recoveryKeyHint || 'HMAC-SHA256'}).
                   Download it once and store it safely in cloud storage or email separately from your backup files.
                 </p>
               </div>

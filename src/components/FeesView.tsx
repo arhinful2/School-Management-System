@@ -108,6 +108,36 @@ export function FeesView({
   const [pendingRecovery, setPendingRecovery] = useState<PendingPaymentRecoveryItem[]>([]);
   const [recoveryBusyRef, setRecoveryBusyRef] = useState<string | null>(null);
 
+  const [viewTab, setViewTab] = useState<'invoices' | 'installments' | 'scholarships'>('invoices');
+  const [installments, setInstallments] = useState<FeeInstallmentPlan[]>([]);
+  const [scholarships, setScholarships] = useState<ScholarshipRecord[]>([]);
+  const [installmentStatusFilter, setInstallmentStatusFilter] = useState<'All' | 'Pending' | 'Paid' | 'Overdue'>('All');
+
+  const [partialPayTarget, setPartialPayTarget] = useState<FeeInvoice | null>(null);
+  const [partialAmount, setPartialAmount] = useState('');
+  const [partialMethod, setPartialMethod] = useState('Cash');
+  const [partialNote, setPartialNote] = useState('');
+  const [submittingPartial, setSubmittingPartial] = useState(false);
+
+  const [splitTarget, setSplitTarget] = useState<FeeInvoice | null>(null);
+  const [splitCount, setSplitCount] = useState(3);
+  const [splitParts, setSplitParts] = useState<Array<{ due_date: string; amount: number }>>([]);
+  const [submittingSplit, setSubmittingSplit] = useState(false);
+
+  const [scholarshipModalOpen, setScholarshipModalOpen] = useState(false);
+  const [scholarshipForm, setScholarshipForm] = useState<CreateScholarshipPayload>({
+    student_id: 0,
+    scholarship_name: '',
+    donor_or_type: 'Merit',
+    discount_type: 'Percentage',
+    discount_value: 25,
+    academic_year: school?.academic_year || '2025/2026',
+    term: school?.current_term || 'Term 2',
+    notes: '',
+    apply_to_invoices: true,
+  });
+  const [submittingScholarship, setSubmittingScholarship] = useState(false);
+
   async function handlePayViaGateway(e: React.FormEvent) {
     e.preventDefault();
     if (!gatewayModalInvoice) return;
@@ -172,9 +202,11 @@ export function FeesView({
     setLoading(true);
     setError(null);
     try {
-      const [invRes, recData] = await Promise.all([
+      const [invRes, recData, instData, scholData] = await Promise.all([
         api.getInvoicesPaginated({ status: statusFilter, q: query, page, limit }),
         api.getPendingRecoveryTransactions().catch(() => [] as PendingPaymentRecoveryItem[]),
+        api.getAllFeeInstallments({ status: installmentStatusFilter }).catch(() => [] as FeeInstallmentPlan[]),
+        api.getScholarships().catch(() => [] as ScholarshipRecord[]),
       ]);
       setInvoices(invRes.items || []);
       setTotal(invRes.total || 0);
@@ -187,12 +219,14 @@ export function FeesView({
         });
       }
       setPendingRecovery(recData);
+      setInstallments(instData);
+      setScholarships(scholData);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load fee ledger');
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, query, page, limit]);
+  }, [statusFilter, query, page, limit, installmentStatusFilter]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -276,8 +310,144 @@ export function FeesView({
   const totalCollected = summary.totalCollected;
   const totalOutstanding = summary.totalOutstanding;
 
+  function openSplitModal(inv: FeeInvoice, count = 3) {
+    const netAmount = Math.max(0, inv.amount - Number(inv.scholarship_deduction || 0));
+    const each = Math.round((netAmount / count) * 100) / 100;
+    const parts = Array.from({ length: count }, (_, idx) => {
+      const due = new Date(Date.now() + (idx + 1) * 30 * 86400000).toISOString().slice(0, 10);
+      const val =
+        idx === count - 1 ? Math.round((netAmount - each * (count - 1)) * 100) / 100 : each;
+      return { due_date: due, amount: val };
+    });
+    setSplitTarget(inv);
+    setSplitCount(count);
+    setSplitParts(parts);
+  }
+
+  async function handleConfirmSplit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!splitTarget) return;
+    setSubmittingSplit(true);
+    setError(null);
+    try {
+      await api.createInvoiceInstallmentPlan(splitTarget.id, {
+        installments_count: splitParts.length,
+        installments: splitParts,
+      });
+      setSplitTarget(null);
+      setGatewaySuccessMsg(`Installment schedule saved for ${splitTarget.invoice_number}.`);
+      await loadData();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to save installment schedule');
+    } finally {
+      setSubmittingSplit(false);
+    }
+  }
+
+  async function handleConfirmPartialPay(e: React.FormEvent) {
+    e.preventDefault();
+    if (!partialPayTarget) return;
+    setSubmittingPartial(true);
+    setError(null);
+    try {
+      await api.payInvoicePartial(partialPayTarget.id, {
+        amount: Number(partialAmount),
+        payment_method: partialMethod,
+        note: partialNote,
+      });
+      setGatewaySuccessMsg(`Recorded partial payment of ${formatMoney(Number(partialAmount))} on ${partialPayTarget.invoice_number}.`);
+      setPartialPayTarget(null);
+      setPartialAmount('');
+      setPartialNote('');
+      await loadData();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to record partial payment');
+    } finally {
+      setSubmittingPartial(false);
+    }
+  }
+
+  async function handleCreateScholarship(e: React.FormEvent) {
+    e.preventDefault();
+    setSubmittingScholarship(true);
+    setError(null);
+    try {
+      await api.createScholarship(scholarshipForm);
+      setScholarshipModalOpen(false);
+      setGatewaySuccessMsg(`Scholarship "${scholarshipForm.scholarship_name}" awarded and synced to pending invoices.`);
+      await loadData();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to create scholarship');
+    } finally {
+      setSubmittingScholarship(false);
+    }
+  }
+
+  async function handleDeleteScholarship(id: number) {
+    try {
+      await api.deleteScholarship(id);
+      await loadData();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to remove scholarship');
+    }
+  }
+
   return (
     <div className="space-y-5">
+      {/* Main Sub-Navigation Tabs: Invoices vs Installments vs Scholarships */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => setViewTab('invoices')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              viewTab === 'invoices' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Receipt className="w-3.5 h-3.5 text-[#047857]" />
+            <span>Invoices &amp; Billing Ledger</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewTab('installments')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              viewTab === 'installments' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Split className="w-3.5 h-3.5 text-[#047857]" />
+            <span>Installment Plans ({installments.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewTab('scholarships')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              viewTab === 'scholarships' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Award className="w-3.5 h-3.5 text-[#047857]" />
+            <span>Scholarships &amp; Waivers ({scholarships.length})</span>
+          </button>
+        </div>
+
+        {allowCreate && viewTab === 'scholarships' && (
+          <button
+            type="button"
+            onClick={() => {
+              setScholarshipForm((prev) => ({
+                ...prev,
+                student_id: prev.student_id || (students[0]?.id ?? 0),
+              }));
+              setScholarshipModalOpen(true);
+            }}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg whitespace-nowrap shrink-0"
+          >
+            <Award className="w-4 h-4" />
+            <span>Award Scholarship / Waiver</span>
+          </button>
+        )}
+      </div>
+
+      {viewTab === 'invoices' && (
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative w-full sm:w-64">
@@ -325,6 +495,7 @@ export function FeesView({
           </button>
         )}
       </div>
+      )}
 
       {/* Totals strip */}
       <div className="grid grid-cols-1 sm:grid-cols-3 bg-white border border-slate-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
@@ -408,6 +579,7 @@ export function FeesView({
         </div>
       )}
 
+      {viewTab === 'invoices' && (
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         {loading ? (
           <div className="p-6 text-sm text-slate-500">Loading fee ledger...</div>
@@ -515,13 +687,34 @@ export function FeesView({
                           </button>
                         )}
                         {allowApprove && inv.status !== 'Paid' && inv.status !== 'Voided' && (
-                          <button
-                            type="button"
-                            onClick={() => handleMarkPaid(inv.id)}
-                            className="px-2.5 py-1 text-xs font-medium text-[#047857] bg-emerald-50 hover:bg-emerald-100 rounded"
-                          >
-                            Record Payment
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const netRemaining = Math.max(0, inv.amount - Number(inv.scholarship_deduction || 0) - Number(inv.paid_amount || 0));
+                                setPartialPayTarget(inv);
+                                setPartialAmount(String(Math.round((netRemaining / 2) * 100) / 100 || inv.amount));
+                                setPartialNote('');
+                              }}
+                              className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded"
+                            >
+                              Partial Pay
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openSplitModal(inv, 3)}
+                              className="px-2.5 py-1 text-xs font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded"
+                            >
+                              Installments
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleMarkPaid(inv.id)}
+                              className="px-2.5 py-1 text-xs font-medium text-[#047857] bg-emerald-50 hover:bg-emerald-100 rounded"
+                            >
+                              Mark Paid
+                            </button>
+                          </>
                         )}
                         {canDelete && inv.status !== 'Voided' && (
                           <button
@@ -557,6 +750,136 @@ export function FeesView({
           noun="invoices"
         />
       </div>
+      )}
+
+      {/* Installment Plans View */}
+      {viewTab === 'installments' && (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Automated Fee Installment Schedules</h3>
+              <p className="text-xs text-slate-500">Track multi-part tuition plans and partial payment progression</p>
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              {(['All', 'Pending', 'Paid', 'Overdue'] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setInstallmentStatusFilter(st)}
+                  className={`px-3 py-1 text-xs font-medium rounded-md ${
+                    installmentStatusFilter === st ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
+          </div>
+          {installments.length === 0 ? (
+            <div className="py-12 px-6 text-center text-xs text-slate-500">
+              No installment schedules configured yet. Click <strong>Installments</strong> on any pending invoice to split tuition into flexible due dates.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                    <th className="py-2.5 px-4">Invoice #</th>
+                    <th className="py-2.5 px-4">Student</th>
+                    <th className="py-2.5 px-4">Tranche</th>
+                    <th className="py-2.5 px-4">Due Date</th>
+                    <th className="py-2.5 px-4 text-right">Due Amount</th>
+                    <th className="py-2.5 px-4 text-right">Paid</th>
+                    <th className="py-2.5 px-4">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 text-xs">
+                  {installments.map((inst) => (
+                    <tr key={inst.id} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-4 font-mono text-slate-700">{inst.invoice_number}</td>
+                      <td className="py-2.5 px-4 font-medium text-slate-900">
+                        {inst.student_name} <span className="font-mono text-slate-500 ml-1">{inst.student_code}</span>
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-slate-700">
+                        Part {inst.installment_number} of {inst.total_installments}
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-slate-600">{inst.due_date}</td>
+                      <td className="py-2.5 px-4 text-right font-mono font-medium tabular-nums">{formatMoney(inst.amount)}</td>
+                      <td className="py-2.5 px-4 text-right font-mono text-[#047857] tabular-nums">{formatMoney(inst.amount_paid)}</td>
+                      <td className="py-2.5 px-4 font-semibold">
+                        <span className={inst.status === 'Paid' ? 'text-emerald-700' : inst.status === 'Overdue' ? 'text-red-700' : 'text-amber-700'}>
+                          {inst.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Scholarships & Waivers View */}
+      {viewTab === 'scholarships' && (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Scholarships, Bursaries &amp; Tuition Waivers</h3>
+              <p className="text-xs text-slate-500">Allocated merit &amp; need-based discounts automatically deducted from pending bills</p>
+            </div>
+          </div>
+          {scholarships.length === 0 ? (
+            <div className="py-12 px-6 text-center text-xs text-slate-500">
+              No scholarships or waivers recorded yet. Use <strong>Award Scholarship / Waiver</strong> above to allocate aid.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                    <th className="py-2.5 px-4">Student</th>
+                    <th className="py-2.5 px-4">Scholarship / Waiver Name</th>
+                    <th className="py-2.5 px-4">Category</th>
+                    <th className="py-2.5 px-4 text-right">Benefit</th>
+                    <th className="py-2.5 px-4">Term / Year</th>
+                    <th className="py-2.5 px-4">Status</th>
+                    {canDelete && <th className="py-2.5 px-4 text-right">Action</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 text-xs">
+                  {scholarships.map((sc) => (
+                    <tr key={sc.id} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-4 font-medium text-slate-900">
+                        {sc.student_name} <span className="font-mono text-slate-500 ml-1">{sc.student_code}</span>
+                      </td>
+                      <td className="py-2.5 px-4 font-semibold text-slate-900">{sc.scholarship_name}</td>
+                      <td className="py-2.5 px-4 text-slate-600">{sc.donor_or_type}</td>
+                      <td className="py-2.5 px-4 text-right font-mono font-semibold text-[#047857] tabular-nums">
+                        {sc.discount_type === 'Percentage' ? `${sc.discount_value}% Off` : formatMoney(sc.discount_value)}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-600">{sc.term} · {sc.academic_year}</td>
+                      <td className="py-2.5 px-4 font-semibold text-emerald-700">{sc.status}</td>
+                      {canDelete && (
+                        <td className="py-2.5 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteScholarship(sc.id)}
+                            className="p-1 text-slate-400 hover:text-red-700 rounded"
+                            title="Delete scholarship record"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Create Invoice Modal */}
       <Modal
@@ -742,6 +1065,231 @@ export function FeesView({
               {processingGateway
                 ? 'Connecting to Paystack...'
                 : `Continue to Paystack · ${gatewayModalInvoice ? formatMoney(gatewayModalInvoice.amount) : ''}`}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Partial / Installment Payment Modal */}
+      <Modal
+        open={Boolean(partialPayTarget)}
+        onClose={() => setPartialPayTarget(null)}
+        title="Record Partial / Installment Payment"
+        subtitle={partialPayTarget ? `${partialPayTarget.invoice_number} · ${partialPayTarget.student_name}` : ''}
+      >
+        {partialPayTarget && (
+          <form onSubmit={handleConfirmPartialPay} className="space-y-4">
+            <div className="p-3 bg-[#faf8f3] border border-slate-200 rounded-lg text-xs flex justify-between">
+              <span>Invoice Total: <strong>{formatMoney(partialPayTarget.amount)}</strong></span>
+              <span>Already Paid: <strong className="text-[#047857]">{formatMoney(partialPayTarget.paid_amount || 0)}</strong></span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Payment Amount *</label>
+                <input
+                  required
+                  type="number"
+                  min={1}
+                  step="0.01"
+                  value={partialAmount}
+                  onChange={(e) => setPartialAmount(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Payment Method</label>
+                <select
+                  value={partialMethod}
+                  onChange={(e) => setPartialMethod(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+                >
+                  <option value="Cash">Cash</option>
+                  <option value="Mobile Money">Mobile Money</option>
+                  <option value="Bank Transfer">Bank Transfer</option>
+                  <option value="Card">Card</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Receipt Note (Optional)</label>
+              <input
+                type="text"
+                value={partialNote}
+                onChange={(e) => setPartialNote(e.target.value)}
+                placeholder="e.g. First tranche settled by parent"
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button type="button" onClick={() => setPartialPayTarget(null)} className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg">
+                Cancel
+              </button>
+              <button type="submit" disabled={submittingPartial} className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg disabled:opacity-50">
+                {submittingPartial ? 'Recording...' : 'Save Partial Payment'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Installment Plan Splitter Modal */}
+      <Modal
+        open={Boolean(splitTarget)}
+        onClose={() => setSplitTarget(null)}
+        title="Configure Automated Fee Installment Plan"
+        subtitle={splitTarget ? `${splitTarget.invoice_number} · ${splitTarget.student_name} · ${formatMoney(splitTarget.amount)}` : ''}
+      >
+        {splitTarget && (
+          <form onSubmit={handleConfirmSplit} className="space-y-4">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-slate-700">Number of Installments:</span>
+              {[2, 3, 4].map((cnt) => (
+                <button
+                  key={cnt}
+                  type="button"
+                  onClick={() => openSplitModal(splitTarget, cnt)}
+                  className={`px-3 py-1 text-xs font-semibold rounded-md border ${
+                    splitCount === cnt ? 'bg-[#047857] text-white border-[#047857]' : 'bg-white text-slate-700 border-slate-200'
+                  }`}
+                >
+                  {cnt} Parts
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-2">
+              {splitParts.map((part, idx) => (
+                <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                  <span className="col-span-3 text-xs font-mono text-slate-600">Part {idx + 1}</span>
+                  <input
+                    type="date"
+                    required
+                    value={part.due_date}
+                    onChange={(e) =>
+                      setSplitParts((prev) => prev.map((p, i) => (i === idx ? { ...p, due_date: e.target.value } : p)))
+                    }
+                    className="col-span-5 px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg"
+                  />
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    step="0.01"
+                    value={part.amount}
+                    onChange={(e) =>
+                      setSplitParts((prev) => prev.map((p, i) => (i === idx ? { ...p, amount: Number(e.target.value) } : p)))
+                    }
+                    className="col-span-4 px-2.5 py-1.5 text-xs font-mono text-right border border-slate-200 rounded-lg"
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button type="button" onClick={() => setSplitTarget(null)} className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg">
+                Cancel
+              </button>
+              <button type="submit" disabled={submittingSplit} className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg disabled:opacity-50">
+                {submittingSplit ? 'Saving Plan...' : 'Activate Installment Schedule'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Award Scholarship / Waiver Modal */}
+      <Modal
+        open={scholarshipModalOpen}
+        onClose={() => setScholarshipModalOpen(false)}
+        title="Award Scholarship or Tuition Waiver"
+        subtitle="Allocate merit, bursary, or staff-dependent aid and auto-credit pending bills"
+      >
+        <form onSubmit={handleCreateScholarship} className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Beneficiary Student *</label>
+            <select
+              required
+              value={scholarshipForm.student_id}
+              onChange={(e) => setScholarshipForm({ ...scholarshipForm, student_id: Number(e.target.value) })}
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+            >
+              {students.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.student_code} — {s.first_name} {s.last_name} ({s.grade_level})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Scholarship / Bursary Title *</label>
+              <input
+                required
+                type="text"
+                value={scholarshipForm.scholarship_name}
+                onChange={(e) => setScholarshipForm({ ...scholarshipForm, scholarship_name: e.target.value })}
+                placeholder="e.g. STEM Academic Excellence Grant"
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Aid Type</label>
+              <select
+                value={scholarshipForm.donor_or_type}
+                onChange={(e) => setScholarshipForm({ ...scholarshipForm, donor_or_type: e.target.value as ScholarshipRecord['donor_or_type'] })}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+              >
+                <option value="Merit">Merit</option>
+                <option value="Need-Based">Need-Based</option>
+                <option value="Staff Dependent">Staff Dependent</option>
+                <option value="Athletic">Athletic</option>
+                <option value="Government Bursary">Government Bursary</option>
+                <option value="Alumni Endowment">Alumni Endowment</option>
+              </select>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Discount Mode</label>
+              <select
+                value={scholarshipForm.discount_type}
+                onChange={(e) => setScholarshipForm({ ...scholarshipForm, discount_type: e.target.value as ScholarshipRecord['discount_type'] })}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+              >
+                <option value="Percentage">Percentage (%)</option>
+                <option value="Fixed Amount">Fixed Amount</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Value ({scholarshipForm.discount_type === 'Percentage' ? '%' : 'Amount'}) *
+              </label>
+              <input
+                required
+                type="number"
+                min={1}
+                step="0.01"
+                value={scholarshipForm.discount_value}
+                onChange={(e) => setScholarshipForm({ ...scholarshipForm, discount_value: Number(e.target.value) })}
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+              />
+            </div>
+          </div>
+          <label className="flex items-center gap-2 text-xs text-slate-700">
+            <input
+              type="checkbox"
+              checked={Boolean(scholarshipForm.apply_to_invoices)}
+              onChange={(e) => setScholarshipForm({ ...scholarshipForm, apply_to_invoices: e.target.checked })}
+              className="rounded border-slate-300 text-[#047857]"
+            />
+            <span>Automatically deduct waiver from this student&apos;s unpaid invoices</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+            <button type="button" onClick={() => setScholarshipModalOpen(false)} className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg">
+              Cancel
+            </button>
+            <button type="submit" disabled={submittingScholarship} className="px-4 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065f46] rounded-lg disabled:opacity-50">
+              {submittingScholarship ? 'Allocating...' : 'Award Scholarship'}
             </button>
           </div>
         </form>
