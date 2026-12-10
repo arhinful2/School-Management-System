@@ -42,15 +42,10 @@ export function CampusScreenSimulator({ slideId, zoomMode = false }: CampusScree
         {/* Browser / App Desktop Header */}
         <div className="px-3.5 py-2.5 bg-[#f5f2e9] border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1.5 mr-1">
-              <span className="w-2.5 h-2.5 rounded-full bg-rose-400" />
-              <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
-            </div>
             <div className="w-6 h-6 rounded-md bg-[#047857] text-white flex items-center justify-center font-bold text-[11px]">
               S
             </div>
-            <span className="font-semibold text-slate-900 tracking-tight">Sirbus Northbridge Academy</span>
+            <span className="font-semibold text-slate-900 tracking-tight">SDMS Northbridge Academy</span>
             <span className="text-slate-400">·</span>
             <span className="text-slate-600 font-mono text-[11px]">Accra Campus</span>
           </div>

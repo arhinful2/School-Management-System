@@ -66,6 +66,7 @@ interface PublicLandingProps {
   onAuthSuccess: (payload: { token: string; user: AuthUser; school: School }) => void;
   activeSession?: { user: AuthUser; school: School } | null;
   onReturnToWorkspace?: () => void;
+  onOpenDeveloper?: () => void;
 }
 
 const PORTAL_ROLES: Array<{
@@ -503,6 +504,7 @@ export function PublicLanding({
   onAuthSuccess,
   activeSession,
   onReturnToWorkspace,
+  onOpenDeveloper,
 }: PublicLandingProps) {
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'reset'>('login');
   const [loginRole, setLoginRole] = useState<UserRole>('admin');
@@ -2935,9 +2937,18 @@ export function PublicLanding({
 
       <footer className="border-t border-slate-200 bg-white py-8">
         <div className="max-w-7xl mx-auto px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
-          <span>Sirbus Campus OS · Dedicated School Management &amp; Campus System</span>
+          <span>SDMS · School Data Management System</span>
           <div className="flex flex-wrap items-center gap-4">
             <span>Creche · Daycare · Nursery · KG 1–2 · Basic 1–6 · JHS 1–3</span>
+            {onOpenDeveloper && (
+              <button
+                type="button"
+                onClick={onOpenDeveloper}
+                className="text-slate-800 hover:text-[#047857] font-semibold flex items-center gap-1 transition-colors"
+              >
+                Developer Portal
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

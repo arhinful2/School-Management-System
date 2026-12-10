@@ -1,33 +1,6 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
-import { useDynamicOverlay } from '../context/OverlayContext';
-
-interface DynamicPosition {
-  left: number;
-  top: number;
-  originX: string;
-  originY: string;
-  ready: boolean;
-}
-
-function clamp(val: number, min: number, max: number): number {
-  if (max < min) return min;
-  return Math.max(min, Math.min(val, max));
-}
-
-function getViewportBounds() {
-  if (typeof window === 'undefined') {
-    return { width: 1280, height: 800, offsetTop: 0, offsetLeft: 0 };
-  }
-  const vv = window.visualViewport;
-  return {
-    width: vv?.width || window.innerWidth || document.documentElement.clientWidth || 1280,
-    height: vv?.height || window.innerHeight || document.documentElement.clientHeight || 800,
-    offsetTop: vv?.offsetTop || 0,
-    offsetLeft: vv?.offsetLeft || 0,
-  };
-}
 
 export interface DynamicPositionOverlayProps {
   open: boolean;
@@ -35,7 +8,7 @@ export interface DynamicPositionOverlayProps {
   maxWidth?: string;
   backdropClassName?: string;
   panelClassName?: string;
-  align?: 'trigger' | 'right-drawer';
+  align?: 'center' | 'trigger' | 'right-drawer';
   ariaLabelledBy?: string;
   children: React.ReactNode;
 }
@@ -44,95 +17,12 @@ export function DynamicPositionOverlay({
   open,
   onClose,
   maxWidth = 'max-w-xl',
-  backdropClassName = 'bg-slate-900/40 backdrop-blur-[2px]',
+  backdropClassName = 'bg-slate-900/45 backdrop-blur-[2px]',
   panelClassName = '',
-  align = 'trigger',
+  align = 'center',
   ariaLabelledBy,
   children,
 }: DynamicPositionOverlayProps) {
-  const { getTriggerCoordinates } = useDynamicOverlay();
-  const panelRef = useRef<HTMLDivElement>(null);
-  const anchorSnapshotRef = useRef<{ x: number; y: number } | null>(null);
-  const [pos, setPos] = useState<DynamicPosition>({
-    left: 16,
-    top: 24,
-    originX: '50%',
-    originY: '50%',
-    ready: false,
-  });
-
-  useEffect(() => {
-    if (!open) {
-      anchorSnapshotRef.current = null;
-      setPos((prev) => (prev.ready ? { ...prev, ready: false } : prev));
-      return;
-    }
-    const coords = getTriggerCoordinates();
-    anchorSnapshotRef.current = coords ? { x: coords.x, y: coords.y } : null;
-  }, [open, getTriggerCoordinates]);
-
-  const recomputePosition = useCallback(() => {
-    if (!open || !panelRef.current || typeof window === 'undefined') return;
-    const { width: vw, height: vh } = getViewportBounds();
-    const rect = panelRef.current.getBoundingClientRect();
-    const panelW = rect.width || Math.min(vw - 32, 576);
-    const panelH = rect.height || Math.min(vh - 32, 420);
-    const pad = vw < 640 ? 10 : 20;
-
-    if (align === 'right-drawer') {
-      const anchorY = anchorSnapshotRef.current?.y ?? vh / 2;
-      const desiredTop = clamp(anchorY - Math.min(panelH * 0.35, 160), pad, vh - panelH - pad);
-      setPos({
-        left: Math.max(0, vw - panelW),
-        top: vh > 960 && anchorSnapshotRef.current ? desiredTop : 0,
-        originX: '100%',
-        originY: `${Math.round(clamp(anchorY - desiredTop, 24, panelH - 24))}px`,
-        ready: true,
-      });
-      return;
-    }
-
-    // Center neatly on compact mobile screens, anchor right over interaction coordinates on tablet/desktop
-    const anchor = vw >= 640 ? anchorSnapshotRef.current : null;
-    const targetX = anchor ? anchor.x : vw / 2;
-    const targetY = anchor ? anchor.y : vh / 2;
-
-    const desiredLeft = targetX - panelW / 2;
-    // Bias slightly above the click vertical midpoint so the modal header & primary fields sit directly under the user's eye
-    const desiredTop = targetY - Math.min(panelH * 0.42, 180);
-
-    const clampedLeft = clamp(desiredLeft, pad, vw - panelW - pad);
-    const clampedTop = clamp(desiredTop, pad, vh - panelH - pad);
-
-    const originX = `${Math.round(clamp(targetX - clampedLeft, 24, Math.max(24, panelW - 24)))}px`;
-    const originY = `${Math.round(clamp(targetY - clampedTop, 24, Math.max(24, panelH - 24)))}px`;
-
-    setPos({
-      left: clampedLeft,
-      top: clampedTop,
-      originX,
-      originY,
-      ready: true,
-    });
-  }, [open, align]);
-
-  useLayoutEffect(() => {
-    if (!open) return;
-    recomputePosition();
-  }, [open, recomputePosition]);
-
-  useEffect(() => {
-    if (!open || !panelRef.current) return;
-    const el = panelRef.current;
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => recomputePosition()) : null;
-    ro?.observe(el);
-    window.addEventListener('resize', recomputePosition, { passive: true });
-    return () => {
-      ro?.disconnect();
-      window.removeEventListener('resize', recomputePosition);
-    };
-  }, [open, recomputePosition]);
-
   useEffect(() => {
     if (!open) return;
     const handleKey = (e: KeyboardEvent) => {
@@ -144,28 +34,27 @@ export function DynamicPositionOverlay({
 
   if (!open || typeof document === 'undefined') return null;
 
+  const isRightDrawer = align === 'right-drawer';
+
   return createPortal(
     <div
-      className={`fixed inset-0 z-[100] overscroll-contain transition-opacity duration-150 ${backdropClassName}`}
+      className={`fixed inset-0 z-[100] overscroll-contain transition-opacity duration-150 ${
+        isRightDrawer
+          ? 'flex justify-end items-stretch'
+          : 'flex items-center justify-center p-3 sm:p-6 overflow-y-auto'
+      } ${backdropClassName}`}
       role="dialog"
       aria-modal="true"
       aria-labelledby={ariaLabelledBy}
       onClick={onClose}
     >
       <div
-        ref={panelRef}
         onClick={(e) => e.stopPropagation()}
-        style={{
-          position: 'fixed',
-          left: `${pos.left}px`,
-          top: `${pos.top}px`,
-          transformOrigin: `${pos.originX} ${pos.originY}`,
-          opacity: pos.ready ? 1 : 0,
-        }}
+        style={{ transformOrigin: isRightDrawer ? '100% 50%' : '50% 50%' }}
         className={
-          align === 'right-drawer'
-            ? `w-full max-w-2xl bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 flex flex-col shadow-2xl animate-modal-enter ${panelClassName}`
-            : `w-[calc(100vw-20px)] sm:w-[calc(100vw-40px)] ${maxWidth} bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden max-h-[88vh] flex flex-col shadow-2xl animate-modal-enter ${panelClassName}`
+          isRightDrawer
+            ? `w-full max-w-2xl h-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 flex flex-col shadow-2xl animate-modal-enter ${panelClassName}`
+            : `relative my-auto w-full ${maxWidth} mx-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden max-h-[88vh] flex flex-col shadow-2xl animate-modal-enter ${panelClassName}`
         }
       >
         {children}

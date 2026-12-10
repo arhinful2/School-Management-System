@@ -328,6 +328,8 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  getSessionStatus: () =>
+    request<{ authenticated: boolean; user: AuthUser | null; school: School | null }>('/api/auth/session'),
   getMe: () => request<{ user: AuthUser; school: School }>('/api/auth/me'),
   logout: () => request<{ loggedOut: boolean }>('/api/auth/logout', { method: 'POST' }),
   updateProfile: (payload: { full_name?: string; avatar_url?: string; signature_url?: string }) =>
@@ -1576,6 +1578,50 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  evaluateDecision: (payload: {
+    preset?: 'student_voice_triage' | 'admission_readiness' | 'custom_rubric';
+    voiceReportId?: number;
+    inputText?: string;
+    rubricLevels?: string[];
+    categories?: Record<string, string>;
+    yesNoInstruction?: string;
+  }) =>
+    request<import('./types').DecisionEvaluateResponse>('/api/ai/decisions/evaluate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  analyzeDocument: (payload: {
+    documentId?: number;
+    fileName?: string;
+    mimeType?: string;
+    fileData?: string;
+    question?: string;
+  }) =>
+    request<import('./types').AnalyzedDocumentResult>('/api/ai/analyze-document', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  semanticSearch: (payload: {
+    query?: string;
+    mediaBase64?: string;
+    mediaMimeType?: string;
+    scope?: 'all' | 'courses' | 'library' | 'documents' | 'announcements' | 'students' | 'staff';
+    limit?: number;
+  }) =>
+    request<import('./types').SemanticSearchResponse>('/api/ai/semantic-search', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  searchGrounding: (payload: { query: string }) =>
+    request<import('./types').SearchGroundingResponse>('/api/ai/search-grounding', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  mapsGrounding: (payload: { query: string; latLng?: { latitude: number; longitude: number } | null }) =>
+    request<import('./types').MapsGroundingResponse>('/api/ai/maps-grounding', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   translateUiPack: (language: string, entries: Record<string, string>) =>
     request<{
@@ -1926,6 +1972,7 @@ export const api = {
       body: JSON.stringify({ decision }),
     }),
   getGradeLocks: () => request<GradeLockRecord[]>('/api/grades/locks'),
+  getSuperAdminTenants: () => request<any[]>('/api/super-admin/tenants'),
   setTermGradeLock: (payload: {
     term: string;
     grade_level?: string;

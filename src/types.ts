@@ -2169,5 +2169,72 @@ export interface FamilySummaryResponse {
   family_total_unpaid: number;
 }
 
+export interface EvaluatedDecisionAnswer {
+  key: string;
+  type: 'noul' | 'choice' | 'score';
+  confidence: number;
+  noul?: number;
+  choice?: string;
+  score?: number;
+  normalizedScore?: number;
+  probabilities?: Record<string, number>;
+  legend?: Record<string, string>;
+}
+
+export interface DecisionEvaluateResponse {
+  model: string;
+  totalOutputTokens: number;
+  answers: Record<string, EvaluatedDecisionAnswer>;
+}
+
+export interface AnalyzedDocumentResult {
+  model: string;
+  fileName: string;
+  mimeType: string;
+  documentType: string;
+  summary: string;
+  keyPoints: string[];
+  extractedFields: Array<{ label: string; value: string }>;
+  answer: string;
+}
+
+export interface SemanticSearchMatch {
+  entityType: string;
+  entityId: number;
+  title: string;
+  subtitle: string;
+  targetSection: string;
+  similarity: number;
+}
+
+export interface SemanticSearchResponse {
+  model: string;
+  totalEvaluated: number;
+  matches: SemanticSearchMatch[];
+}
+
+export interface SearchGroundingLink {
+  title: string;
+  uri: string;
+}
+
+export interface SearchGroundingResponse {
+  model: string;
+  answer: string;
+  sources: SearchGroundingLink[];
+}
+
+export interface MapsGroundingPlace {
+  title: string;
+  uri: string;
+  reviewSnippets: string[];
+}
+
+export interface MapsGroundingResponse {
+  model: string;
+  answer: string;
+  places: MapsGroundingPlace[];
+}
+
 
 

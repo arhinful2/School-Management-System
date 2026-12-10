@@ -105,6 +105,7 @@ import { DriverTourModal } from './components/DriverTourModal';
 import { AcademicCalendarView } from './components/AcademicCalendarView';
 import { CampusCommunityBoardView } from './components/CampusCommunityBoardView';
 import { LicensingSyncPanel } from './components/LicensingSyncPanel';
+import { DeveloperPortalView } from './components/DeveloperPortalView';
 
 const SECTION_META: Record<NavSection, { group: string; title: string; subtitle: string }> = {
   home: {
@@ -436,6 +437,7 @@ function AppContent() {
   const [school, setSchool] = useState<School | null>(null);
   const [sessionRestoring, setSessionRestoring] = useState(true);
   const [showPublicSite, setShowPublicSite] = useState(false);
+  const [showDeveloperPortal, setShowDeveloperPortal] = useState<boolean>(() => window.location.pathname === '/developer' || window.location.hash.includes('developer'));
 
   const [section, setSection] = useState<NavSection>('overview');
   const [navHistory, setNavHistory] = useState<NavSection[]>([]);
@@ -712,12 +714,12 @@ function AppContent() {
     let cancelled = false;
     (async () => {
       try {
-        const me = await api.getMe();
-        if (!cancelled && me?.user && me?.school) {
-          setUser(me.user);
-          setSchool(me.school);
-          setReportStudentId(me.user.linkedStudentId || me.user.linkedStudentIds?.[0] || null);
-          setReportTerm(me.school.current_term || 'Term 2');
+        const session = await api.getSessionStatus();
+        if (!cancelled && session?.authenticated && session?.user && session?.school) {
+          setUser(session.user);
+          setSchool(session.school);
+          setReportStudentId(session.user.linkedStudentId || session.user.linkedStudentIds?.[0] || null);
+          setReportTerm(session.school.current_term || 'Term 2');
         }
       } catch {
         // No active session cookie yet
@@ -975,6 +977,32 @@ function AppContent() {
   const { dynamicPack, isTranslating } = useDynamicLanguagePack(activeLang, Boolean(user));
   const tApp = (key: string, fallback?: string) => translateText(activeLang, key, fallback, dynamicPack);
 
+  useEffect(() => {
+    const handlePopState = () => {
+      if (window.location.pathname === '/developer' || window.location.hash.includes('developer')) {
+        setShowDeveloperPortal(true);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    window.addEventListener('hashchange', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('hashchange', handlePopState);
+    };
+  }, []);
+
+  if (showDeveloperPortal) {
+    return (
+      <DeveloperPortalView
+        onExit={() => {
+          setShowDeveloperPortal(false);
+          const cleanPath = window.location.pathname.replace(/\/developer\/?/, '') || '/';
+          window.history.replaceState({}, '', cleanPath);
+        }}
+      />
+    );
+  }
+
   if (sessionRestoring) {
     return (
       <div className="min-h-screen bg-[#faf8f3] flex flex-col items-center justify-center text-slate-600 gap-3">
@@ -990,6 +1018,7 @@ function AppContent() {
         onAuthSuccess={handleAuthSuccess}
         activeSession={user && school ? { user, school } : null}
         onReturnToWorkspace={() => setShowPublicSite(false)}
+        onOpenDeveloper={() => setShowDeveloperPortal(true)}
       />
     );
   }
@@ -1511,6 +1540,7 @@ function AppContent() {
               school={school}
               onOpenTour={() => setTourModalOpen(true)}
               onOpenDocs={() => setDocsModalOpen(true)}
+              onOpenDeveloper={() => setShowDeveloperPortal(true)}
             />
           )}
 
@@ -1987,7 +2017,7 @@ function AppContent() {
           )}
 
           {section === 'ai_assistant' && (
-            <AiAssistantView user={user} school={school} />
+            <AiAssistantView user={user} school={school} onNavigate={navigateTo} />
           )}
 
           {section === 'canteen' && allowedSections.has('canteen') && (

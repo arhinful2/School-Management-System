@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Loader2,
   Lock,
   MessageSquarePlus,
   PackageSearch,
@@ -16,11 +17,13 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Tag,
 } from 'lucide-react';
 import { api } from '../api';
 import type {
   AuthUser,
+  DecisionEvaluateResponse,
   School,
   StudentVoiceCategory,
   StudentVoiceReport,
@@ -108,6 +111,9 @@ export function StudentVoiceView({
     lost_found_status: 'reported' as 'reported' | 'claimed' | 'handed_over',
   });
   const [savingReview, setSavingReview] = useState(false);
+  const [aiTriageBusy, setAiTriageBusy] = useState(false);
+  const [aiTriageResult, setAiTriageResult] = useState<DecisionEvaluateResponse | null>(null);
+  const [aiTriageError, setAiTriageError] = useState<string | null>(null);
 
   // Edit ticket details modal (staff anytime, or student/parent while ticket is open)
   const [editingReport, setEditingReport] = useState<StudentVoiceReport | null>(null);
@@ -204,12 +210,31 @@ export function StudentVoiceView({
 
   function openReviewModal(rep: StudentVoiceReport) {
     setSelectedReport(rep);
+    setAiTriageResult(null);
+    setAiTriageError(null);
     setReviewForm({
       status: rep.status,
       admin_notes: rep.admin_notes || '',
       action_taken: rep.action_taken || '',
       lost_found_status: (rep.lost_found_status as 'reported' | 'claimed' | 'handed_over') || 'reported',
     });
+  }
+
+  async function handleRunAiTriage() {
+    if (!selectedReport || aiTriageBusy) return;
+    setAiTriageBusy(true);
+    setAiTriageError(null);
+    try {
+      const res = await api.evaluateDecision({
+        preset: 'student_voice_triage',
+        voiceReportId: selectedReport.id,
+      });
+      setAiTriageResult(res);
+    } catch (err: unknown) {
+      setAiTriageError(err instanceof Error ? err.message : 'Unable to evaluate report with AI.');
+    } finally {
+      setAiTriageBusy(false);
+    }
   }
 
   async function handleSaveReview(e: React.FormEvent) {
@@ -920,6 +945,55 @@ export function StudentVoiceView({
             <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs space-y-1">
               <div className="font-bold text-slate-900">{selectedReport.title}</div>
               <div className="text-slate-600">{selectedReport.description}</div>
+            </div>
+
+            <div className="p-3 rounded-lg border border-emerald-200 bg-[#faf8f3] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-[#047857]" />
+                  <span>Calibrated AI Decision Triage</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleRunAiTriage}
+                  disabled={aiTriageBusy}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold bg-[#047857] hover:bg-[#065f46] text-white rounded-md disabled:opacity-50"
+                >
+                  {aiTriageBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                  <span>{aiTriageBusy ? 'Scoring...' : 'Run Decision Check'}</span>
+                </button>
+              </div>
+              {aiTriageError && <p className="text-[11px] text-red-700">{aiTriageError}</p>}
+              {aiTriageResult && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-[11px]">
+                  {aiTriageResult.answers.requires_escalation && (
+                    <div className="p-2 rounded bg-white border border-slate-200">
+                      <div className="text-slate-500">Escalation Needed</div>
+                      <div className="font-bold text-slate-900 mt-0.5">
+                        {(aiTriageResult.answers.requires_escalation.noul ?? 0) >= 0.5 ? 'YES' : 'NO'} (
+                        {Math.round((aiTriageResult.answers.requires_escalation.noul ?? 0) * 100)}%)
+                      </div>
+                    </div>
+                  )}
+                  {aiTriageResult.answers.recommended_category && (
+                    <div className="p-2 rounded bg-white border border-slate-200">
+                      <div className="text-slate-500">Category Match</div>
+                      <div className="font-bold text-[#047857] capitalize mt-0.5">
+                        {String(aiTriageResult.answers.recommended_category.choice || '').replace(/_/g, ' ')}
+                      </div>
+                    </div>
+                  )}
+                  {aiTriageResult.answers.severity_rubric && (
+                    <div className="p-2 rounded bg-white border border-slate-200">
+                      <div className="text-slate-500">Severity Rubric</div>
+                      <div className="font-bold text-slate-900 mt-0.5">
+                        Level {aiTriageResult.answers.severity_rubric.score} (
+                        {aiTriageResult.answers.severity_rubric.normalizedScore ?? 0}%)
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

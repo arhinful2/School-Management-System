@@ -641,13 +641,28 @@ export function ExpensesView({
 export function IncomeExpenseView() {
   const [summary, setSummary] = useState<FinanceSummary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    api.getFinanceSummary().then(setSummary).finally(() => setLoading(false));
+    api
+      .getFinanceSummary()
+      .then(setSummary)
+      .catch((err: unknown) => {
+        setError(err instanceof Error ? err.message : 'Unable to load financial summary');
+      })
+      .finally(() => setLoading(false));
   }, []);
 
-  if (loading || !summary) {
+  if (loading) {
     return <div className="p-6 text-sm text-slate-500">Loading financial statement...</div>;
+  }
+
+  if (error || !summary) {
+    return (
+      <div className="bg-red-50 border border-red-200 text-red-800 text-sm px-4 py-3 rounded-lg">
+        {error || 'Unable to load financial statement.'}
+      </div>
+    );
   }
 
   const totalOutflow = summary.totalOperatingExpenses + summary.totalPayrollPaid;

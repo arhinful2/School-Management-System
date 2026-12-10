@@ -327,20 +327,26 @@ export function TerminalReportView({
   );
 
   useEffect(() => {
-    api.getStudents().then((list) => {
-      setStudents(list);
-      if (initialStudentId && list.some((s) => s.id === initialStudentId)) {
-        setStudentId(initialStudentId);
-      } else if (list.length === 1) {
-        setStudentId(list[0].id);
-      } else if (lockedStudentId && list.some((s) => s.id === lockedStudentId) && !studentId) {
-        setStudentId(lockedStudentId);
-      } else if (list.length > 0 && (!studentId || !list.some((s) => s.id === studentId))) {
-        setStudentId(list[0].id);
-      } else if (list.length === 0) {
+    api
+      .getStudents()
+      .then((list) => {
+        setStudents(list);
+        if (initialStudentId && list.some((s) => s.id === initialStudentId)) {
+          setStudentId(initialStudentId);
+        } else if (list.length === 1) {
+          setStudentId(list[0].id);
+        } else if (lockedStudentId && list.some((s) => s.id === lockedStudentId) && !studentId) {
+          setStudentId(lockedStudentId);
+        } else if (list.length > 0 && (!studentId || !list.some((s) => s.id === studentId))) {
+          setStudentId(list[0].id);
+        } else if (list.length === 0) {
+          setLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        setError(err instanceof Error ? err.message : 'Unable to load student list');
         setLoading(false);
-      }
-    });
+      });
   }, [initialStudentId, lockedStudentId, studentId]);
 
   const loadReport = useCallback(async () => {

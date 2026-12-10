@@ -46,14 +46,20 @@ export function AttendanceView({
   const [dirtyCount, setDirtyCount] = useState(0);
 
   useEffect(() => {
-    api.getCourses().then((data) => {
-      setCourses(data);
-      if (data.length > 0) {
-        setSelectedCourseId(data[0].id);
-      } else {
+    api
+      .getCourses()
+      .then((data) => {
+        setCourses(data);
+        if (data.length > 0) {
+          setSelectedCourseId(data[0].id);
+        } else {
+          setLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        setError(err instanceof Error ? err.message : 'Unable to load class subjects for attendance');
         setLoading(false);
-      }
-    });
+      });
   }, []);
 
   useEffect(() => {

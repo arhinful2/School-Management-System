@@ -21,6 +21,7 @@ import {
   Sparkles,
   Layers,
   UtensilsCrossed,
+  KeyRound,
 } from 'lucide-react';
 import { usePrintReport } from '../context/PrintReportContext';
 import {
@@ -64,6 +65,7 @@ interface OverviewViewProps {
   allowedSections?: Set<NavSection>;
   onOpenDocs?: () => void;
   onOpenTour?: () => void;
+  onOpenDeveloper?: () => void;
 }
 
 function formatCurrency(val: number): string {
@@ -88,6 +90,7 @@ export function OverviewView({
   allowedSections,
   onOpenDocs,
   onOpenTour,
+  onOpenDeveloper,
 }: OverviewViewProps) {
   const { t } = useTranslation();
   const allowDeadline = canCreateDeadline ?? !readOnly;
@@ -525,6 +528,16 @@ export function OverviewView({
               <Layers className="w-3.5 h-3.5 text-[#047857]" />
               <span>Subscription Pricing</span>
             </button>
+            {onOpenDeveloper && (
+              <button
+                type="button"
+                onClick={onOpenDeveloper}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-xs transition-colors"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Developer Portal</span>
+              </button>
+            )}
           </div>
         </div>
 

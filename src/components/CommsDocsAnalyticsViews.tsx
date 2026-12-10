@@ -15,6 +15,7 @@ import {
   Plus,
   Printer,
   Send,
+  Sparkles,
   Trash2,
   TrendingUp,
   Users,
@@ -40,6 +41,7 @@ import {
 import { api } from '../api';
 import type {
   AnalyticsSummary,
+  AnalyzedDocumentResult,
   AnnouncementItem,
   NotificationLogItem,
   School,
@@ -68,6 +70,7 @@ export function AnnouncementsView({
   const [items, setItems] = useState<AnnouncementItem[]>([]);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingNotice, setEditingNotice] = useState<AnnouncementItem | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({
     title: '',
     audience: 'All Parents & Staff',
@@ -76,7 +79,12 @@ export function AnnouncementsView({
   });
 
   const loadData = useCallback(async () => {
-    setItems(await api.getAnnouncements());
+    try {
+      setError(null);
+      setItems(await api.getAnnouncements());
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to load announcements');
+    }
   }, []);
 
   useEffect(() => {
@@ -102,15 +110,20 @@ export function AnnouncementsView({
 
   async function handlePublish(e: React.FormEvent) {
     e.preventDefault();
-    if (editingNotice) {
-      await api.updateAnnouncement(editingNotice.id, form);
-    } else {
-      await api.createAnnouncement(form);
+    try {
+      setError(null);
+      if (editingNotice) {
+        await api.updateAnnouncement(editingNotice.id, form);
+      } else {
+        await api.createAnnouncement(form);
+      }
+      setModalOpen(false);
+      setEditingNotice(null);
+      setForm({ title: '', audience: 'All Parents & Staff', channel: 'In-App', body: '' });
+      await loadData();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to save announcement');
     }
-    setModalOpen(false);
-    setEditingNotice(null);
-    setForm({ title: '', audience: 'All Parents & Staff', channel: 'In-App', body: '' });
-    await loadData();
   }
 
   return (
@@ -128,6 +141,12 @@ export function AnnouncementsView({
           </button>
         )}
       </div>
+
+      {error && (
+        <div className="bg-red-50 border border-red-200 text-red-800 text-xs px-4 py-3 rounded-lg">
+          {error}
+        </div>
+      )}
 
       <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-200">
         {items.length === 0 ? (
@@ -165,7 +184,14 @@ export function AnnouncementsView({
                   {canDelete && (
                     <button
                       type="button"
-                      onClick={() => api.deleteAnnouncement(a.id).then(loadData)}
+                      onClick={() =>
+                        api
+                          .deleteAnnouncement(a.id)
+                          .then(loadData)
+                          .catch((err: unknown) =>
+                            setError(err instanceof Error ? err.message : 'Unable to delete announcement')
+                          )
+                      }
                       title="Delete announcement"
                       className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded"
                     >
@@ -297,7 +323,12 @@ export function NotificationsLogView({
   });
 
   const loadData = useCallback(async () => {
-    setLogs(await api.getNotificationLogs());
+    try {
+      setError(null);
+      setLogs(await api.getNotificationLogs());
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to load communication logs');
+    }
   }, []);
 
   useEffect(() => {
@@ -557,9 +588,19 @@ export function DocumentsView({
     target_role: 'All',
   });
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [analyzingDoc, setAnalyzingDoc] = useState<SchoolDocument | null>(null);
+  const [analysisQuestion, setAnalysisQuestion] = useState('');
+  const [analysisBusy, setAnalysisBusy] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [analysisResult, setAnalysisResult] = useState<AnalyzedDocumentResult | null>(null);
 
   const loadData = useCallback(async () => {
-    setDocs(await api.getDocuments());
+    try {
+      setError(null);
+      setDocs(await api.getDocuments());
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to load school documents');
+    }
   }, []);
 
   useEffect(() => {
@@ -605,7 +646,7 @@ export function DocumentsView({
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <p className="text-sm text-slate-600">
-          Validated circulars, academic calendars, and school policy files (.pdf, .txt, .csv, .png, .jpg up to 1.5MB).
+          Validated circulars, academic calendars, and school policy files (.pdf, .docx, .xlsx, .pptx, .txt, .csv, images up to 5MB).
         </p>
         {canCreate && (
           <button
@@ -658,6 +699,28 @@ export function DocumentsView({
                       <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
+                          onClick={async () => {
+                            setAnalyzingDoc(d);
+                            setAnalysisQuestion('');
+                            setAnalysisResult(null);
+                            setAnalysisError(null);
+                            setAnalysisBusy(true);
+                            try {
+                              const res = await api.analyzeDocument({ documentId: d.id });
+                              setAnalysisResult(res);
+                            } catch (err: unknown) {
+                              setAnalysisError(err instanceof Error ? err.message : 'Unable to analyze document.');
+                            } finally {
+                              setAnalysisBusy(false);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-800 bg-[#faf8f3] hover:bg-slate-100 border border-slate-200 rounded"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-[#047857]" />
+                          <span>Analyze AI</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => api.downloadDocument(d.id, d.file_name).catch((e) => setError(e.message))}
                           className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#047857] bg-emerald-50 hover:bg-emerald-100 rounded"
                         >
@@ -667,7 +730,14 @@ export function DocumentsView({
                         {canDelete && (
                           <button
                             type="button"
-                            onClick={() => api.deleteDocument(d.id).then(loadData)}
+                            onClick={() =>
+                              api
+                                .deleteDocument(d.id)
+                                .then(loadData)
+                                .catch((e: unknown) =>
+                                  setError(e instanceof Error ? e.message : 'Unable to delete document')
+                                )
+                            }
                             className="p-1.5 text-slate-400 hover:text-red-700 rounded"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -726,12 +796,12 @@ export function DocumentsView({
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Select File (.pdf, .txt, .csv, .png, .jpg) *
+                Select File (.pdf, .docx, .xlsx, .pptx, .txt, .csv, image) *
               </label>
               <input
                 required
                 type="file"
-                accept=".pdf,.txt,.csv,.png,.jpg,.jpeg"
+                accept=".pdf,.docx,.xlsx,.pptx,.txt,.csv,.png,.jpg,.jpeg,.webp"
                 onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
                 className="w-full text-xs text-slate-600"
               />
@@ -750,6 +820,100 @@ export function DocumentsView({
             </button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={analyzingDoc !== null}
+        onClose={() => setAnalyzingDoc(null)}
+        title={analyzingDoc ? `AI Document Insights · ${analyzingDoc.title}` : 'AI Document Insights'}
+      >
+        {analyzingDoc && (
+          <div className="space-y-4">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!analysisQuestion.trim() || analysisBusy) return;
+                setAnalysisBusy(true);
+                setAnalysisError(null);
+                try {
+                  const res = await api.analyzeDocument({
+                    documentId: analyzingDoc.id,
+                    question: analysisQuestion.trim(),
+                  });
+                  setAnalysisResult(res);
+                } catch (err: unknown) {
+                  setAnalysisError(err instanceof Error ? err.message : 'Analysis failed.');
+                } finally {
+                  setAnalysisBusy(false);
+                }
+              }}
+              className="flex gap-2"
+            >
+              <input
+                type="text"
+                value={analysisQuestion}
+                onChange={(e) => setAnalysisQuestion(e.target.value)}
+                placeholder="Ask a specific question about this document..."
+                className="flex-1 px-3 py-2 text-xs border border-slate-200 rounded-lg"
+              />
+              <button
+                type="submit"
+                disabled={analysisBusy || !analysisQuestion.trim()}
+                className="px-3.5 py-2 text-xs font-semibold text-white bg-[#047857] rounded-lg disabled:opacity-50"
+              >
+                {analysisBusy ? 'Analyzing...' : 'Ask AI'}
+              </button>
+            </form>
+
+            {analysisBusy && !analysisResult && (
+              <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-500">
+                <Loader2 className="w-4 h-4 animate-spin text-[#047857]" />
+                <span>Extracting summary and key fields from {analyzingDoc.file_name}...</span>
+              </div>
+            )}
+
+            {analysisError && (
+              <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                {analysisError}
+              </div>
+            )}
+
+            {analysisResult && (
+              <div className="space-y-3 text-xs">
+                <div className="p-3 rounded-lg bg-[#faf8f3] border border-slate-200">
+                  <div className="font-bold text-slate-900 mb-1">Summary ({analysisResult.documentType})</div>
+                  <p className="text-slate-700 leading-relaxed">{analysisResult.summary}</p>
+                </div>
+                {analysisResult.answer && (
+                  <div className="p-3 rounded-lg bg-emerald-50/70 border border-emerald-200">
+                    <div className="font-bold text-[#047857] mb-1">Answer</div>
+                    <p className="text-slate-800">{analysisResult.answer}</p>
+                  </div>
+                )}
+                {analysisResult.keyPoints.length > 0 && (
+                  <div>
+                    <div className="font-bold text-slate-900 mb-1">Key Points</div>
+                    <ul className="list-disc pl-5 space-y-1 text-slate-700">
+                      {analysisResult.keyPoints.map((pt, idx) => (
+                        <li key={idx}>{pt}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {analysisResult.extractedFields.length > 0 && (
+                  <div className="grid grid-cols-2 gap-2">
+                    {analysisResult.extractedFields.map((f, idx) => (
+                      <div key={idx} className="p-2 rounded bg-[#faf8f3] border border-slate-200">
+                        <div className="text-[10px] font-semibold uppercase text-slate-500">{f.label}</div>
+                        <div className="font-semibold text-slate-900">{f.value}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </Modal>
     </div>
   );
