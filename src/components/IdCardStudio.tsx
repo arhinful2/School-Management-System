@@ -7,6 +7,7 @@ import {
   Palette,
   Printer,
   RefreshCw,
+  RotateCcw,
   Save,
   Sparkles,
   Users,
@@ -1065,6 +1066,32 @@ export function IdCardStudioView({
     }
   }
 
+  async function resetColorsToDefault() {
+    setSaving(true);
+    setError(null);
+    try {
+      const nextDesign: IdCardDesign = {
+        ...design,
+        header_color: DEFAULT_ID_CARD_DESIGN.header_color,
+        accent_color: DEFAULT_ID_CARD_DESIGN.accent_color,
+        background_color: DEFAULT_ID_CARD_DESIGN.background_color,
+        text_color: DEFAULT_ID_CARD_DESIGN.text_color,
+      };
+      setDesign(nextDesign);
+      await api.updateIdCardDesign(nextDesign);
+      const updated = await api.updateSchoolSettings({
+        primary_color: DEFAULT_ID_CARD_DESIGN.accent_color,
+      });
+      onSchoolUpdated(updated);
+      setToast('Reset ID card and entire system colors back to default (#047857).');
+      setTimeout(() => setToast(null), 3200);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to reset colors to system default');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleSaveDesign() {
     setSaving(true);
     setError(null);
@@ -1208,15 +1235,26 @@ export function IdCardStudioView({
                   <span>Match Crest Color</span>
                 </button>
                 {canEdit && (
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={applyCrestColorToSystem}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-md border border-slate-200 bg-[#faf8f3] text-slate-800 hover:border-[#047857] hover:text-[#047857] disabled:opacity-50"
-                  >
-                    <Wand2 className="w-3 h-3 text-[#047857]" />
-                    <span>Apply Crest Color to System</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={applyCrestColorToSystem}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-md border border-slate-200 bg-[#faf8f3] text-slate-800 hover:border-[#047857] hover:text-[#047857] disabled:opacity-50"
+                    >
+                      <Wand2 className="w-3 h-3 text-[#047857]" />
+                      <span>Apply Crest Color to System</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={resetColorsToDefault}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-md border border-slate-200 bg-white text-slate-700 hover:border-slate-400 hover:text-slate-900 disabled:opacity-50"
+                    >
+                      <RotateCcw className="w-3 h-3 text-slate-600" />
+                      <span>Reset Colors to Default</span>
+                    </button>
+                  </>
                 )}
               </div>
             </div>
